@@ -172,7 +172,38 @@ export default function PlayerPointsPage() {
                 .ppg-upd{font-size:.68rem;color:#94a3b8;font-weight:600;text-align:right;margin-bottom:6px}
                 .ppg-team-badge{display:inline-block;border-radius:7px;padding:2px 8px;font-size:.62rem;font-weight:900;background:#f3f4f6;color:#374151}
                 .ppg-unsold{background:#fef3c7;color:#92400e}
-                @media(max-width:600px){.ppg-thead,.ppg-thead2,.ppg-row-main,.ppg-row-main2{display:none} .ppg-row{padding:10px 12px}}
+                @media(max-width:600px){
+                    .ppg-thead, .ppg-thead2 { display: none; }
+                    .ppg-row-main, .ppg-row-main2 { 
+                        display: flex; 
+                        flex-direction: row; 
+                        flex-wrap: wrap; 
+                        align-items: center; 
+                        gap: 12px; 
+                        padding: 12px; 
+                    }
+                    .ppg-row-main > *:nth-child(1), .ppg-row-main2 > *:nth-child(1) { width: 30px; } /* Rank */
+                    .ppg-row-main > *:nth-child(2), .ppg-row-main2 > *:nth-child(2) { flex: 1; min-width: 150px; } /* Player Info */
+                    .ppg-row-main > *:nth-child(3), .ppg-row-main2 > *:nth-child(3) { width: 100%; order: 4; margin-top: 4px; padding-left: 42px; } /* Auction Team */
+                    .ppg-row-main > *:nth-child(4), .ppg-row-main > *:nth-child(5), .ppg-row-main > *:nth-child(6), .ppg-row-main > *:nth-child(7) { display: none; } /* Hide breakdown columns on mobile main view */
+                    .ppg-row-main2 > *:nth-child(4), .ppg-row-main2 > *:nth-child(5), .ppg-row-main2 > *:nth-child(6), .ppg-row-main2 > *:nth-child(7) { display: none; }
+                    .ppg-row-main > *:last-child, .ppg-row-main2 > *:last-child { margin-left: auto; order: 3; } /* Total Pts */
+                    
+                    .ppg-thead3 { display: none; }
+                    .ppg-row-main3 { 
+                        display: flex; 
+                        flex-direction: row; 
+                        flex-wrap: wrap; 
+                        align-items: center; 
+                        gap: 12px; 
+                        padding: 12px; 
+                    }
+                    .ppg-row-main3 > *:nth-child(1) { width: 30px; } /* Rank */
+                    .ppg-row-main3 > *:nth-child(2) { flex: 1; min-width: 150px; } /* Player Info */
+                    .ppg-row-main3 > *:nth-child(3) { width: auto; font-weight: 900; background: #f3f4f6; padding: 2px 8px; border-radius: 6px; order: 4; } /* Team */
+                    .ppg-row-main3 > *:nth-child(4) { margin-left: auto; order: 3; } /* Runs/Wkts */
+                    .ppg-row-main3 > *:nth-child(5), .ppg-row-main3 > *:nth-child(6) { display: none; } /* Hide Mat and SR/Econ on main row */
+                }
             `}</style>
 
             {/* Header */}
@@ -284,6 +315,17 @@ export default function PlayerPointsPage() {
                                         <span className={`ppg-chip${p._rank<=3?' top':''}`}>{fmt(p.total)}</span>
                                     </div>
                                 </div>
+                                {expanded[key] && (
+                                    <div className="ppg-bd">
+                                        <div className="ppg-bd-title">Points Breakdown</div>
+                                        <div className="ppg-bd-grid">
+                                            <div className="ppg-bd-chip"><strong>Batting</strong> <span style={{color:'#1d4ed8'}}>{fmt(p.bat)}</span></div>
+                                            <div className="ppg-bd-chip"><strong>Bowling</strong> <span style={{color:'#15803d'}}>{fmt(p.bowl)}</span></div>
+                                            <div className="ppg-bd-chip"><strong>Fielding</strong> <span style={{color:'#ea580c'}}>{fmt(p.field)}</span></div>
+                                            <div className="ppg-bd-chip"><strong>Play</strong> <span style={{color:'#6b7280'}}>{fmt(p.play)}</span></div>
+                                        </div>
+                                    </div>
+                                )}
                             </div>
                         );
                     })}
@@ -438,48 +480,60 @@ export default function PlayerPointsPage() {
                         <span style={{textAlign:'right'}}>{tab === 'orange' ? 'SR' : 'Econ'}</span>
                     </div>
 
-                    {(tab === 'orange' ? capStats.orangeCap : capStats.purpleCap).map((p, idx) => (
-                        <div className="ppg-row" key={idx}>
-                            <div className="ppg-row-main3">
-                                <div><span className="ppg-rank" style={idx===0?{background:tab==='orange'?'#f97316':'#a855f7',color:'#fff'}:{}}>{idx+1}</span></div>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                                    <div style={{ width: 32, height: 32, borderRadius: '50%', background: '#f1f5f9', overflow: 'hidden', border: '1px solid #e2e8f0', flexShrink: 0, position: 'relative' }}>
-                                        {p.image ? (
-                                            <img src={p.image} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                                        ) : (
-                                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%' }}>
-                                                <User size={16} style={{ color: '#94a3b8' }} />
+                    {(tab === 'orange' ? capStats.orangeCap : capStats.purpleCap).map((p, idx) => {
+                        const key = `c-${idx}`;
+                        return (
+                            <div className="ppg-row" key={idx}>
+                                <div className="ppg-row-main3" onClick={() => toggle(key)} style={{ cursor: 'pointer' }}>
+                                    <div><span className="ppg-rank" style={idx===0?{background:tab==='orange'?'#f97316':'#a855f7',color:'#fff'}:{}}>{idx+1}</span></div>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                                        <div style={{ width: 32, height: 32, borderRadius: '50%', background: '#f1f5f9', overflow: 'hidden', border: '1px solid #e2e8f0', flexShrink: 0, position: 'relative' }}>
+                                            {p.image ? (
+                                                <img src={p.image} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                                            ) : (
+                                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%' }}>
+                                                    <User size={16} style={{ color: '#94a3b8' }} />
+                                                </div>
+                                            )}
+                                            {idx === 0 && (
+                                                <div style={{ position: 'absolute', bottom: -2, right: -2, width: 14, height: 14, background: '#fff', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', border: '1px solid #e2e8f0' }}>
+                                                    <img 
+                                                        src={tab === 'orange' ? "https://png.pngtree.com/png-vector/20240123/ourmid/pngtree-baseball-cap-orange-color-template-mockup-hat-png-image_11471130.png" : "https://static.vecteezy.com/system/resources/thumbnails/027/941/762/small/purple-cap-sports-hat-baseball-caps-png.png"} 
+                                                        style={{ width: '80%', height: '80%', objectFit: 'contain' }}
+                                                    />
+                                                </div>
+                                            )}
+                                        </div>
+                                        <div>
+                                            <div style={{fontWeight:900,fontSize:'.87rem',color:'#0f172a'}}>{p.name}</div>
+                                            <div style={{display:'flex',gap:6,marginTop:2,alignItems:'center'}}>
+                                                <span className={`ppg-team-badge${!p.auctionTeam?' ppg-unsold':''}`} style={{fontSize:'.58rem',padding:'1px 5px'}}>
+                                                    Auction: {p.auctionTeam ?? 'Unsold'}
+                                                </span>
                                             </div>
-                                        )}
-                                        {idx === 0 && (
-                                            <div style={{ position: 'absolute', bottom: -2, right: -2, width: 14, height: 14, background: '#fff', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', border: '1px solid #e2e8f0' }}>
-                                                <img 
-                                                    src={tab === 'orange' ? "https://png.pngtree.com/png-vector/20240123/ourmid/pngtree-baseball-cap-orange-color-template-mockup-hat-png-image_11471130.png" : "https://static.vecteezy.com/system/resources/thumbnails/027/941/762/small/purple-cap-sports-hat-baseball-caps-png.png"} 
-                                                    style={{ width: '80%', height: '80%', objectFit: 'contain' }}
-                                                />
-                                            </div>
-                                        )}
-                                    </div>
-                                    <div>
-                                        <div style={{fontWeight:900,fontSize:'.87rem',color:'#0f172a'}}>{p.name}</div>
-                                        <div style={{display:'flex',gap:6,marginTop:2,alignItems:'center'}}>
-                                            <span className={`ppg-team-badge${!p.auctionTeam?' ppg-unsold':''}`} style={{fontSize:'.58rem',padding:'1px 5px'}}>
-                                                Auction: {p.auctionTeam ?? 'Unsold'}
-                                            </span>
                                         </div>
                                     </div>
+                                    <div style={{fontWeight:800,fontSize:'.75rem',color:'#64748b'}}>{p.team}</div>
+                                    <div style={{textAlign:'center',fontWeight:900,color:tab==='orange'?'#ea580c':'#9333ea',fontSize:'.9rem'}}>
+                                        {tab === 'orange' ? p.runs : p.wickets}
+                                    </div>
+                                    <div style={{textAlign:'center',fontWeight:700,color:'#475569'}}>{p.matches}</div>
+                                    <div style={{textAlign:'right',fontWeight:700,color:'#94a3b8',fontSize:'.78rem'}}>
+                                        {tab === 'orange' ? p.strikeRate : p.economy}
+                                    </div>
                                 </div>
-                                <div style={{fontWeight:800,fontSize:'.75rem',color:'#64748b'}}>{p.team}</div>
-                                <div style={{textAlign:'center',fontWeight:900,color:tab==='orange'?'#ea580c':'#9333ea',fontSize:'.9rem'}}>
-                                    {tab === 'orange' ? p.runs : p.wickets}
-                                </div>
-                                <div style={{textAlign:'center',fontWeight:700,color:'#475569'}}>{p.matches}</div>
-                                <div style={{textAlign:'right',fontWeight:700,color:'#94a3b8',fontSize:'.78rem'}}>
-                                    {tab === 'orange' ? p.strikeRate : p.economy}
-                                </div>
+                                {expanded[key] && (
+                                    <div className="ppg-bd">
+                                        <div className="ppg-bd-title">Full Stats</div>
+                                        <div className="ppg-bd-grid">
+                                            <div className="ppg-bd-chip"><strong>Matches</strong> {p.matches}</div>
+                                            <div className="ppg-bd-chip"><strong>{tab === 'orange' ? 'Strike Rate' : 'Economy'}</strong> {tab === 'orange' ? p.strikeRate : p.economy}</div>
+                                        </div>
+                                    </div>
+                                )}
                             </div>
-                        </div>
-                    ))}
+                        );
+                    })}
                 </>)}
             </>)}
         </div>
