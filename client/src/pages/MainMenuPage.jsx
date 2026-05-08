@@ -115,7 +115,7 @@ const MainMenuPage = () => {
                 </div>
 
                 {/* Game Modes */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-6 md:gap-8">
+                <div className="grid grid-cols-1 max-w-md mx-auto gap-6 md:gap-8">
                     
                     {/* Auction Box */}
                     <article 
@@ -133,26 +133,6 @@ const MainMenuPage = () => {
                             </p>
                             <div className="flex items-center text-blue-600 font-black text-sm uppercase tracking-wide gap-2 group-hover:gap-3 transition-all">
                                 Enter Auction <ArrowRight size={18} />
-                            </div>
-                        </div>
-                    </article>
-
-                    {/* Fantasy Box */}
-                    <article 
-                        onClick={() => navigate('/fantasy')} 
-                        className="group relative cursor-pointer overflow-hidden rounded-[36px] bg-gradient-to-br from-red-600 to-rose-700 shadow-xl hover:shadow-2xl hover:shadow-red-500/30 hover:-translate-y-1 transition-all duration-300"
-                    >
-                        <div className="absolute inset-0 bg-[radial-gradient(circle_at_top_right,_rgba(255,255,255,0.2),_transparent_50%)] pointer-events-none" />
-                        <div className="p-8 md:p-10 relative z-10">
-                            <div className="w-16 h-16 rounded-2xl bg-white/10 text-white flex items-center justify-center mb-6 border border-white/20 group-hover:scale-110 group-hover:bg-white group-hover:text-red-600 transition-all duration-300">
-                                <Sparkles size={32} />
-                            </div>
-                            <h2 className="text-3xl font-black text-white mb-3 tracking-tight">Fantasy Cricket</h2>
-                            <p className="text-red-50/90 font-medium leading-relaxed mb-8">
-                                Switch to fan mode. Pick real matches, draft your ultimate playing XI within a 100-credit budget, and climb the leaderboard.
-                            </p>
-                            <div className="flex items-center text-white font-black text-sm uppercase tracking-wide gap-2 group-hover:gap-3 transition-all">
-                                Play Fantasy <ArrowRight size={18} />
                             </div>
                         </div>
                     </article>

@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { API_BASE_URL as API_URL } from '../config';
 import { Trophy, AlertCircle, ChevronDown, Star } from 'lucide-react';
 import { cn } from '../lib/utils';
-import LiveScoreboardHub from '../components/fantasy/LiveScoreboardHub';
+import LiveScoreboardHub from '../components/LiveScoreboardHub';
 
 const POINT_FILTERS = [
     { key: 'total',    label: 'Total Points',    color: 'text-indigo-600',  bg: 'bg-indigo-50',  border: 'border-indigo-200' },
@@ -26,6 +26,7 @@ const PointsTablePage = () => {
     const [error, setError] = useState('');
     const [pointsFilter, setPointsFilter] = useState('total');
     const [showDropdown, setShowDropdown] = useState(false);
+    const [showAllWeeks, setShowAllWeeks] = useState(false);
 
     const activeFilter = POINT_FILTERS.find(f => f.key === pointsFilter);
 
@@ -114,6 +115,15 @@ const PointsTablePage = () => {
                 </div>
             </header>
 
+            <div className="flex justify-end mb-4">
+                <button
+                    onClick={() => setShowAllWeeks(!showAllWeeks)}
+                    className="text-sm font-bold text-blue-600 hover:text-blue-700 bg-blue-50 hover:bg-blue-100 px-4 py-2 rounded-xl transition-colors flex items-center gap-2"
+                >
+                    {showAllWeeks ? 'Hide Previous Weeks' : 'Show All Weeks'}
+                </button>
+            </div>
+
             <div className="bg-white rounded-3xl shadow-sm border border-gray-100 overflow-hidden animate-in fade-in slide-in-from-bottom-4">
                 <div className="overflow-x-auto">
                     <table className="w-full text-left">
@@ -127,8 +137,11 @@ const PointsTablePage = () => {
                                     const maxWeeks = Math.max(0, ...pointsTable.flatMap(t => 
                                         Object.keys(t.weeklyBreakdown || {}).map(k => parseInt(k.replace('week', '')))
                                     ));
-                                    return Array.from({ length: maxWeeks }, (_, i) => (
-                                        <th key={i} className="p-3 md:p-6 text-center">Wk {i + 1}</th>
+                                    const displayWeeks = showAllWeeks ? Array.from({ length: maxWeeks }, (_, i) => i + 1) 
+                                        : Array.from({ length: Math.min(2, maxWeeks) }, (_, i) => maxWeeks - 1 + i).filter(w => w > 0);
+                                    
+                                    return displayWeeks.map(w => (
+                                        <th key={w} className="p-3 md:p-6 text-center">Wk {w}</th>
                                     ));
                                 })()}
 
@@ -161,11 +174,19 @@ const PointsTablePage = () => {
                                         </td>
                                         
                                         {/* Weekly Data Cells */}
-                                        {Array.from({ length: maxWeeks }, (_, i) => (
-                                            <td key={i} className="p-3 md:p-6 text-center font-bold text-gray-500">
-                                                {team.weeklyBreakdown?.[`week${i + 1}`] || '-'}
-                                            </td>
-                                        ))}
+                                        {(() => {
+                                            const maxWeeks = Math.max(0, ...pointsTable.flatMap(t => 
+                                                Object.keys(t.weeklyBreakdown || {}).map(k => parseInt(k.replace('week', '')))
+                                            ));
+                                            const displayWeeks = showAllWeeks ? Array.from({ length: maxWeeks }, (_, i) => i + 1) 
+                                                : Array.from({ length: Math.min(2, maxWeeks) }, (_, i) => maxWeeks - 1 + i).filter(w => w > 0);
+                                            
+                                            return displayWeeks.map(w => (
+                                                <td key={w} className="p-3 md:p-6 text-center font-bold text-gray-500">
+                                                    {team.weeklyBreakdown?.[`week${w}`] || '-'}
+                                                </td>
+                                            ));
+                                        })()}
 
                                         <td className="p-3 md:p-6 text-center bg-blue-50/20">
                                             <span className="font-black text-blue-600">

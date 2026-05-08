@@ -78,10 +78,10 @@ const TournamentSelectPage = () => {
 
             if (res.ok) {
                 if (data.autoLogin && data.token) {
-                    // Direct to Dashboard
+                    // Direct to Points Table instead of Dashboard
                     localStorage.setItem('token', data.token);
                     localStorage.setItem('user', JSON.stringify(data.team));
-                    window.location.href = '/dashboard';
+                    window.location.href = '/points-table';
                 } else {
                     // Go to Team Selector
                     navigate(`/tournaments/${tourney._id}/teams`);

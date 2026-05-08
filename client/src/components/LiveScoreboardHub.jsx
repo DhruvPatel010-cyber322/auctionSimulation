@@ -1,13 +1,16 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
-import { useSocket } from '../../context/SocketContext';
-import { API_BASE_URL } from '../../config';
+import { useSocket } from '../context/SocketContext';
+import { API_BASE_URL } from '../config';
 import MatchScoreCard from './MatchScoreCard';
 import NextMatchCard from './NextMatchCard';
+import { getTeams } from '../services/api';
+import { buildFantasyTeamLogoMap } from '../utils/fantasyBranding';
 
 const LiveScoreboardHub = () => {
     const [summaries, setSummaries] = useState([]);
     const [nextMatch, setNextMatch] = useState(null);
+    const [teamLogoMap, setTeamLogoMap] = useState({});
     const { socket, isConnected } = useSocket();
 
     // 1. Initial Load from REST API
@@ -25,6 +28,13 @@ const LiveScoreboardHub = () => {
                 }
             } catch (err) {
                 console.error("Failed to fetch initial scores", err);
+            }
+
+            try {
+                const teamsData = await getTeams();
+                setTeamLogoMap(buildFantasyTeamLogoMap(teamsData));
+            } catch (err) {
+                console.error("Failed to fetch teams for logos", err);
             }
         };
 
@@ -53,10 +63,10 @@ const LiveScoreboardHub = () => {
         <div className="live-scoreboard-hub">
             {summaries.length > 0 ? (
                 summaries.map((s) => (
-                    <MatchScoreCard key={s.matchId} summary={s} />
+                    <MatchScoreCard key={s.matchId} summary={s} teamLogoMap={teamLogoMap} />
                 ))
             ) : (
-                <NextMatchCard match={nextMatch} />
+                <NextMatchCard match={nextMatch} teamLogoMap={teamLogoMap} />
             )}
         </div>
     );

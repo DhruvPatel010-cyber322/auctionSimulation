@@ -1,9 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { API_BASE_URL as API_URL } from '../config';
-import { Shield, Check, AlertCircle, X, User, Plane, AlertTriangle, Lock, Edit2, ChevronDown, Users, Star, Info } from 'lucide-react';
+import { Shield, Check, AlertCircle, X, User, Plane, AlertTriangle, Lock, Edit2, ChevronDown, Users, Star, Info, Activity, Trophy } from 'lucide-react';
 import { cn } from '../lib/utils';
-import LiveScoreboardHub from '../components/fantasy/LiveScoreboardHub';
+import LiveScoreboardHub from '../components/LiveScoreboardHub';
+import { useSocket } from '../context/SocketContext';
+import axios from 'axios';
 
 const POINT_FILTERS = [
     { key: 'total', label: 'Total Points', color: 'text-indigo-600', bg: 'bg-indigo-50', border: 'border-indigo-200' },
@@ -84,6 +86,9 @@ const SelectPlayingXI = () => {
     const [showPointsDropdown, setShowPointsDropdown] = useState(false);
     const activeFilter = POINT_FILTERS.find(f => f.key === pointsFilter);
 
+    const { socket } = useSocket();
+    const [activeLiveTeams, setActiveLiveTeams] = useState([]);
+
     // Data State
     const [squad, setSquad] = useState([]);
     const [playing11, setPlaying11] = useState([]); // Read-only Array
@@ -91,6 +96,20 @@ const SelectPlayingXI = () => {
     const [viceCaptain, setViceCaptain] = useState(null); // ID of vice-captain
     const [scoring, setScoring] = useState(null); // NEW: Official server-side totals
     const [expandedPlayerId, setExpandedPlayerId] = useState(null); // Which player's breakdown is open
+
+    const [capHolders, setCapHolders] = useState({ orange: null, purple: null });
+
+    useEffect(() => {
+        const fetchCaps = async () => {
+            try {
+                const res = await axios.get(`${API_URL}/api/fantasy/stats/caps`);
+                setCapHolders(res.data.holders);
+            } catch (err) {
+                console.error('Failed to fetch cap holders:', err);
+            }
+        };
+        fetchCaps();
+    }, []);
 
     // Edit Mode State
     const [isEditMode, setIsEditMode] = useState(false);
@@ -157,11 +176,36 @@ const SelectPlayingXI = () => {
         init();
     }, []);
 
+    // 1.5 Fetch Live Status for Badges
+    const fetchLiveStatus = async () => {
+        try {
+            const res = await axios.get(`${API_URL}/api/fantasy/live-status`);
+            if (res.data && res.data.isLive && res.data.summaries?.length > 0) {
+                // Collect all active teams from live summaries
+                const teams = [];
+                res.data.summaries.forEach(s => {
+                    const t1 = s.battingTeam?.substring(0,3).toUpperCase();
+                    const t2 = s.bowlingTeam?.substring(0,3).toUpperCase();
+                    if (t1) teams.push(t1);
+                    if (t2) teams.push(t2);
+                });
+                setActiveLiveTeams(teams);
+            } else {
+                setActiveLiveTeams([]);
+            }
+        } catch (e) {
+            console.error("Failed to fetch live status for badges", e);
+        }
+    };
+
+    useEffect(() => {
+        fetchLiveStatus();
+    }, []);
+
     // 2. Fetch Squad Data when Selected Team Changes
     useEffect(() => {
-        if (!selectedTeam) return;
-
         const fetchSquad = async (isAutoRefresh = false) => {
+            if (!selectedTeam) return;
             setLoading(true);
             setError('');
             const localToken = localStorage.getItem('token');
@@ -221,10 +265,22 @@ const SelectPlayingXI = () => {
             }
         };
 
-        fetchSquad(false); // Initial load or manual suite
-        const interval = setInterval(() => fetchSquad(true), 60000); // 1 min auto-refresh (background)
-        return () => clearInterval(interval);
-    }, [selectedTeam, myTeamCode]);
+        fetchSquad(false); // Initial load or manual switch
+        
+        // Setup Socket Listener for Real-Time Points Refresh
+        if (socket) {
+            const handleMatchUpdate = () => {
+                fetchSquad(true);
+                fetchLiveStatus();
+            };
+            socket.on('fantasy:match_summaries_update', handleMatchUpdate);
+            return () => socket.off('fantasy:match_summaries_update', handleMatchUpdate);
+        } else {
+            // Fallback to 60s poll if socket is down
+            const interval = setInterval(() => fetchSquad(true), 60000);
+            return () => clearInterval(interval);
+        }
+    }, [selectedTeam, myTeamCode, socket]);
 
 
     // --- EDIT MODE LOGIC ---
@@ -295,7 +351,7 @@ const SelectPlayingXI = () => {
 
         const existingPlayerAtTarget = slots[targetPos];
 
-        // ðŸ›‘ NEW: Prevent dropping overwrites onto locked executives
+        // 🚫 NEW: Prevent dropping overwrites onto locked executives
         if (isCaptaincyLocked && existingPlayerAtTarget && (existingPlayerAtTarget._id === captain || existingPlayerAtTarget._id === viceCaptain)) {
             setError(`Cannot replace locked Captain/Vice-Captain`);
             setTimeout(() => setError(''), 2000);
@@ -342,7 +398,7 @@ const SelectPlayingXI = () => {
             return;
         }
 
-        // ðŸ›‘ NEW: If Captaincy is locked, bypass the popup entirely and just save existing C and VC.
+        // 🚫 NEW: If Captaincy is locked, bypass the popup entirely and just save existing C and VC.
         if (isCaptaincyLocked) {
             setTempCaptain(captain);
             setTempViceCaptain(viceCaptain);
@@ -572,7 +628,7 @@ const SelectPlayingXI = () => {
                 {!isEditMode && (
                     <div className="space-y-8 animate-in fade-in">
 
-                        {/* â”€â”€ Official Team Points Summary Bar â”€â”€ */}
+                        {/* — Official Team Points Summary Bar — */}
                         {scoring && (
                             <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-5 flex flex-wrap gap-6 items-center animate-in fade-in slide-in-from-top-4">
                                 <div className="flex flex-col">
@@ -681,7 +737,7 @@ const SelectPlayingXI = () => {
                                             <div className="absolute top-0 left-0 bg-blue-600 text-white text-xs font-bold px-3 py-1 rounded-br-lg">
                                                 #{i + 1}
                                             </div>
-                                            {/* Points badge â€” unchanged: still shows This Week */}
+                                            {/* Points badge — unchanged: still shows This Week */}
                                             <div className={cn("absolute top-0 right-0 text-xs font-black px-3 py-1 rounded-bl-lg", activeFilter.bg, activeFilter.color)}>
                                                 {getPlayerPoints(p, pointsFilter, scoring)} pts
                                             </div>
@@ -692,12 +748,29 @@ const SelectPlayingXI = () => {
                                                 <div className="flex-1 min-w-0">
                                                     <div className="flex items-center gap-1 justify-between">
                                                         <div className="flex items-center gap-1 flex-wrap">
-                                                            <h3 className="font-bold text-gray-900 text-sm">{p.name}</h3>
+                                                            <div className="text-sm font-bold text-gray-900 flex items-center gap-1.5">
+                                                                {p.name}
+                                                                {p.isOverseas && <Plane size={13} className="text-blue-500 fill-blue-500" />}
+                                                                {activeLiveTeams.includes(p.orgIPLTeam26) && (
+                                                                    <span className="w-1.5 h-1.5 bg-red-500 rounded-full animate-pulse shadow-[0_0_5px_rgba(239,68,68,0.6)]" title="Playing Today" />
+                                                                )}
+                                                            </div>
+                                                            {(capHolders.orange?.dbName === p.name || capHolders.orange?.name === p.name) && (
+                                                                <span className="bg-orange-50 text-orange-600 text-[9px] font-black px-1.5 py-0.5 rounded flex items-center gap-1 leading-none shrink-0 border border-orange-100" title="Orange Cap Holder">
+                                                                    <img src="https://png.pngtree.com/png-vector/20240123/ourmid/pngtree-baseball-cap-orange-color-template-mockup-hat-png-image_11471130.png" className="w-3 h-3 object-contain" />
+                                                                    ORANGE
+                                                                </span>
+                                                            )}
+                                                            {(capHolders.purple?.dbName === p.name || capHolders.purple?.name === p.name) && (
+                                                                <span className="bg-purple-50 text-purple-600 text-[9px] font-black px-1.5 py-0.5 rounded flex items-center gap-1 leading-none shrink-0 border border-purple-100" title="Purple Cap Holder">
+                                                                    <img src="https://static.vecteezy.com/system/resources/thumbnails/027/941/762/small/purple-cap-sports-hat-baseball-caps-png.png" className="w-3 h-3 object-contain" />
+                                                                    PURPLE
+                                                                </span>
+                                                            )}
                                                             {p._id === captain && <span className="bg-orange-100 text-orange-700 text-[10px] font-black px-1.5 py-0.5 rounded">C</span>}
                                                             {p._id === viceCaptain && <span className="bg-blue-100 text-blue-700 text-[10px] font-black px-1.5 py-0.5 rounded">VC</span>}
-                                                            {p.isOverseas && <Plane size={13} className="text-blue-500 fill-blue-500" />}
                                                         </div>
-                                                        {/* â“˜ Info â€” opens side drawer */}
+                                                        {/* ⓘ Info — opens side drawer */}
                                                         {scoring?.playerBreakdown && (
                                                             <button
                                                                 onClick={() => setExpandedPlayerId(prev => prev === p._id ? null : p._id)}
@@ -762,8 +835,6 @@ const SelectPlayingXI = () => {
                 {/* --- EDIT MODE --- */}
                 {isEditMode && (
                     <div className="animate-in slide-in-from-bottom-4">
-                        {/* Reuse existing Edit UI logic here */}
-
                         {/* Stats Panel */}
                         <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-4 mb-8 grid grid-cols-2 md:grid-cols-4 gap-4">
                             <div className={cn("p-3 rounded-xl border flex items-center justify-between", stats.count === 11 ? "bg-green-50 border-green-200" : "bg-gray-50 border-gray-200")}>
@@ -810,7 +881,13 @@ const SelectPlayingXI = () => {
                                                                 {p.image ? <img src={p.image} className="w-full h-full object-cover" /> : <User className="w-full h-full p-2 text-gray-300" />}
                                                             </div>
                                                             <div className="pointer-events-none">
-                                                                <div className="text-sm font-bold flex items-center gap-1">{p.name} {p.isOverseas && <Plane size={13} className="text-blue-500 fill-blue-500" />}</div>
+                                                                <div className="text-sm font-bold flex items-center gap-1">
+                                                                    {p.name} 
+                                                                    {p.isOverseas && <Plane size={13} className="text-blue-500 fill-blue-500" />}
+                                                                    {activeLiveTeams.includes(p.orgIPLTeam26) && (
+                                                                        <span className="w-1.5 h-1.5 bg-red-500 rounded-full animate-pulse shadow-[0_0_5px_rgba(239,68,68,0.6)]" title="Playing Today" />
+                                                                    )}
+                                                                </div>
                                                                 <div className="text-xs text-gray-500">{p.role}</div>
                                                             </div>
                                                         </div>
@@ -853,7 +930,13 @@ const SelectPlayingXI = () => {
                                                                 {p.image ? <img src={p.image} className="w-full h-full object-cover" /> : <User className="w-full h-full p-2 text-gray-300" />}
                                                             </div>
                                                             <div>
-                                                                <div className="font-bold flex items-center gap-1">{p.name} {p.isOverseas && <Plane size={13} className="text-blue-500 fill-blue-500" />}</div>
+                                                                <div className="font-bold flex items-center gap-1">
+                                                                    {p.name} 
+                                                                    {p.isOverseas && <Plane size={13} className="text-blue-500 fill-blue-500" />}
+                                                                    {activeLiveTeams.includes(p.orgIPLTeam26) && (
+                                                                        <span className="w-1.5 h-1.5 bg-red-500 rounded-full animate-pulse shadow-[0_0_5px_rgba(239,68,68,0.6)]" title="Playing Today" />
+                                                                    )}
+                                                                </div>
                                                                 <div className="text-xs text-gray-500">{p.role}</div>
                                                             </div>
                                                         </div>

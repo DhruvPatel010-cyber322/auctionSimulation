@@ -3,7 +3,6 @@ import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { SocketProvider } from './context/SocketContext';
 import { AuthProvider } from './context/AuthContext'; 
 import MainLayout from './layouts/MainLayout';
-import FantasyLayout from './layouts/FantasyLayout';
 import EmailLoginPage from './pages/EmailLoginPage';
 import LoginPage from './pages/LoginPage';
 import TournamentSelectPage from './pages/TournamentSelectPage';
@@ -20,19 +19,10 @@ import MatchCentrePage from './pages/MatchCentrePage';
 import ProfilePage from './pages/ProfilePage';
 import AdminPage from './pages/AdminPage';
 import ErrorBoundary from './components/ErrorBoundary';
-// Revert to RequireAuth logic if changed previously
 import RequireAuth from './components/RequireAuth';
 import RequireAdmin from './components/RequireAdmin';
-// Main Menu
 import MainMenuPage from './pages/MainMenuPage';
-
-// Fantasy Module Imports
-import FantasyMatchesPage from './pages/FantasyMatchesPage';
-import TeamBuilderPage from './pages/TeamBuilderPage';
-import MyFantasyTeamsPage from './pages/MyFantasyTeamsPage';
-import LeaderboardPage from './pages/LeaderboardPage';
-import AllMyFantasyTeamsPage from './pages/AllMyFantasyTeamsPage';
-import LivePointsPage from './pages/LivePointsPage';
+import PlayerPointsPage from './pages/PlayerPointsPage';
 
 function App() {
   return (
@@ -49,7 +39,7 @@ function App() {
 
               <Route path="/admin" element={<RequireAdmin><AdminPage /></RequireAdmin>} />
 
-              {/* Protected Routes (Layout applied) */}
+              {/* Protected Routes */}
               <Route element={<RequireAuth />}>
                 <Route path="/" element={<MainLayout />}>
                   <Route index element={<Navigate to="/main-menu" replace />} />
@@ -63,21 +53,11 @@ function App() {
                   <Route path="points-table" element={<PointsTablePage />} />
                   <Route path="match-centre" element={<MatchCentrePage />} />
                   <Route path="profile" element={<ProfilePage />} />
-                </Route>
-
-                {/* Fantasy Routes */}
-                <Route path="/fantasy" element={<FantasyLayout />}>
-                  <Route index element={<FantasyMatchesPage />} />
-                  <Route path="match-centre" element={<MatchCentrePage />} />
-                  <Route path="my-teams" element={<AllMyFantasyTeamsPage />} />
-                  <Route path="live-points" element={<LivePointsPage />} />
-                  <Route path=":matchId/team" element={<TeamBuilderPage />} />
-                  <Route path=":matchId/my-teams" element={<MyFantasyTeamsPage />} />
-                  <Route path=":matchId/leaderboard" element={<LeaderboardPage />} />
+                  <Route path="player-points" element={<PlayerPointsPage />} />
                 </Route>
               </Route>
 
-              {/* Fallback code */}
+              {/* Fallback */}
               <Route path="*" element={<div className="p-10 text-center"><h1>404 - Page Not Found</h1><a href="/login" className="text-blue-500">Go Home</a></div>} />
             </Routes>
           </BrowserRouter>
