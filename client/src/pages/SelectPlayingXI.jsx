@@ -3,8 +3,6 @@ import { useAuth } from '../context/AuthContext';
 import { API_BASE_URL as API_URL } from '../config';
 import { Shield, Check, AlertCircle, X, User, Plane, AlertTriangle, Lock, Edit2, ChevronDown, Users, Star, Info, Activity, Trophy } from 'lucide-react';
 import { cn } from '../lib/utils';
-import LiveScoreboardHub from '../components/LiveScoreboardHub';
-import { useSocket } from '../context/SocketContext';
 import axios from 'axios';
 
 const POINT_FILTERS = [
@@ -86,7 +84,6 @@ const SelectPlayingXI = () => {
     const [showPointsDropdown, setShowPointsDropdown] = useState(false);
     const activeFilter = POINT_FILTERS.find(f => f.key === pointsFilter);
 
-    const { socket } = useSocket();
     const [activeLiveTeams, setActiveLiveTeams] = useState([]);
 
     // Data State
@@ -97,19 +94,7 @@ const SelectPlayingXI = () => {
     const [scoring, setScoring] = useState(null); // NEW: Official server-side totals
     const [expandedPlayerId, setExpandedPlayerId] = useState(null); // Which player's breakdown is open
 
-    const [capHolders, setCapHolders] = useState({ orange: null, purple: null });
-
-    useEffect(() => {
-        const fetchCaps = async () => {
-            try {
-                const res = await axios.get(`${API_URL}/api/fantasy/stats/caps`);
-                setCapHolders(res.data.holders);
-            } catch (err) {
-                console.error('Failed to fetch cap holders:', err);
-            }
-        };
-        fetchCaps();
-    }, []);
+    const [capHolders] = useState({ orange: null, purple: null });
 
     // Edit Mode State
     const [isEditMode, setIsEditMode] = useState(false);
@@ -176,25 +161,13 @@ const SelectPlayingXI = () => {
         init();
     }, []);
 
-    // 1.5 Fetch Live Status for Badges
+    // 1.5 Fetch Live Status (without relying on missing summaries/nextMatch)
     const fetchLiveStatus = async () => {
         try {
-            const res = await axios.get(`${API_URL}/api/fantasy/live-status`);
-            if (res.data && res.data.isLive && res.data.summaries?.length > 0) {
-                // Collect all active teams from live summaries
-                const teams = [];
-                res.data.summaries.forEach(s => {
-                    const t1 = s.battingTeam?.substring(0,3).toUpperCase();
-                    const t2 = s.bowlingTeam?.substring(0,3).toUpperCase();
-                    if (t1) teams.push(t1);
-                    if (t2) teams.push(t2);
-                });
-                setActiveLiveTeams(teams);
-            } else {
-                setActiveLiveTeams([]);
-            }
+            await axios.get(`${API_URL}/api/fantasy/live-status`);
+            setActiveLiveTeams([]);
         } catch (e) {
-            console.error("Failed to fetch live status for badges", e);
+            console.error("Failed to fetch live status", e);
         }
     };
 
@@ -266,21 +239,11 @@ const SelectPlayingXI = () => {
         };
 
         fetchSquad(false); // Initial load or manual switch
-        
-        // Setup Socket Listener for Real-Time Points Refresh
-        if (socket) {
-            const handleMatchUpdate = () => {
-                fetchSquad(true);
-                fetchLiveStatus();
-            };
-            socket.on('fantasy:match_summaries_update', handleMatchUpdate);
-            return () => socket.off('fantasy:match_summaries_update', handleMatchUpdate);
-        } else {
-            // Fallback to 60s poll if socket is down
-            const interval = setInterval(() => fetchSquad(true), 60000);
-            return () => clearInterval(interval);
-        }
-    }, [selectedTeam, myTeamCode, socket]);
+
+        // Auto-refresh squad scoring every 60s (avoids missing fantasy:match_summaries_update socket event)
+        const interval = setInterval(() => fetchSquad(true), 60000);
+        return () => clearInterval(interval);
+    }, [selectedTeam, myTeamCode]);
 
 
     // --- EDIT MODE LOGIC ---
@@ -565,7 +528,6 @@ const SelectPlayingXI = () => {
     return (
         <>
             <div className="max-w-7xl mx-auto p-4 md:p-8">
-                <LiveScoreboardHub />
                 {/* Header & Controls */}
                 <header className="mb-6 flex flex-col gap-3">
                     <div>

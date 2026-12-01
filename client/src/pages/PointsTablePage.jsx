@@ -1,34 +1,15 @@
 import React, { useState, useEffect } from 'react';
 import { API_BASE_URL as API_URL } from '../config';
-import { Trophy, AlertCircle, ChevronDown, Star } from 'lucide-react';
+import { Trophy, Star } from 'lucide-react';
 import { cn } from '../lib/utils';
-import LiveScoreboardHub from '../components/LiveScoreboardHub';
 
-const POINT_FILTERS = [
-    { key: 'total',    label: 'Total Points',    color: 'text-indigo-600',  bg: 'bg-indigo-50',  border: 'border-indigo-200' },
-    { key: 'batting',  label: 'Batting Points',  color: 'text-green-600',   bg: 'bg-green-50',   border: 'border-green-200'  },
-    { key: 'bowling',  label: 'Bowling Points',  color: 'text-orange-600',  bg: 'bg-orange-50',  border: 'border-orange-200' },
-    { key: 'fielding', label: 'Fielding Points', color: 'text-purple-600',  bg: 'bg-purple-50',  border: 'border-purple-200' },
-];
-
-const getTeamPoints = (team, filterKey) => {
-    switch (filterKey) {
-        case 'batting':  return team.battingPoints  ?? 0;
-        case 'bowling':  return team.bowlingPoints  ?? 0;
-        case 'fielding': return team.fieldingPoints ?? 0;
-        default:         return team.totalPoints    ?? 0;
-    }
-};
+const getTeamPoints = (team) => team.totalPoints ?? 0;
 
 const PointsTablePage = () => {
     const [pointsTable, setPointsTable] = useState([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
-    const [pointsFilter, setPointsFilter] = useState('total');
-    const [showDropdown, setShowDropdown] = useState(false);
     const [showAllWeeks, setShowAllWeeks] = useState(false);
-
-    const activeFilter = POINT_FILTERS.find(f => f.key === pointsFilter);
 
     useEffect(() => {
         const fetchPoints = async () => {
@@ -63,9 +44,9 @@ const PointsTablePage = () => {
         return () => clearInterval(interval);
     }, []);
 
-    // Re-sort whenever filter changes
+    // Sort by Total Points descending
     const sortedTable = [...pointsTable].sort(
-        (a, b) => getTeamPoints(b, pointsFilter) - getTeamPoints(a, pointsFilter)
+        (a, b) => getTeamPoints(b) - getTeamPoints(a)
     );
 
     if (loading) return <div className="min-h-screen flex items-center justify-center text-gray-400">Loading Points Table...</div>;
@@ -73,7 +54,6 @@ const PointsTablePage = () => {
 
     return (
         <div className="max-w-7xl mx-auto p-4 md:p-8">
-            <LiveScoreboardHub />
             <header className="mb-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
                 <div>
                     <h1 className="text-2xl md:text-3xl font-black text-gray-900 flex items-center gap-3">
@@ -83,35 +63,9 @@ const PointsTablePage = () => {
                     <p className="text-sm text-gray-500 mt-1">Standings based on Playing XI performance.</p>
                 </div>
 
-                {/* Points Filter Dropdown */}
-                <div className="relative shrink-0">
-                    <button
-                        onClick={() => setShowDropdown(v => !v)}
-                        className={cn(
-                            'flex items-center gap-2 px-4 py-2 rounded-xl border text-sm font-bold transition-colors',
-                            activeFilter.bg, activeFilter.border, activeFilter.color
-                        )}
-                    >
-                        <Star size={14} />
-                        {activeFilter.label}
-                        <ChevronDown size={14} className={cn('transition-transform', showDropdown && 'rotate-180')} />
-                    </button>
-                    {showDropdown && (
-                        <div className="absolute right-0 mt-2 w-48 bg-white border border-gray-100 rounded-2xl shadow-xl z-30 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
-                            {POINT_FILTERS.map(f => (
-                                <button
-                                    key={f.key}
-                                    onClick={() => { setPointsFilter(f.key); setShowDropdown(false); }}
-                                    className={cn(
-                                        'w-full text-left px-4 py-2.5 text-sm font-semibold transition-colors',
-                                        pointsFilter === f.key ? `${f.bg} ${f.color}` : 'hover:bg-gray-50 text-gray-700'
-                                    )}
-                                >
-                                    {f.label}
-                                </button>
-                            ))}
-                        </div>
-                    )}
+                <div className="shrink-0 flex items-center gap-2 px-4 py-2 rounded-xl border text-sm font-bold text-indigo-600 bg-indigo-50 border-indigo-200">
+                    <Star size={14} />
+                    Total Points
                 </div>
             </header>
 
@@ -146,12 +100,12 @@ const PointsTablePage = () => {
                                 })()}
 
                                 <th className="p-3 md:p-6 text-center text-blue-600 bg-blue-50/50">Live</th>
-                                <th className={cn('p-3 md:p-6 text-right font-black', activeFilter.color)}>Total Pts</th>
+                                <th className="p-3 md:p-6 text-right font-black text-indigo-600">Total Pts</th>
                             </tr>
                         </thead>
                         <tbody className="divide-y divide-gray-50">
                             {sortedTable.map((team, index) => {
-                                const pts = getTeamPoints(team, pointsFilter);
+                                const pts = getTeamPoints(team);
                                 const maxWeeks = Math.max(0, ...pointsTable.flatMap(t => 
                                     Object.keys(t.weeklyBreakdown || {}).map(k => parseInt(k.replace('week', '')))
                                 ));
@@ -195,7 +149,7 @@ const PointsTablePage = () => {
                                         </td>
 
                                         <td className="p-3 md:p-6 text-right">
-                                            <div className={cn('text-2xl md:text-3xl font-black group-hover:scale-110 transition-transform origin-right', activeFilter.color)}>
+                                            <div className="text-2xl md:text-3xl font-black group-hover:scale-110 transition-transform origin-right text-indigo-600">
                                                 {pts}
                                             </div>
                                         </td>

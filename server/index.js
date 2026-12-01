@@ -307,9 +307,12 @@ app.post('/api/admin/start-week', protect, adminOnly, async (req, res) => {
 
 app.post('/api/admin/finalize-week', protect, adminOnly, async (req, res) => {
     try {
-        const { tournamentId } = req.body;
-        const result = await finalizeWeek(tournamentId);
-        res.json({ success: true, message: `Week ${result.finalizedWeek} finalized successfully.`, ...result });
+        const { tournamentId, skipAudit } = req.body;
+        const result = await finalizeWeek(tournamentId, { skipAudit: Boolean(skipAudit) });
+        const message = result.auditStatus === 'FALLBACK_SAVED_DATA'
+            ? `Week ${result.finalizedWeek} finalized using previously saved match data (external audit failed).`
+            : `Week ${result.finalizedWeek} finalized successfully.`;
+        res.json({ success: true, message, ...result });
     } catch (error) {
         console.error("Finalize Week Error:", error);
         res.status(500).json({ message: error.message || 'Failed to finalize week' });
