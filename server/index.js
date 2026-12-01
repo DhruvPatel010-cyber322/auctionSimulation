@@ -46,6 +46,8 @@ import fantasyRoutes from './routes/fantasyRoutes.js';
 import { startLivePointsSync } from './services/livePointsSync.js';
 import { protect, adminOnly } from './middleware/auth.js';
 import { startNewWeek, finalizeWeek } from './utils/weekManager.js';
+import { hydrateSeasonPlayer, resolveControllerContext, SeasonContextError } from './utils/seasonContext.js';
+import { TOURNAMENT_OPERATIONS, TournamentPolicyError } from './utils/tournamentPolicy.js';
 dotenv.config();
 
 // Connect to Database
@@ -228,14 +230,20 @@ app.post('/api/logout', protect, async (req, res) => {
 // --- TEAMS API (Smart V2 Compatible) ---
 app.get('/api/teams', protect, async (req, res) => {
   try {
-    const teams = await Team.find({}).select('code name remainingPurse squadSize overseasCount totalSpent isActive playersBought logo').populate('playersBought');
+    const ctx = await resolveControllerContext(req, { operation: TOURNAMENT_OPERATIONS.READ });
+    const { Team: TeamModel } = ctx.models;
 
-    // Attempt to find a relevant Active/Open tournament to show "Owners"
+    const baseQuery = TeamModel.find(ctx.scopeFilter)
+      .select('code name remainingPurse squadSize overseasCount totalSpent isActive playersBought logo');
+    const teams = ctx.isSeasonOne
+      ? await baseQuery.populate('playersBought')
+      : await baseQuery.populate({ path: 'playersBought', populate: { path: 'masterPlayerId' } });
+
     let ownerMap = new Map();
     try {
-      const activeTournament = await Tournament.findOne({ status: { $in: ['ACTIVE', 'RUNNING', 'OPEN'] } }).sort({ createdAt: -1 });
-      if (activeTournament) {
-        const assignments = await TournamentUser.find({ tournament: activeTournament._id, teamCode: { $ne: null } }).populate('user', 'username');
+      const targetTournament = ctx.tournament || await Tournament.findOne({ season: 1, status: { $in: ['ACTIVE', 'RUNNING', 'OPEN'] } }).sort({ createdAt: -1 });
+      if (targetTournament) {
+        const assignments = await TournamentUser.find({ tournament: targetTournament._id, teamCode: { $ne: null } }).populate('user', 'username');
         assignments.forEach(a => {
           if (a.teamCode && a.user) {
             ownerMap.set(a.teamCode.toUpperCase(), a.user.username);
@@ -247,39 +255,49 @@ app.get('/api/teams', protect, async (req, res) => {
     }
 
     const response = teams.map(t => {
-      // Find config for static data like colors
       const config = TEAMS.find(c => c.id === t.code) || {};
       const owner = ownerMap.get(t.code.toUpperCase());
+      const teamObj = t.toObject();
+      if (!ctx.isSeasonOne && Array.isArray(teamObj.playersBought)) {
+        teamObj.playersBought = teamObj.playersBought.map(hydrateSeasonPlayer);
+      }
 
       return {
-        ...t.toObject(),
-        ...config, // Merge config (colors etc)
-        id: t.code, // Frontend compatibility
+        ...teamObj,
+        ...config,
+        id: t.code,
         budget: t.remainingPurse,
         ownerUsername: owner || null
       };
     });
     res.json(response);
   } catch (err) {
+    if (err instanceof SeasonContextError || err instanceof TournamentPolicyError) {
+      return res.status(err.statusCode).json({ message: err.message });
+    }
     console.error(err);
     res.status(500).json({ message: 'Server Error' });
   }
 });
 
 // --- PLAYERS API ---
-// Protected? User request: "Dashboard Page: Fetch team summary".
-// Usually players list is public or team-visible.
-// Let's protect it to ensure only logged in teams can see.
 app.get('/api/players', protect, async (req, res) => {
   try {
+    const ctx = await resolveControllerContext(req, { operation: TOURNAMENT_OPERATIONS.READ });
+    const { Player: PlayerModel } = ctx.models;
     const { status, team } = req.query;
-    let query = {};
+    const query = { ...ctx.scopeFilter };
     if (status) query.status = status;
     if (team) query.soldToTeam = team;
 
-    const players = await Player.find(query);
+    const players = ctx.isSeasonOne
+      ? await PlayerModel.find(query)
+      : (await PlayerModel.find(query).populate('masterPlayerId')).map(hydrateSeasonPlayer);
     res.json(players);
   } catch (err) {
+    if (err instanceof SeasonContextError || err instanceof TournamentPolicyError) {
+      return res.status(err.statusCode).json({ message: err.message });
+    }
     res.status(500).json({ message: 'Server Error' });
   }
 });
@@ -296,10 +314,18 @@ app.post('/api/auction/requeue', protect, adminOnly, auctionController.requeueUn
 // --- ADMIN WEEK MANAGEMENT ---
 app.post('/api/admin/start-week', protect, adminOnly, async (req, res) => {
     try {
-        const { tournamentId } = req.body;
-        const result = await startNewWeek(tournamentId);
+        const { tournamentId, adminOverride, reason } = req.body;
+        const result = await startNewWeek(tournamentId, {
+            userRole: req.user?.role,
+            adminId: req.user?.userId,
+            adminOverride: Boolean(adminOverride),
+            reason
+        });
         res.json({ success: true, message: `Week ${result.week} started and Playing 11 locked.`, ...result });
     } catch (error) {
+        if (error instanceof SeasonContextError || error instanceof TournamentPolicyError) {
+            return res.status(error.statusCode).json({ message: error.message });
+        }
         console.error("Start Week Error:", error);
         res.status(500).json({ message: error.message || 'Failed to start week' });
     }
@@ -307,13 +333,22 @@ app.post('/api/admin/start-week', protect, adminOnly, async (req, res) => {
 
 app.post('/api/admin/finalize-week', protect, adminOnly, async (req, res) => {
     try {
-        const { tournamentId, skipAudit } = req.body;
-        const result = await finalizeWeek(tournamentId, { skipAudit: Boolean(skipAudit) });
+        const { tournamentId, skipAudit, adminOverride, reason } = req.body;
+        const result = await finalizeWeek(tournamentId, {
+            skipAudit: Boolean(skipAudit),
+            userRole: req.user?.role,
+            adminId: req.user?.userId,
+            adminOverride: Boolean(adminOverride),
+            reason
+        });
         const message = result.auditStatus === 'FALLBACK_SAVED_DATA'
             ? `Week ${result.finalizedWeek} finalized using previously saved match data (external audit failed).`
             : `Week ${result.finalizedWeek} finalized successfully.`;
         res.json({ success: true, message, ...result });
     } catch (error) {
+        if (error instanceof SeasonContextError || error instanceof TournamentPolicyError) {
+            return res.status(error.statusCode).json({ message: error.message });
+        }
         console.error("Finalize Week Error:", error);
         res.status(500).json({ message: error.message || 'Failed to finalize week' });
     }

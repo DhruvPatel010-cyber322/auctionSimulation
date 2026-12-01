@@ -6,6 +6,8 @@ import Tournament from '../models/Tournament.js';
 import Player from '../models/Player.js';
 import { fetchLivePointsApi, computeSeasonRawPoints } from '../config/livePointsApi.js';
 import { findUniqueDbPlayer, normalizeApiName } from './playerMatcher.js';
+import { getSeasonContext, hydrateSeasonPlayer, resolveLegacySeasonOneTournament } from './seasonContext.js';
+import { assertTournamentWritable, recordTournamentAudit, TOURNAMENT_OPERATIONS } from './tournamentPolicy.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -14,7 +16,7 @@ const schedulePath = path.join(__dirname, '..', '..', 'ipl_schedule_export.json'
 /**
  * Synchronizes points for a single match from the external API to the DB (Used during Audit)
  */
-async function syncMatchPointsForAudit(matchId) {
+async function syncMatchPointsForAudit(matchId, ctx = null) {
     console.log(`[Audit] 🔍 Verifying points for match ${matchId}...`);
     try {
         const res = await fetchLivePointsApi(`/points?match_id=${matchId}`);
@@ -29,13 +31,23 @@ async function syncMatchPointsForAudit(matchId) {
             return;
         }
 
-        // Fetch all players for matching
-        const dbPlayers = await Player.find({});
+        const PlayerModel = ctx?.models?.Player || Player;
+        const scopeFilter = ctx?.scopeFilter || {};
+        const isSeasonOne = ctx ? ctx.isSeasonOne : true;
+
+        const rawPlayers = isSeasonOne
+            ? await PlayerModel.find(scopeFilter)
+            : await PlayerModel.find(scopeFilter).populate('masterPlayerId');
+
+        const matchablePlayers = isSeasonOne
+            ? rawPlayers
+            : rawPlayers.map(p => hydrateSeasonPlayer(p));
+
         let updatedCount = 0;
 
         for (const apiP of apiPlayers) {
             const normalized = normalizeApiName(apiP.player);
-            const matchResult = findUniqueDbPlayer(dbPlayers, apiP);
+            const matchResult = findUniqueDbPlayer(matchablePlayers, apiP);
 
             if (matchResult.ambiguous) {
                 console.warn(
@@ -52,7 +64,6 @@ async function syncMatchPointsForAudit(matchId) {
             const bowl = Number(apiP.bowl) || 0;
             const field = Number(apiP.field) || 0;
 
-            // Prepare RAW points for history
             const rawMatchPoints = {
                 matchId: Number(matchId),
                 total: Number(base.toFixed(2)),
@@ -63,7 +74,7 @@ async function syncMatchPointsForAudit(matchId) {
             };
 
             const updateData = {};
-            
+
             // 1. Update perMatchPoints history (ALWAYS store raw)
             let updatedPMP = [...(dbPlayer.perMatchPoints || [])];
             const idx = updatedPMP.findIndex(m => Number(m.matchId) === Number(matchId));
@@ -77,14 +88,14 @@ async function syncMatchPointsForAudit(matchId) {
             // 2. Standardize Player.points to always store season-total RAW points
             updateData.points = computeSeasonRawPoints(updatedPMP);
 
-            // Save to DB
-            await Player.findByIdAndUpdate(dbPlayer._id, { $set: updateData });
+            // Save to scoped Player / SeasonPlayer (never Master Player for Season 2+)
+            await PlayerModel.findByIdAndUpdate(dbPlayer._id, { $set: updateData });
             updatedCount++;
         }
         console.log(`[Audit] ✅ Sync Complete for match ${matchId}. Updated ${updatedCount} players.`);
     } catch (err) {
         console.error(`[Audit] ❌ Failed to sync match ${matchId}:`, err.message);
-        throw err; // Stop finalization if sync fails (per User requirement)
+        throw err;
     }
 }
 
@@ -160,7 +171,8 @@ export const calculatePointsForWindow = async (team, startTime, endTime, snapsho
 
     // Load all players in the snapshot to get their perMatchPoints
     const playerIds = snapshot.players.map(p => (p._id || p).toString());
-    const players = await PlayerModel.find({ _id: { $in: playerIds } }).lean();
+    const scopeFilter = deps.scopeFilter || {};
+    const players = await PlayerModel.find({ ...scopeFilter, _id: { $in: playerIds } }).lean();
 
     let totalWeekPoints = 0;
 
@@ -211,16 +223,24 @@ export const calculatePointsForWindow = async (team, startTime, endTime, snapsho
  * 1. Locks current Playing 11 for all teams into their history for the current week.
  * 2. Sets weekStartTime to now in Tournament.
  */
-export const startNewWeek = async (tournamentId = null) => {
-    const query = tournamentId ? { _id: tournamentId } : {};
-    const tournament = await Tournament.findOne(query).sort({ createdAt: -1 });
-    if (!tournament) throw new Error('Tournament not found');
+export const startNewWeek = async (tournamentId = null, options = {}) => {
+    const resolvedTournament = tournamentId
+        ? null
+        : await resolveLegacySeasonOneTournament();
+    const ctx = await getSeasonContext(tournamentId || resolvedTournament?._id);
 
-    const teams = await Team.find({});
+    const policyRes = assertTournamentWritable(ctx.tournament, TOURNAMENT_OPERATIONS.WEEK_MANAGE, {
+        userRole: options.userRole,
+        adminId: options.adminId,
+        adminOverride: options.adminOverride,
+        reason: options.reason
+    });
+
+    const tournament = ctx.tournament;
+    const teams = await ctx.models.Team.find(ctx.scopeFilter);
     const currentWeek = tournament.currentWeek;
 
     for (const team of teams) {
-        // Create snapshot for the new week
         const snapshot = {
             week: currentWeek,
             players: team.playing11,
@@ -229,7 +249,6 @@ export const startNewWeek = async (tournamentId = null) => {
             isLocked: true
         };
 
-        // If history for this week already exists (e.g. restart), replace it
         const historyIdx = team.playing11History.findIndex(h => h.week === currentWeek);
         if (historyIdx !== -1) {
             team.playing11History[historyIdx] = snapshot;
@@ -240,7 +259,6 @@ export const startNewWeek = async (tournamentId = null) => {
     }
 
     tournament.weekStartTime = new Date();
-    // Ensure weekData entry exists
     const weekIdx = tournament.weekData.findIndex(w => w.week === currentWeek);
     if (weekIdx !== -1) {
         tournament.weekData[weekIdx].startTime = tournament.weekStartTime;
@@ -254,7 +272,19 @@ export const startNewWeek = async (tournamentId = null) => {
     }
 
     await tournament.save();
-    return { week: currentWeek, startTime: tournament.weekStartTime };
+
+    if (policyRes.overrideUsed) {
+        await recordTournamentAudit(Tournament, tournament._id, {
+            adminId: options.adminId,
+            operation: 'START_WEEK',
+            reason: options.reason,
+            affectedCollection: 'Tournament',
+            affectedIds: [String(tournament._id)],
+            after: { week: currentWeek, weekStartTime: tournament.weekStartTime }
+        });
+    }
+
+    return { week: currentWeek, startTime: tournament.weekStartTime, season: ctx.season };
 };
 
 /**
@@ -265,17 +295,50 @@ export const startNewWeek = async (tournamentId = null) => {
  * 4. Marks week finalized, increments Tournament.currentWeek, and syncs Player.points.
  */
 export const finalizeWeek = async (tournamentId = null, options = {}) => {
-    const TournamentModel = options.deps?.Tournament || Tournament;
-    const TeamModel = options.deps?.Team || Team;
-    const PlayerModel = options.deps?.Player || Player;
-    const auditFn = options.deps?.syncMatchPointsForAudit || syncMatchPointsForAudit;
     const skipAudit = Boolean(options.skipAudit);
+    let ctx;
+    let TournamentModel;
+    let TeamModel;
+    let PlayerModel;
+    let auditFn;
 
-    const query = tournamentId ? { _id: tournamentId } : {};
-    const tournament = await TournamentModel.findOne(query).sort({ createdAt: -1 });
+    if (options.deps) {
+        // Isolated test path with injected mocks
+        TournamentModel = options.deps.Tournament || Tournament;
+        TeamModel = options.deps.Team || Team;
+        PlayerModel = options.deps.Player || Player;
+        auditFn = options.deps.syncMatchPointsForAudit || syncMatchPointsForAudit;
+        const query = tournamentId ? { _id: tournamentId } : {};
+        const tournament = await TournamentModel.findOne(query).sort({ createdAt: -1 });
+        ctx = {
+            tournament,
+            tournamentId: tournament?._id,
+            season: Number(tournament?.season || 1),
+            isSeasonOne: Number(tournament?.season || 1) === 1,
+            scopeFilter: Number(tournament?.season || 1) >= 2 ? { tournamentId: tournament?._id } : {}
+        };
+    } else {
+        const targetId = tournamentId || (await resolveLegacySeasonOneTournament())._id;
+        ctx = await getSeasonContext(targetId);
+        TournamentModel = Tournament;
+        TeamModel = ctx.models.Team;
+        PlayerModel = ctx.models.Player;
+        auditFn = (matchId) => syncMatchPointsForAudit(matchId, ctx);
+    }
+
+    const tournament = ctx.tournament;
     if (!tournament || !tournament.weekStartTime) {
         throw new Error('Active week not found or not started.');
     }
+
+    const policyRes = options.deps
+        ? { allowed: true, overrideUsed: false }
+        : assertTournamentWritable(tournament, TOURNAMENT_OPERATIONS.WEEK_MANAGE, {
+            userRole: options.userRole,
+            adminId: options.adminId,
+            adminOverride: options.adminOverride,
+            reason: options.reason
+        });
 
     const currentWeek = tournament.currentWeek;
     const lockKey = `${String(tournament._id)}:${currentWeek}`;
@@ -295,7 +358,7 @@ export const finalizeWeek = async (tournamentId = null, options = {}) => {
 
     try {
         const endTime = options.now ? new Date(options.now) : new Date();
-        const teams = await TeamModel.find({});
+        const teams = await TeamModel.find(ctx.scopeFilter);
 
         let actualStartTime = tournament.weekStartTime;
         const prevWeek = (tournament.weekData || []).find(w => w.week === currentWeek - 1);
@@ -353,6 +416,7 @@ export const finalizeWeek = async (tournamentId = null, options = {}) => {
 
             const result = await calculatePointsForWindow(team, actualStartTime, endTime, snapshot, {
                 Player: PlayerModel,
+                scopeFilter: ctx.scopeFilter,
                 schedule
             });
             const weekPoints = result.total;
@@ -385,12 +449,23 @@ export const finalizeWeek = async (tournamentId = null, options = {}) => {
 
         // --- PHASE 3: Universal Summation ---
         console.log('[Finalize] 🔄 Running final universal summation...');
-        const allPlayers = await PlayerModel.find({});
+        const allPlayers = await PlayerModel.find(ctx.scopeFilter);
         for (const player of allPlayers) {
             const sumPoints = computeSeasonRawPoints(player.perMatchPoints || []);
             await PlayerModel.findByIdAndUpdate(player._id, { $set: { points: sumPoints } });
         }
         console.log('[Finalize] ✅ Universal Summation Complete.');
+
+        if (policyRes.overrideUsed) {
+            await recordTournamentAudit(TournamentModel, tournament._id, {
+                adminId: options.adminId,
+                operation: 'FINALIZE_WEEK',
+                reason: options.reason,
+                affectedCollection: ctx.isSeasonOne ? 'Team' : 'SeasonTeam',
+                affectedIds: teams.map(t => String(t._id)),
+                after: { finalizedWeek: currentWeek, endTime }
+            });
+        }
 
         return {
             finalizedWeek: currentWeek,

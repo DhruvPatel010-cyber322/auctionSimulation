@@ -23,6 +23,9 @@ import { protect } from '../middleware/auth.js';
 import { getTeamScoringSummary } from '../controllers/teamController.js';
 import * as teamController from '../controllers/teamController.js';
 import AuctionState from '../models/AuctionState.js';
+import { createSeasonTwoPlusTournament, deleteSeasonTournamentSafely, SeasonSeederError } from '../services/seasonSeeder.js';
+import { assertTournamentWritable, TOURNAMENT_OPERATIONS, TournamentPolicyError } from '../utils/tournamentPolicy.js';
+import { getSeasonContext, hydrateSeasonPlayer, SeasonContextError } from '../utils/seasonContext.js';
 
 const router = express.Router();
 
@@ -218,63 +221,20 @@ router.get('/tournaments', protect, async (req, res) => {
     }
 });
 
-// 2.2 Delete Tournament
-// 2.2 Delete Tournament (AND RESET GAME DATA)
+// 2.2 Delete Tournament (Season 2+ scoped safe deletion; Season 1 / CLOSED / ARCHIVED blocked)
 router.delete('/tournaments/:id', protect, async (req, res) => {
     if (req.user.role !== 'admin') {
         return res.status(403).json({ message: 'Access Denied: Only admins can delete tournaments.' });
     }
 
     try {
-        const tournamentId = req.params.id;
-        const tournament = await Tournament.findById(tournamentId);
-
-        if (!tournament) {
-            return res.status(404).json({ message: 'Tournament not found' });
-        }
-
-        // 1. Delete the Tournament document
-        await Tournament.findByIdAndDelete(tournamentId);
-
-        // 2. Delete associated user assignments (Cascade)
-        await TournamentUser.deleteMany({ tournament: tournamentId });
-
-        // 3. HARD RESET: INIT DATABASE AGAIN
-        // Reset Players
-        await Player.updateMany({}, {
-            $set: {
-                status: 'AVAILABLE',
-                soldPrice: null,
-                soldToTeam: null,
-                points: 0,
-                isInPlaying11: false,
-                isCaptain: false,
-                isViceCaptain: false
-            }
-        });
-
-        // Reset Teams
-        await Team.updateMany({}, {
-            $set: {
-                remainingPurse: 120, // Default 120 Cr
-                totalSpent: 0,
-                squadSize: 0,
-                overseasCount: 0,
-                playersBought: [],
-                playing11: [],
-                isActive: false, // Reset active status
-                isLoggedIn: false,
-                activeSessionId: null
-            }
-        });
-
-        // Reset Global Auction State
-        await AuctionState.deleteMany({}); // Clear active auction state
-
-        console.log(`[System] Tournament ${tournamentId} deleted. GLOBAL RESET performed.`);
-
-        res.json({ success: true, message: 'Tournament deleted and System Reset successfully' });
+        const result = await deleteSeasonTournamentSafely(req.params.id, req.user);
+        console.log(`[System] Season ${result.season} Tournament ${result.deletedTournamentId} deleted safely (scoped).`);
+        res.json({ success: true, message: 'Tournament deleted safely without affecting other seasons.', ...result });
     } catch (err) {
+        if (err instanceof TournamentPolicyError || err instanceof SeasonSeederError) {
+            return res.status(err.statusCode).json({ message: err.message });
+        }
         console.error('Delete Tournament Error:', err);
         res.status(500).json({ message: 'Failed to delete tournament' });
     }
@@ -282,7 +242,7 @@ router.delete('/tournaments/:id', protect, async (req, res) => {
 
 // 2.5 Create Tournament
 router.post('/create-tournament', protect, async (req, res) => {
-    const { name, accessCode, selectionMode } = req.body;
+    const { name, accessCode, selectionMode, season, previousTournamentId, retentionConfig } = req.body;
 
     if (!name || !accessCode) {
         return res.status(400).json({ message: 'Name and Access Code are required' });
@@ -293,6 +253,14 @@ router.post('/create-tournament', protect, async (req, res) => {
     }
 
     try {
+        if (Number(season || 1) >= 2) {
+            const tournament = await createSeasonTwoPlusTournament(
+                { name, accessCode, selectionMode, season, previousTournamentId, retentionConfig },
+                req.user.userId
+            );
+            return res.status(201).json({ success: true, tournament });
+        }
+
         const tournament = await Tournament.create({
             name,
             accessCode,
@@ -301,6 +269,9 @@ router.post('/create-tournament', protect, async (req, res) => {
         });
         res.json({ success: true, tournament });
     } catch (err) {
+        if (err instanceof SeasonSeederError) {
+            return res.status(err.statusCode).json({ message: err.message });
+        }
         console.error(err);
         res.status(500).json({ message: 'Failed to create tournament' });
     }
@@ -402,8 +373,13 @@ router.post('/tournaments/:id/assign-team', protect, async (req, res) => {
     }
 
     try {
-        const tournament = await Tournament.findById(tournamentId);
-        if (!tournament) return res.status(404).json({ message: 'Tournament not found' });
+        const ctx = await getSeasonContext(tournamentId);
+        assertTournamentWritable(ctx.tournament, TOURNAMENT_OPERATIONS.TEAM_ASSIGNMENT, {
+            userRole: req.user?.role,
+            adminId: req.user?.userId,
+            adminOverride: req.body?.adminOverride,
+            reason: req.body?.reason
+        });
 
         // Update or Create assignment with specific team
         // We use findOneAndUpdate with upsert to handle both "lobby -> team" and "new -> team"
@@ -415,6 +391,9 @@ router.post('/tournaments/:id/assign-team', protect, async (req, res) => {
 
         res.json({ success: true, message: 'Team Assigned Successfully' });
     } catch (err) {
+        if (err instanceof SeasonContextError || err instanceof TournamentPolicyError) {
+            return res.status(err.statusCode).json({ message: err.message });
+        }
         console.error(err);
         if (err.code === 11000) {
             return res.status(409).json({ message: 'Team is already taken' });
@@ -429,11 +408,31 @@ router.post('/tournaments/create', protect, async (req, res) => {
         return res.status(403).json({ message: 'Only admins can create tournaments' });
     }
 
-    const { name } = req.body;
+    const { name, season, previousTournamentId, retentionConfig, selectionMode } = req.body;
     if (!name) return res.status(400).json({ message: 'Tournament name is required' });
 
     try {
         const generatedAccessCode = Math.random().toString(36).substring(2, 8).toUpperCase();
+
+        if (Number(season || 1) >= 2) {
+            const newTournament = await createSeasonTwoPlusTournament(
+                {
+                    name,
+                    accessCode: generatedAccessCode,
+                    selectionMode,
+                    season,
+                    previousTournamentId,
+                    retentionConfig
+                },
+                req.user.userId
+            );
+            return res.status(201).json({
+                success: true,
+                message: `Season ${newTournament.season} tournament created and seeded successfully`,
+                tournament: newTournament
+            });
+        }
+
         const newTournament = new Tournament({
             name,
             accessCode: generatedAccessCode,
@@ -443,6 +442,9 @@ router.post('/tournaments/create', protect, async (req, res) => {
         await newTournament.save();
         res.status(201).json({ success: true, message: 'Tournament created successfully', tournament: newTournament });
     } catch (err) {
+        if (err instanceof SeasonSeederError) {
+            return res.status(err.statusCode).json({ message: err.message });
+        }
         console.error(err);
         res.status(500).json({ message: 'Failed to create tournament' });
     }
@@ -503,17 +505,25 @@ router.post('/tournaments/:id/clear-all-playing11', protect, async (req, res) =>
     }
 
     try {
-        // Clear Playing 11 for all teams
-        await Team.updateMany({}, { $set: { playing11: [], captain: null, viceCaptain: null } });
+        const ctx = await getSeasonContext(req.params.id);
+        assertTournamentWritable(ctx.tournament, TOURNAMENT_OPERATIONS.PLAYING_XI, {
+            userRole: req.user?.role,
+            adminId: req.user?.userId,
+            adminOverride: req.body?.adminOverride,
+            reason: req.body?.reason
+        });
 
-        // Update all players
-        await Player.updateMany(
-            {},
+        await ctx.models.Team.updateMany(ctx.scopeFilter, { $set: { playing11: [], captain: null, viceCaptain: null } });
+        await ctx.models.Player.updateMany(
+            ctx.scopeFilter,
             { $set: { isInPlaying11: false, isCaptain: false, isViceCaptain: false } }
         );
 
         res.json({ success: true, message: 'Cleared Playing XI for all teams successfully' });
     } catch (err) {
+        if (err instanceof SeasonContextError || err instanceof TournamentPolicyError) {
+            return res.status(err.statusCode).json({ message: err.message });
+        }
         console.error("Clear All Playing XI Error:", err);
         res.status(500).json({ message: 'Failed to clear playing XI for all teams' });
     }
@@ -523,16 +533,15 @@ router.post('/tournaments/:id/clear-all-playing11', protect, async (req, res) =>
 router.get('/tournaments/:id/teams', protect, async (req, res) => {
     console.log(`[API] Fetching teams for tournament: ${req.params.id}`);
     try {
-        const tournamentId = req.params.id;
+        const ctx = await getSeasonContext(req.params.id);
+        const tournamentId = ctx.tournamentId;
 
-        // PARALLELIZE 4 Queries to eliminate sequential blocking delay and remove massive population overhead
-        const [tournament, takenAssignments, dbTeams, userAssignment] = await Promise.all([
-            Tournament.findById(tournamentId).lean(),
+        const [takenAssignments, dbTeams, userAssignment] = await Promise.all([
             TournamentUser.find({
                 tournament: tournamentId,
                 teamCode: { $ne: null }
             }).populate('user', 'username').lean(),
-            Team.find({}).lean(), // Optimized: Removed heavy .populate('playersBought') as it delays initial page load 
+            ctx.models.Team.find(ctx.scopeFilter).lean(),
             TournamentUser.findOne({
                 tournament: tournamentId,
                 user: req.user.userId
@@ -597,8 +606,19 @@ router.post('/tournaments/:id/select-team', protect, async (req, res) => {
     if (!teamCode) return res.status(400).json({ message: 'Team Code Required' });
 
     try {
-        const tournament = await Tournament.findById(tournamentId);
-        if (!tournament) return res.status(404).json({ message: 'Tournament not found' });
+        const ctx = await getSeasonContext(tournamentId);
+        const tournament = ctx.tournament;
+        const myExistingAssignment = await TournamentUser.findOne({ tournament: tournamentId, user: userId });
+        const isReturningToOwnTeam = myExistingAssignment?.teamCode === teamCode.toUpperCase();
+
+        if (!isReturningToOwnTeam) {
+            assertTournamentWritable(tournament, TOURNAMENT_OPERATIONS.TEAM_ASSIGNMENT, {
+                userRole: req.user?.role,
+                adminId: req.user?.userId,
+                adminOverride: req.body?.adminOverride,
+                reason: req.body?.reason
+            });
+        }
 
         // Check Selection Mode
         if (tournament.selectionMode === 'ADMIN_ASSIGN' && req.user.role !== 'admin') {
@@ -648,8 +668,8 @@ router.post('/tournaments/:id/select-team', protect, async (req, res) => {
 
         // --- STATELESS LOGIN (Multi-Tournament) ---
 
-        // 1. Fetch Singleton Team
-        const dbTeam = await Team.findOne({ code: teamCode.toUpperCase() });
+        // 1. Fetch Scoped Team (Team for Season 1, SeasonTeam for Season 2+)
+        const dbTeam = await ctx.models.Team.findOne({ ...ctx.scopeFilter, code: teamCode.toUpperCase() });
         if (!dbTeam) return res.status(500).json({ message: 'System Error: Team config missing.' });
 
         // --- NEW SESSION LOGIC ---
@@ -708,6 +728,9 @@ router.post('/tournaments/:id/select-team', protect, async (req, res) => {
         });
 
     } catch (err) {
+        if (err instanceof SeasonContextError || err instanceof TournamentPolicyError) {
+            return res.status(err.statusCode).json({ message: err.message });
+        }
         console.error("Select Team Error:", err);
         res.status(500).json({
             message: 'Failed to select team',
@@ -742,9 +765,9 @@ router.post('/tournaments/:id/unassign-team', firebaseAuth, adminOnly, async (re
             return res.status(404).json({ message: 'User assignment not found in this tournament.' });
         }
 
-        // Emit Socket event so active clients drop the user from the team slot
+        // Emit Socket event so active clients in this tournament room drop the user from the team slot
         if (req.io) {
-            req.io.emit('tournament:team_freed', {
+            req.io.to(`tournament:${tournamentId}`).emit('tournament:team_freed', {
                 tournamentId,
                 userId: userId
             });
@@ -763,8 +786,19 @@ router.post('/tournaments/:id/watch', protect, async (req, res) => {
     const userId = req.user.userId;
 
     try {
-        const tournament = await Tournament.findById(tournamentId);
-        if (!tournament) return res.status(404).json({ message: 'Tournament not found' });
+        const ctx = await getSeasonContext(tournamentId);
+        const tournament = ctx.tournament;
+        const myExistingAssignment = await TournamentUser.findOne({ tournament: tournamentId, user: userId });
+        const isReturningToOwnTeam = myExistingAssignment?.teamCode === teamCode.toUpperCase();
+
+        if (!isReturningToOwnTeam) {
+            assertTournamentWritable(tournament, TOURNAMENT_OPERATIONS.TEAM_ASSIGNMENT, {
+                userRole: req.user?.role,
+                adminId: req.user?.userId,
+                adminOverride: req.body?.adminOverride,
+                reason: req.body?.reason
+            });
+        }
 
         // Issue Spectator Token
         const sessionId = crypto.randomUUID();
@@ -870,8 +904,15 @@ router.post('/tournaments/:id/playing11', protect, async (req, res) => {
     const userId = req.user.userId;
 
     try {
-        const tournament = await Tournament.findById(tournamentId);
-        if (!tournament) return res.status(404).json({ message: 'Tournament not found.' });
+        const ctx = await getSeasonContext(tournamentId);
+        const tournament = ctx.tournament;
+        assertTournamentWritable(tournament, TOURNAMENT_OPERATIONS.PLAYING_XI, {
+            userRole: req.user?.role,
+            adminId: req.user?.userId,
+            adminOverride: req.body?.adminOverride,
+            reason: req.body?.reason
+        });
+
         if (tournament.isPlayingXILocked) {
             return res.status(403).json({ message: 'Playing XI submissions are locked by the Admin.' });
         }
@@ -882,8 +923,8 @@ router.post('/tournaments/:id/playing11', protect, async (req, res) => {
             return res.status(403).json({ message: 'You do not have a team in this tournament.' });
         }
 
-        // 2. Fetch Team PRIOR to validation (Needed for Ownership Check)
-        const team = await Team.findOne({ code: userAssignment.teamCode });
+        // 2. Fetch Scoped Team PRIOR to validation
+        const team = await ctx.models.Team.findOne({ ...ctx.scopeFilter, code: userAssignment.teamCode });
         if (!team) return res.status(404).json({ message: 'Team not found.' });
 
         // 3. Normalize Input
@@ -918,7 +959,10 @@ router.post('/tournaments/:id/playing11', protect, async (req, res) => {
             return res.status(400).json({ message: 'Duplicate players in selection.' });
         }
 
-        const players = await Player.find({ _id: { $in: inputIds } });
+        const rawPlayers = ctx.isSeasonOne
+            ? await ctx.models.Player.find({ _id: { $in: inputIds } })
+            : await ctx.models.Player.find({ ...ctx.scopeFilter, _id: { $in: inputIds } }).populate('masterPlayerId');
+        const players = rawPlayers.map(p => hydrateSeasonPlayer(p));
         if (players.length !== 11) {
             return res.status(400).json({ message: 'One or more invalid player IDs.' });
         }
@@ -978,29 +1022,31 @@ router.post('/tournaments/:id/playing11', protect, async (req, res) => {
         team.viceCaptain = selectedViceCaptain || null;
         await team.save();
 
-        // ── Sync Player fields automatically ──────────────────────────────────
-        // Step A: Clear flags for all players in this team's squad first
-        await Player.updateMany(
-            { _id: { $in: team.playersBought } },
+        // ── Sync scoped Player fields automatically ───────────────────────────
+        await ctx.models.Player.updateMany(
+            { ...ctx.scopeFilter, _id: { $in: team.playersBought } },
             { $set: { isInPlaying11: false, isCaptain: false, isViceCaptain: false } }
         );
 
-        // Step B: Mark Playing XI players
         if (inputIds.length > 0) {
-            await Player.updateMany(
-                { _id: { $in: inputIds } },
+            await ctx.models.Player.updateMany(
+                { ...ctx.scopeFilter, _id: { $in: inputIds } },
                 { $set: { isInPlaying11: true } }
             );
         }
 
-        // Step C: Mark Captain
         if (team.captain) {
-            await Player.findByIdAndUpdate(team.captain, { $set: { isCaptain: true } });
+            await ctx.models.Player.findOneAndUpdate(
+                { ...ctx.scopeFilter, _id: team.captain },
+                { $set: { isCaptain: true } }
+            );
         }
 
-        // Step D: Mark Vice-Captain
         if (team.viceCaptain) {
-            await Player.findByIdAndUpdate(team.viceCaptain, { $set: { isViceCaptain: true } });
+            await ctx.models.Player.findOneAndUpdate(
+                { ...ctx.scopeFilter, _id: team.viceCaptain },
+                { $set: { isViceCaptain: true } }
+            );
         }
         // ─────────────────────────────────────────────────────────────────────
 
@@ -1008,6 +1054,9 @@ router.post('/tournaments/:id/playing11', protect, async (req, res) => {
 
 
     } catch (err) {
+        if (err instanceof SeasonContextError || err instanceof TournamentPolicyError) {
+            return res.status(err.statusCode).json({ message: err.message });
+        }
         console.error("Save Playing XI Error:", err);
         res.status(500).json({ message: 'Failed to save Playing XI' });
     }
@@ -1019,29 +1068,40 @@ router.get('/tournaments/:id/my-squad', protect, async (req, res) => {
     const userId = req.user.userId;
 
     try {
+        const ctx = await getSeasonContext(tournamentId);
         const userAssignment = await TournamentUser.findOne({ tournament: tournamentId, user: userId });
         if (!userAssignment || !userAssignment.teamCode) {
             return res.status(403).json({ message: 'No team assigned.' });
         }
 
-        const team = await Team.findOne({ code: userAssignment.teamCode }).populate('playersBought').populate('playing11');
+        const teamQuery = ctx.models.Team.findOne({ ...ctx.scopeFilter, code: userAssignment.teamCode });
+        const team = ctx.isSeasonOne
+            ? await teamQuery.populate('playersBought').populate('playing11')
+            : await teamQuery
+                .populate({ path: 'playersBought', populate: { path: 'masterPlayerId' } })
+                .populate({ path: 'playing11', populate: { path: 'masterPlayerId' } });
+
         if (!team) return res.status(404).json({ message: 'Team not found.' });
 
-        // NEW: Get Official Scoring Summary
-        const tournament = await Tournament.findById(tournamentId).lean();
-        const scoringSummary = await getTeamScoringSummary(team, tournament);
+        const hydratedPlayers = (team.playersBought || []).map(hydrateSeasonPlayer);
+        const hydratedPlaying11 = (team.playing11 || []).map(hydrateSeasonPlayer);
+        const scoringSummary = await getTeamScoringSummary(team, ctx.tournament, ctx);
 
         res.json({
             success: true,
-            players: team.playersBought,
-            playing11: team.playing11, // Array of objects
+            season: ctx.season,
+            players: hydratedPlayers,
+            playing11: hydratedPlaying11,
             captain: team.captain,
             viceCaptain: team.viceCaptain,
             teamCode: team.code,
-            scoring: scoringSummary // Pass the full summary
+            scoring: scoringSummary
         });
 
     } catch (err) {
+        if (err instanceof SeasonContextError || err instanceof TournamentPolicyError) {
+            return res.status(err.statusCode).json({ message: err.message });
+        }
         console.error("Get My Squad Error:", err);
         res.status(500).json({ message: 'Failed to fetch squad' });
     }
@@ -1052,29 +1112,36 @@ router.get('/tournaments/:id/teams/:teamCode/squad', protect, async (req, res) =
     const { teamCode, id: tournamentId } = req.params;
 
     try {
-        const team = await Team.findOne({ code: teamCode.toUpperCase() })
-            .populate('playersBought')
-            .populate('playing11');
+        const ctx = await getSeasonContext(tournamentId);
+        const teamQuery = ctx.models.Team.findOne({ ...ctx.scopeFilter, code: teamCode.toUpperCase() });
+        const team = ctx.isSeasonOne
+            ? await teamQuery.populate('playersBought').populate('playing11')
+            : await teamQuery
+                .populate({ path: 'playersBought', populate: { path: 'masterPlayerId' } })
+                .populate({ path: 'playing11', populate: { path: 'masterPlayerId' } });
 
         if (!team) return res.status(404).json({ message: 'Team not found.' });
 
-        const tournament = await Tournament.findById(tournamentId).select('currentWeek weekStartTime weekData isPlayingXILocked isCaptaincyLocked').lean();
-
-        // NEW: Get Official Scoring Summary
-        const scoringSummary = await getTeamScoringSummary(team, tournament);
+        const hydratedPlayers = (team.playersBought || []).map(hydrateSeasonPlayer);
+        const hydratedPlaying11 = (team.playing11 || []).map(hydrateSeasonPlayer);
+        const scoringSummary = await getTeamScoringSummary(team, ctx.tournament, ctx);
 
         res.json({
             success: true,
-            players: team.playersBought,
-            playing11: team.playing11,
+            season: ctx.season,
+            players: hydratedPlayers,
+            playing11: hydratedPlaying11,
             captain: team.captain,
             viceCaptain: team.viceCaptain,
             teamCode: team.code,
-            isPlayingXILocked: tournament?.isPlayingXILocked || false,
-            isCaptaincyLocked: tournament?.isCaptaincyLocked || false,
-            scoring: scoringSummary // Pass the full summary
+            isPlayingXILocked: ctx.tournament?.isPlayingXILocked || false,
+            isCaptaincyLocked: ctx.tournament?.isCaptaincyLocked || false,
+            scoring: scoringSummary
         });
     } catch (err) {
+        if (err instanceof SeasonContextError || err instanceof TournamentPolicyError) {
+            return res.status(err.statusCode).json({ message: err.message });
+        }
         console.error("Get Team Squad Error:", err);
         res.status(500).json({ message: 'Failed to fetch team squad' });
     }

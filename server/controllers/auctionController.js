@@ -1,237 +1,258 @@
-import AuctionState from '../models/AuctionState.js';
-import Player from '../models/Player.js';
-import Team from '../models/Team.js';
 import mongoose from 'mongoose';
 import { getIO, updateAuctionTimer } from '../socketHandler.js';
+import {
+    getSeasonContext,
+    hydrateSeasonPlayer,
+    resolveControllerContext,
+    SeasonContextError
+} from '../utils/seasonContext.js';
+import {
+    assertTournamentWritable,
+    TOURNAMENT_OPERATIONS,
+    TournamentPolicyError
+} from '../utils/tournamentPolicy.js';
 
-// Helper to get or create the singleton state
-const getAuctionState = async () => {
-    let state = await AuctionState.findOne();
+function handleControllerError(res, error) {
+    if (error instanceof SeasonContextError || error instanceof TournamentPolicyError) {
+        return res.status(error.statusCode).json({ message: error.message });
+    }
+    return res.status(500).json({ message: error.message });
+}
+
+// Helper to get or create the scoped AuctionState
+const getAuctionState = async (ctx) => {
+    const { AuctionState } = ctx.models;
+    let state = await AuctionState.findOne(ctx.scopeFilter);
     if (!state) {
-        state = await AuctionState.create({
+        const createPayload = {
             status: 'WAITING',
             timerEndsAt: null
-        });
+        };
+        if (!ctx.isSeasonOne) {
+            createPayload.tournamentId = ctx.tournamentId;
+            createPayload.season = ctx.season;
+        }
+        state = await AuctionState.create(createPayload);
     }
     return state;
 };
 
-// --- STANDARDIZATION HELPER ---
-const getStandardizedState = (state, teams) => {
-    const stateObj = state.toObject ? state.toObject() : state;
+async function populateCurrentPlayer(ctx, state) {
+    if (!state) return state;
+    if (ctx.isSeasonOne) {
+        await state.populate('currentPlayer');
+    } else {
+        await state.populate({ path: 'currentPlayer', populate: { path: 'masterPlayerId' } });
+    }
+    return state;
+}
 
-    // 1. Standardize Teams
+async function pickNextAvailablePlayer(ctx) {
+    const { Player } = ctx.models;
+    if (ctx.isSeasonOne) {
+        const minSetDoc = await Player.findOne({ status: 'AVAILABLE' }).sort({ set: 1 }).select('set');
+        if (!minSetDoc) return null;
+        const randomPlayers = await Player.aggregate([
+            { $match: { status: 'AVAILABLE', set: minSetDoc.set } },
+            { $sample: { size: 1 } }
+        ]);
+        if (randomPlayers.length === 0) return null;
+        return Player.findById(randomPlayers[0]._id);
+    }
+
+    // Season 2+: SeasonPlayer references Master Player for `set`
+    const available = await Player.find({ ...ctx.scopeFilter, status: 'AVAILABLE' })
+        .populate('masterPlayerId');
+    if (available.length === 0) return null;
+
+    let minSet = Infinity;
+    for (const sp of available) {
+        const setVal = Number(sp.masterPlayerId?.set ?? 1);
+        if (setVal < minSet) minSet = setVal;
+    }
+    const candidates = available.filter(sp => Number(sp.masterPlayerId?.set ?? 1) === minSet);
+    return candidates[Math.floor(Math.random() * candidates.length)];
+}
+
+// --- STANDARDIZATION HELPER ---
+const getStandardizedState = (state, teams, ctx = null) => {
+    const stateObj = state.toObject ? state.toObject() : { ...state };
+    if (ctx && !ctx.isSeasonOne && stateObj.currentPlayer) {
+        stateObj.currentPlayer = hydrateSeasonPlayer(stateObj.currentPlayer);
+    }
+
     const standardizedTeams = teams.map(t => {
-        const tObj = t.toObject ? t.toObject() : t;
+        const tObj = t.toObject ? t.toObject() : { ...t };
         return {
             ...tObj,
-            id: tObj.code,            // Requirement: team.id = team code
-            budget: tObj.remainingPurse // Requirement: team.budget = remainingPurse
+            id: tObj.code,
+            budget: tObj.remainingPurse
         };
     });
 
-    // 2. Standardize Highest Bidder
     let highestBidderObj = null;
     if (stateObj.highestBidder) {
         const bidderTeam = standardizedTeams.find(t => t.code === stateObj.highestBidder);
-        if (bidderTeam) {
-            highestBidderObj = { id: bidderTeam.code, name: bidderTeam.name, logo: bidderTeam.logo };
-        } else {
-            // Fallback
-            highestBidderObj = { id: stateObj.highestBidder, name: 'Unknown' };
-        }
+        highestBidderObj = bidderTeam
+            ? { id: bidderTeam.code, name: bidderTeam.name, logo: bidderTeam.logo }
+            : { id: stateObj.highestBidder, name: 'Unknown' };
     }
 
     return {
         ...stateObj,
-        highestBidder: highestBidderObj, // Requirement: Object { id, name }
+        highestBidder: highestBidderObj,
         teams: standardizedTeams
     };
 };
-// ------------------------------
 
 export const endTurn = async (req, res) => {
     try {
-        const { winner, amount } = req.body;
-        const state = await getAuctionState();
+        const ctx = await resolveControllerContext(req, { operation: TOURNAMENT_OPERATIONS.AUCTION_BID });
+        const state = await getAuctionState(ctx);
         if (!state) return res.status(404).json({ message: 'Auction state not found' });
 
-        // If winner is provided, mark as SOLD to that team
-        // If not, mark UNSOLD
-
+        const { winner, amount } = req.body;
         if (winner) {
             state.highestBidder = winner;
             state.currentBid = amount;
-            state.timerEndsAt = null; // Stop timer
-            state.status = 'RESOLVING';
-            await state.save();
-            updateAuctionTimer(null); // Clear in-memory timer
-
-            // Trigger resolution (Will pass checks because we just set state)
-            await resolveAuctionTurn();
         } else {
-            // Mark UNSOLD (Manual)
             state.highestBidder = null;
-            state.timerEndsAt = null;
-            state.status = 'RESOLVING';
-            await state.save();
-            updateAuctionTimer(null);
-
-            await resolveAuctionTurn();
         }
+        state.timerEndsAt = null;
+        state.status = 'RESOLVING';
+        await state.save();
+        updateAuctionTimer(null, ctx.roomName, ctx.tournamentId);
 
+        await resolveAuctionTurn(false, ctx.tournamentId, ctx.roomName);
         res.json({ success: true });
     } catch (error) {
-        res.status(500).json({ message: error.message });
+        handleControllerError(res, error);
     }
 };
 
 export const resetTimer = async (req, res) => {
     try {
-        const state = await getAuctionState();
+        const ctx = await resolveControllerContext(req, { operation: TOURNAMENT_OPERATIONS.AUCTION_BID });
+        const { AuctionState, Team } = ctx.models;
+        const state = await getAuctionState(ctx);
         const io = getIO();
 
         if (req.query.action === 'pause') {
             state.status = 'PAUSED';
             if (state.timerEndsAt) {
-                const now = new Date();
-                const remaining = Math.max(0, state.timerEndsAt - now);
-                state.remainingTime = remaining;
+                state.remainingTime = Math.max(0, state.timerEndsAt - new Date());
             }
             state.timerEndsAt = null;
         } else if (req.query.action === 'resume') {
             state.status = 'ACTIVE';
             const durationToAdd = state.remainingTime || 10000;
             state.timerEndsAt = new Date(Date.now() + durationToAdd);
-            state.remainingTime = null; // Clear after using
+            state.remainingTime = null;
         } else if (req.query.action === 'reset') {
-            state.timerEndsAt = new Date(Date.now() + 10000); // 10 seconds
+            state.timerEndsAt = new Date(Date.now() + 10000);
             state.status = 'ACTIVE';
             state.remainingTime = null;
             state.highestBidder = null;
             state.bidHistory = [];
-            // Ensure populate before accessing basePrice
-            await state.populate('currentPlayer');
-            if (state.currentPlayer) {
-                state.currentBid = state.currentPlayer.basePrice;
-            } else {
-                state.currentBid = 0;
-            }
+            await populateCurrentPlayer(ctx, state);
+            const hydrated = hydrateSeasonPlayer(state.currentPlayer);
+            state.currentBid = hydrated ? hydrated.basePrice : 0;
         }
         await state.save();
 
-        // 3. Sync In-Memory Timer
-        updateAuctionTimer(state.timerEndsAt);
+        updateAuctionTimer(state.timerEndsAt, ctx.roomName, ctx.tournamentId);
 
-        // Broadcast Update
         if (io) {
-            const fullState = await AuctionState.findById(state._id).populate('currentPlayer');
-            const teams = await Team.find({});
-            const payload = getStandardizedState(fullState, teams);
-            io.emit('auction:state', payload);
+            const fullState = await populateCurrentPlayer(ctx, await AuctionState.findById(state._id));
+            const teams = await Team.find(ctx.scopeFilter);
+            const payload = getStandardizedState(fullState, teams, ctx);
+            io.to(ctx.roomName).emit('auction:state', payload);
         }
 
         res.json({ success: true });
     } catch (error) {
-        res.status(500).json({ message: error.message });
+        handleControllerError(res, error);
     }
 };
 
 export const getAuctionStatus = async (req, res) => {
     try {
-        const state = await getAuctionState();
-        await state.populate('currentPlayer');
-
-        const teams = await Team.find({});
-        const payload = getStandardizedState(state, teams);
-
+        const ctx = await resolveControllerContext(req, { operation: TOURNAMENT_OPERATIONS.READ });
+        const { Team } = ctx.models;
+        const state = await populateCurrentPlayer(ctx, await getAuctionState(ctx));
+        const teams = await Team.find(ctx.scopeFilter);
+        const payload = getStandardizedState(state, teams, ctx);
         res.json(payload);
     } catch (error) {
-        res.status(500).json({ message: error.message });
+        handleControllerError(res, error);
     }
 };
 
 export const startAuction = async (req, res) => {
     try {
-        let state = await getAuctionState();
+        const ctx = await resolveControllerContext(req, { operation: TOURNAMENT_OPERATIONS.AUCTION_BID });
+        const { AuctionState, Player, Team } = ctx.models;
+        let state = await getAuctionState(ctx);
 
-        // If already active, don't restart unless explicitly forced (or maybe just return current)
-        // Requirement: "Admin starts auction ONCE"
         if (state.status === 'ACTIVE' && state.currentPlayer) {
             return res.status(400).json({ message: 'Auction is already active' });
         }
 
-        // 0. Hard Reset any stranded LIVE players to prevent ghost states
-        await Player.updateMany({ status: 'LIVE' }, { $set: { status: 'AVAILABLE' } });
+        await Player.updateMany({ ...ctx.scopeFilter, status: 'LIVE' }, { $set: { status: 'AVAILABLE' } });
 
-        // Find next available player based on Set (randomly within the earliest set)
-        const minSetDoc = await Player.findOne({ status: 'AVAILABLE' }).sort({ set: 1 }).select('set');
-
-        let nextPlayer = null;
-        if (minSetDoc) {
-            const randomPlayers = await Player.aggregate([
-                { $match: { status: 'AVAILABLE', set: minSetDoc.set } },
-                { $sample: { size: 1 } }
-            ]);
-
-            if (randomPlayers.length > 0) {
-                nextPlayer = await Player.findById(randomPlayers[0]._id);
-            }
-        }
-
+        const nextPlayer = await pickNextAvailablePlayer(ctx);
         if (!nextPlayer) {
             return res.status(404).json({ message: 'No available players left' });
         }
 
+        const hydratedNext = hydrateSeasonPlayer(nextPlayer);
         nextPlayer.status = 'LIVE';
         await nextPlayer.save();
 
         state.status = 'ACTIVE';
         state.currentPlayer = nextPlayer._id;
-        state.currentBid = nextPlayer.basePrice;
+        state.currentBid = hydratedNext.basePrice;
         state.highestBidder = null;
         state.bidHistory = [];
-        state.bidDuration = 10; // Force 10 seconds default
+        state.bidDuration = 10;
         state.timerEndsAt = new Date(Date.now() + (state.bidDuration * 1000));
         await state.save();
 
-        // Sync In-Memory Timer
-        updateAuctionTimer(state.timerEndsAt);
+        updateAuctionTimer(state.timerEndsAt, ctx.roomName, ctx.tournamentId);
 
-        // Fetch full populated state
-        const fullState = await AuctionState.findById(state._id).populate('currentPlayer');
-        const teams = await Team.find({});
-        const standardizedState = getStandardizedState(fullState, teams);
+        const fullState = await populateCurrentPlayer(ctx, await AuctionState.findById(state._id));
+        const teams = await Team.find(ctx.scopeFilter);
+        const standardizedState = getStandardizedState(fullState, teams, ctx);
 
-        // Broadcast via Socket
         const io = getIO();
         if (io) {
-            io.emit('auctionStart', {
-                currentPlayer: fullState.currentPlayer,
+            io.to(ctx.roomName).emit('auctionStart', {
+                currentPlayer: standardizedState.currentPlayer,
                 currentBid: fullState.currentBid,
                 timerEndsAt: state.timerEndsAt
             });
-            io.emit('auction:state', standardizedState);
+            io.to(ctx.roomName).emit('auction:state', standardizedState);
         }
 
         res.json({ success: true, state: standardizedState });
     } catch (error) {
-        res.status(500).json({ message: error.message });
+        handleControllerError(res, error);
     }
 };
 
 export const nextPlayer = async (req, res) => {
     try {
+        const ctx = await resolveControllerContext(req, { operation: TOURNAMENT_OPERATIONS.AUCTION_BID });
+        const { AuctionState, Player, Team } = ctx.models;
+
         await Player.updateMany(
-            { status: 'LIVE' },
+            { ...ctx.scopeFilter, status: 'LIVE' },
             { $set: { status: 'AVAILABLE' } }
         );
 
-        // 1. Resolve current turn if active (Force End)
-        await resolveAuctionTurn();
+        await resolveAuctionTurn(false, ctx.tournamentId, ctx.roomName);
 
-        // HARD RESET: Directly clear the auction state in DB first
-        await AuctionState.updateOne({}, {
+        await AuctionState.updateOne(ctx.scopeFilter, {
             status: 'WAITING',
             currentPlayer: null,
             highestBidder: null,
@@ -240,102 +261,77 @@ export const nextPlayer = async (req, res) => {
             bidHistory: []
         });
 
-        // 1. Find the lowest available set number
-        const minSetDoc = await Player.findOne({ status: 'AVAILABLE' }).sort({ set: 1 }).select('set');
-
-        let nextP = null;
-        if (minSetDoc) {
-            // 2. Select a RANDOM player from that specific set
-            const randomPlayers = await Player.aggregate([
-                { $match: { status: 'AVAILABLE', set: minSetDoc.set } },
-                { $sample: { size: 1 } }
-            ]);
-
-            if (randomPlayers.length > 0) {
-                // Aggregate returns plain objects, so we need to instantiate a Mongoose document 
-                // or just findById the selected random ID to save it properly
-                nextP = await Player.findById(randomPlayers[0]._id);
-            }
-        }
-
-        console.log('[nextPlayer] Next Player Found:', nextP ? nextP.name : 'None');
+        const nextP = await pickNextAvailablePlayer(ctx);
+        const hydratedNext = hydrateSeasonPlayer(nextP);
+        console.log('[nextPlayer] Next Player Found:', hydratedNext ? hydratedNext.name : 'None');
 
         if (!nextP) {
             return res.status(404).json({ message: 'No more players available' });
         }
 
-        // 2b. Mark Player as LIVE
         nextP.status = 'LIVE';
         await nextP.save();
 
-        // 3. Start Auction for Next Player (Upsert ensures existence)
-        const newState = await AuctionState.findOneAndUpdate({}, {
-            status: 'ACTIVE',
-            currentPlayer: nextP._id,
-            currentBid: nextP.basePrice,
-            highestBidder: null,
-            bidHistory: [],
-            timerEndsAt: new Date(Date.now() + 10000) // Default 10s
-        }, { new: true, upsert: true }).populate('currentPlayer');
+        const newState = await AuctionState.findOneAndUpdate(
+            ctx.scopeFilter,
+            {
+                status: 'ACTIVE',
+                currentPlayer: nextP._id,
+                currentBid: hydratedNext.basePrice,
+                highestBidder: null,
+                bidHistory: [],
+                timerEndsAt: new Date(Date.now() + 10000)
+            },
+            { new: true, upsert: true }
+        );
 
-        // Sync In-Memory Timer
-        updateAuctionTimer(newState.timerEndsAt);
+        updateAuctionTimer(newState.timerEndsAt, ctx.roomName, ctx.tournamentId);
 
-        const fullState = await AuctionState.findById(newState._id).populate('currentPlayer');
-        const teams = await Team.find({});
-        const standardizedState = getStandardizedState(fullState, teams);
+        const fullState = await populateCurrentPlayer(ctx, await AuctionState.findById(newState._id));
+        const teams = await Team.find(ctx.scopeFilter);
+        const standardizedState = getStandardizedState(fullState, teams, ctx);
 
         const io = getIO();
         if (io) {
-            io.emit('auctionStart', {
-                currentPlayer: fullState.currentPlayer,
+            io.to(ctx.roomName).emit('auctionStart', {
+                currentPlayer: standardizedState.currentPlayer,
                 currentBid: fullState.currentBid,
                 timerEndsAt: newState.timerEndsAt
             });
-            io.emit('auction:state', standardizedState);
+            io.to(ctx.roomName).emit('auction:state', standardizedState);
         }
 
-        res.json({ success: true, message: `Started auction for ${nextP.name}`, state: standardizedState });
-
+        res.json({ success: true, message: `Started auction for ${hydratedNext.name}`, state: standardizedState });
     } catch (error) {
         console.error('[nextPlayer] Error:', error);
-        res.status(500).json({ message: error.message });
+        handleControllerError(res, error);
     }
 };
 
 export const placeBid = async (req, res) => {
     try {
+        const ctx = await resolveControllerContext(req, { operation: TOURNAMENT_OPERATIONS.AUCTION_BID });
+        const { AuctionState, Team } = ctx.models;
         const { amount } = req.body;
 
-        // --- STRICT AUTH LOGIC ---
-        // 1. Identify Team from Token
         const teamCode = req.user?.teamCode;
-
         if (!teamCode) {
-            console.error('[placeBid] No teamCode in req.user');
             return res.status(401).json({ message: 'Unauthorized. Please login.' });
         }
 
         const normalizedTeamId = teamCode.toUpperCase();
-
-        // 2. Lookup Team in DB
-        const team = await Team.findOne({ code: normalizedTeamId });
-
+        const team = await Team.findOne({ ...ctx.scopeFilter, code: normalizedTeamId });
         if (!team) {
-            console.error(`[placeBid] DB Team not found for code: ${normalizedTeamId}`);
             return res.status(404).json({ message: 'Team not found' });
         }
-        // -------------------------
 
-        // --- RESTORED AUCTION LOGIC ---
-        let state = await getAuctionState();
-
+        let state = await getAuctionState(ctx);
         if (state.status !== 'ACTIVE' || !state.currentPlayer) {
             return res.status(400).json({ message: 'No active auction' });
         }
 
-        await state.populate('currentPlayer');
-        const player = state.currentPlayer;
+        await populateCurrentPlayer(ctx, state);
+        const player = hydrateSeasonPlayer(state.currentPlayer);
 
         if (team.squadSize >= 25) {
             return res.status(400).json({ message: 'Maximum squad size of 25 reached' });
@@ -345,47 +341,38 @@ export const placeBid = async (req, res) => {
             return res.status(400).json({ message: 'Maximum overseas limit of 8 reached' });
         }
 
-        if (state.highestBidder === team.code) { // Compare with Normalized DB Code
+        if (state.highestBidder === team.code) {
             return res.status(400).json({ message: 'You already hold the highest bid' });
         }
 
-        // Logic Change: Treat `amount` as TOTAL BID VALUE (Cleaner control from frontend)
         const newBidAmount = Math.round(parseFloat(amount) * 100) / 100;
-
         if (isNaN(newBidAmount) || newBidAmount <= 0) {
             return res.status(400).json({ message: 'Invalid bid amount' });
         }
 
         const currentBid = state.currentBid || 0;
-
         let minIncrement = 0.05;
         if (currentBid >= 1 && currentBid < 2) minIncrement = 0.10;
         else if (currentBid >= 2 && currentBid < 5) minIncrement = 0.20;
         else if (currentBid >= 5) minIncrement = 0.25;
 
-        // Validation 1: Bid must be higher than current OR equal if it's the opening bid
         if (state.highestBidder) {
             const requiredBid = Math.round((currentBid + minIncrement) * 100) / 100;
             if (newBidAmount < requiredBid) {
                 return res.status(400).json({ message: `Bid must be at least ₹${requiredBid} Cr` });
             }
-        } else {
-            // Opening Bid Logic: Must be at least Base Price (which is currentBid initially)
-            // We allow newBidAmount == currentBid here
-            if (newBidAmount < currentBid) {
-                return res.status(400).json({ message: `Bid must be at least Base Price (₹${currentBid})` });
-            }
+        } else if (newBidAmount < currentBid) {
+            return res.status(400).json({ message: `Bid must be at least Base Price (₹${currentBid})` });
         }
 
-        // Check Budget
         if (team.remainingPurse < newBidAmount) {
             return res.status(400).json({ message: `Insufficient purse. You need ₹${newBidAmount} but have ₹${team.remainingPurse}` });
         }
 
-        // Update State Atomically
         const atomicUpdate = await AuctionState.findOneAndUpdate(
             {
                 _id: state._id,
+                ...ctx.scopeFilter,
                 status: 'ACTIVE',
                 $or: [
                     { highestBidder: { $ne: null }, currentBid: { $lt: newBidAmount } },
@@ -413,91 +400,83 @@ export const placeBid = async (req, res) => {
         }
 
         state = atomicUpdate;
-        updateAuctionTimer(state.timerEndsAt); // Update in-memory timer
+        updateAuctionTimer(state.timerEndsAt, ctx.roomName, ctx.tournamentId);
 
         const io = getIO();
         if (io) {
-            // Send full state update for perfect sync with fresh team data
-            const teams = await Team.find({});
-            const populatedState = await state.populate('currentPlayer');
-
-            const payload = getStandardizedState(populatedState, teams);
-
-            // Single Truth Emission
-            io.emit('auction:state', payload);
-            io.emit('bidPlaced', { amount: newBidAmount }); // Only for sound/toast effect
+            const teams = await Team.find(ctx.scopeFilter);
+            const populatedState = await populateCurrentPlayer(ctx, state);
+            const payload = getStandardizedState(populatedState, teams, ctx);
+            io.to(ctx.roomName).emit('auction:state', payload);
+            io.to(ctx.roomName).emit('bidPlaced', { amount: newBidAmount });
         }
 
         res.json({ success: true, bid: newBidAmount });
     } catch (error) {
-        res.status(500).json({ message: error.message });
+        handleControllerError(res, error);
     }
 };
 
-// Called by Timer Expiry or Admin Force Sell
-// Called by Timer Expiry or Admin Force Sell
-export const resolveAuctionTurn = async (triggeredByTimer = false) => {
+export const resolveAuctionTurn = async (triggeredByTimer = false, tournamentId = null, roomNameOverride = null) => {
     const session = await mongoose.startSession();
     session.startTransaction();
     try {
-        let state = await getAuctionState();
+        let ctx;
+        if (tournamentId) {
+            ctx = await getSeasonContext(tournamentId);
+            assertTournamentWritable(ctx.tournament, TOURNAMENT_OPERATIONS.AUCTION_BID);
+        } else {
+            ctx = await resolveControllerContext({ user: {}, params: {}, body: {}, query: {} }, { allowLegacy: true });
+        }
 
-        // 1. Idempotency Check
+        const roomName = roomNameOverride || ctx.roomName;
+        const { AuctionState, Player, Team } = ctx.models;
+        let state = await getAuctionState(ctx);
+
         if (triggeredByTimer) {
             const now = new Date();
-            // 500ms grace period for slight clock skews
             if (!state.timerEndsAt || new Date(state.timerEndsAt) > now) {
-                console.log(`[resolveAuctionTurn] Ignored premature timer. Ends at: ${state.timerEndsAt}, Now: ${now}`);
                 await session.abortTransaction();
                 return;
             }
         }
 
-        // 2. Active Check
         if ((state.status !== 'ACTIVE' && state.status !== 'RESOLVING') || !state.currentPlayer) {
-            console.log(`[resolveAuctionTurn] Ignored. Status: ${state.status}`);
             await session.abortTransaction();
             return;
         }
 
         const io = getIO();
-        await state.populate('currentPlayer');
-        const player = state.currentPlayer;
+        await populateCurrentPlayer(ctx, state);
+        const rawPlayer = state.currentPlayer;
+        const player = hydrateSeasonPlayer(rawPlayer);
 
         if (state.highestBidder) {
-            // SOLD
             const teamCode = state.highestBidder;
             const amount = state.currentBid;
 
-            // ATOMIC UPDATE to prevent double-spend or double-sell
             const success = await AuctionState.findOneAndUpdate(
-                { _id: state._id, status: { $in: ['ACTIVE', 'RESOLVING'] }, currentPlayer: player._id },
+                { _id: state._id, ...ctx.scopeFilter, status: { $in: ['ACTIVE', 'RESOLVING'] }, currentPlayer: rawPlayer._id },
                 { status: 'SOLD', timerEndsAt: null },
                 { new: true, session }
             );
 
             if (!success) {
-                console.log('[resolveAuctionTurn] Race condition detected. Turn already resolved.');
                 await session.abortTransaction();
                 return;
             }
-            state = success; // Update local ref
+            state = success;
 
-            // Update Team (WITH SESSION)
-            const teamDoc = await Team.findOne({ code: teamCode }).session(session);
-            if (!teamDoc) throw new Error("Winning team no longer exists");
-
-            if (teamDoc.remainingPurse < amount) {
-                throw new Error("Insufficient purse for winning team");
-            }
+            const teamDoc = await Team.findOne({ ...ctx.scopeFilter, code: teamCode }).session(session);
+            if (!teamDoc) throw new Error('Winning team no longer exists');
+            if (teamDoc.remainingPurse < amount) throw new Error('Insufficient purse for winning team');
 
             teamDoc.remainingPurse -= amount;
             teamDoc.squadSize += 1;
             if (player.country !== 'India') teamDoc.overseasCount += 1;
             teamDoc.totalSpent += amount;
 
-            // Update Player (WITH SESSION)
-            const playerDoc = await Player.findById(player._id).session(session);
+            const playerDoc = await Player.findOne({ _id: rawPlayer._id, ...ctx.scopeFilter }).session(session);
             playerDoc.status = 'SOLD';
             playerDoc.soldPrice = amount;
             playerDoc.soldToTeam = teamCode;
@@ -507,83 +486,62 @@ export const resolveAuctionTurn = async (triggeredByTimer = false) => {
             await teamDoc.save({ session });
 
             await session.commitTransaction();
-            updateAuctionTimer(null); // Execute only AFTER successful commit
+            updateAuctionTimer(null, roomName, ctx.tournamentId);
 
             if (io) {
-                // Legacy event for toasts
-                io.emit('playerSold', {
-                    player: player,
+                io.to(roomName).emit('playerSold', {
+                    player,
                     soldTo: { id: teamCode, name: teamDoc.name, logo: teamDoc.logo },
                     price: amount,
                     isSold: true
                 });
-
-                // Full Sync
-                const teams = await Team.find({}); // Read-only, eventual consistency ok
-                const standardizedState = getStandardizedState(state, teams);
-
-                io.emit('auction:state', {
-                    ...standardizedState,
-                    timer: 0 // Explicitly stop timer on clients
-                });
+                const teams = await Team.find(ctx.scopeFilter);
+                const standardizedState = getStandardizedState(state, teams, ctx);
+                io.to(roomName).emit('auction:state', { ...standardizedState, timer: 0 });
             }
-
         } else {
-            // UNSOLD
-            // Atomic Update
             const success = await AuctionState.findOneAndUpdate(
-                { _id: state._id, status: { $in: ['ACTIVE', 'RESOLVING'] }, currentPlayer: player._id },
+                { _id: state._id, ...ctx.scopeFilter, status: { $in: ['ACTIVE', 'RESOLVING'] }, currentPlayer: rawPlayer._id },
                 { status: 'UNSOLD', timerEndsAt: null },
                 { new: true, session }
             );
 
             if (!success) {
-                console.log('[resolveAuctionTurn] Race condition detected (Unsold). Turn already resolved.');
                 await session.abortTransaction();
                 return;
             }
             state = success;
 
-            const playerDoc = await Player.findById(player._id).session(session);
+            const playerDoc = await Player.findOne({ _id: rawPlayer._id, ...ctx.scopeFilter }).session(session);
             playerDoc.status = 'UNSOLD';
             await playerDoc.save({ session });
 
             await session.commitTransaction();
-            updateAuctionTimer(null);
+            updateAuctionTimer(null, roomName, ctx.tournamentId);
 
             if (io) {
-                io.emit('playerSold', {
-                    player: player,
-                    soldTo: null,
-                });
-
-                // Full Sync
-                const teams = await Team.find({});
-                const standardizedState = getStandardizedState(state, teams);
-
-                io.emit('auction:state', {
-                    ...standardizedState,
-                    timer: 0
-                });
+                io.to(roomName).emit('playerSold', { player, soldTo: null });
+                const teams = await Team.find(ctx.scopeFilter);
+                const standardizedState = getStandardizedState(state, teams, ctx);
+                io.to(roomName).emit('auction:state', { ...standardizedState, timer: 0 });
             }
         }
-
     } catch (error) {
-        console.error("Error resolving turn:", error);
+        console.error('Error resolving turn:', error);
         await session.abortTransaction();
     } finally {
         session.endSession();
     }
 };
 
-
-
 export const requeueUnsoldPlayer = async (req, res) => {
     try {
+        const ctx = await resolveControllerContext(req, { operation: TOURNAMENT_OPERATIONS.AUCTION_BID });
+        const { Player } = ctx.models;
         const { playerId } = req.body;
         if (!playerId) return res.status(400).json({ message: 'Player ID required' });
 
-        const player = await Player.findById(playerId);
+        const player = await Player.findOne({ _id: playerId, ...ctx.scopeFilter });
         if (!player) return res.status(404).json({ message: 'Player not found' });
 
         if (player.status !== 'UNSOLD') {
@@ -593,26 +551,29 @@ export const requeueUnsoldPlayer = async (req, res) => {
         player.status = 'AVAILABLE';
         await player.save();
 
-        res.json({ success: true, message: `Player ${player.name} added back to queue` });
+        const hydrated = hydrateSeasonPlayer(
+            ctx.isSeasonOne ? player : await player.populate('masterPlayerId')
+        );
+        res.json({ success: true, message: `Player ${hydrated.name} added back to queue` });
     } catch (error) {
-        res.status(500).json({ message: error.message });
+        handleControllerError(res, error);
     }
 };
 
 export const toggleTrading = async (req, res) => {
     try {
-        let state = await getAuctionState();
+        const ctx = await resolveControllerContext(req, { operation: TOURNAMENT_OPERATIONS.TRADE });
+        const state = await getAuctionState(ctx);
         state.isTradingOpen = !state.isTradingOpen;
         await state.save();
-        
+
         const io = getIO();
         if (io) {
-            // Broadcast new trading state to all clients
-            io.emit('trading:status', { isOpen: state.isTradingOpen });
+            io.to(ctx.roomName).emit('trading:status', { isOpen: state.isTradingOpen });
         }
-        
+
         res.json({ success: true, isTradingOpen: state.isTradingOpen });
     } catch (error) {
-        res.status(500).json({ message: error.message });
+        handleControllerError(res, error);
     }
 };

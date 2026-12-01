@@ -19,10 +19,13 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import Player from '../models/Player.js';
+import SeasonPlayer from '../models/SeasonPlayer.js';
+import Tournament from '../models/Tournament.js';
 import getFantasyPlayerModel from '../models/FantasyPlayer.js';
 import getFantasyMatchModel from '../models/FantasyMatch.js';
 import { getLivePointsApiUrl, fetchLivePointsApi, computeSeasonRawPoints } from '../config/livePointsApi.js';
 import { findUniqueDbPlayer, normalizeApiName } from '../utils/playerMatcher.js';
+import { hydrateSeasonPlayer } from '../utils/seasonContext.js';
 
 const POLL_INTERVAL_MS  = 2 * 60 * 1000; // 2 minutes
 const MATCH_DURATION_MS = (5 * 60) * 60 * 1000; // 5h (as requested)
@@ -55,6 +58,117 @@ export const getSyncState = () => {
 
 // ── Core poll tick ────────────────────────────────────────────────────────────
 
+function buildMatchPointsEntry(matchIdNum, apiPlayer) {
+    const basePoints = Number(apiPlayer.total) || 0;
+    return {
+        matchId: matchIdNum,
+        total: Number(basePoints.toFixed(2)),
+        batting: Number((Number(apiPlayer.bat) || 0).toFixed(2)),
+        bowling: Number((Number(apiPlayer.bowl) || 0).toFixed(2)),
+        fielding: Number((Number(apiPlayer.field) || 0).toFixed(2)),
+        announcement: 0
+    };
+}
+
+export async function syncApiPlayersForSeason(apiPlayers, matchId, deps = {}) {
+    const TournamentModel = deps.Tournament || Tournament;
+    const MasterPlayerModel = deps.Player || Player;
+    const SeasonPlayerModel = deps.SeasonPlayer || SeasonPlayer;
+    const matchIdNum = Number(matchId);
+    const tag = `[LiveSync:${matchId}]`;
+
+    let updated = 0;
+    let ambiguous = 0;
+    let notFound = 0;
+
+    // A. Season 1 (only if active/running, or legacy DB with no Season 1 Tournament doc)
+    const s1Tournament = await TournamentModel.findOne({ season: 1 }).sort({ isDefaultLegacy: -1, createdAt: 1 });
+    const s1Writable = !s1Tournament || s1Tournament.status === 'ACTIVE' || s1Tournament.status === 'RUNNING';
+
+    if (s1Writable) {
+        const dbPlayers = await MasterPlayerModel.find({}).lean();
+        for (const apiPlayer of apiPlayers) {
+            const normalizedName = normalizeApiName(apiPlayer.player);
+            const auctionMatch = findUniqueDbPlayer(dbPlayers, apiPlayer);
+
+            if (auctionMatch.ambiguous) {
+                console.warn(`${tag} [S1] Ambiguous match for "${normalizedName}" — candidates: [${auctionMatch.candidates.join(', ')}] — skipping`);
+                ambiguous++;
+                continue;
+            }
+            const dbPlayer = auctionMatch.player;
+            if (!dbPlayer) {
+                notFound++;
+                continue;
+            }
+
+            const updateData = {};
+            if (!dbPlayer.playerId && apiPlayer.player_id) {
+                updateData.playerId = String(apiPlayer.player_id);
+            }
+
+            const updatedPerMatchPoints = [...(dbPlayer.perMatchPoints || [])];
+            const matchIdx = updatedPerMatchPoints.findIndex(m => Number(m.matchId) === matchIdNum);
+            const entry = buildMatchPointsEntry(matchIdNum, apiPlayer);
+            if (matchIdx !== -1) updatedPerMatchPoints[matchIdx] = entry;
+            else updatedPerMatchPoints.push(entry);
+
+            updateData.perMatchPoints = updatedPerMatchPoints;
+            updateData.points = computeSeasonRawPoints(updatedPerMatchPoints);
+
+            await MasterPlayerModel.findByIdAndUpdate(dbPlayer._id, { $set: updateData });
+            updated++;
+        }
+    } else {
+        console.log(`${tag} [S1] Skipped Season 1 update (status=${s1Tournament.status})`);
+    }
+
+    // B. Season 2+ (strictly ACTIVE / RUNNING tournaments, updating SeasonPlayer only)
+    const activeSeasonTwoPlus = await TournamentModel.find({
+        season: { $gte: 2 },
+        status: { $in: ['ACTIVE', 'RUNNING'] }
+    }).lean();
+
+    for (const tour of activeSeasonTwoPlus) {
+        const rawSeasonPlayers = await SeasonPlayerModel.find({ tournamentId: tour._id })
+            .populate('masterPlayerId')
+            .lean();
+        const matchableSeasonPlayers = rawSeasonPlayers.map(sp => hydrateSeasonPlayer(sp));
+
+        for (const apiPlayer of apiPlayers) {
+            const normalizedName = normalizeApiName(apiPlayer.player);
+            const matchResult = findUniqueDbPlayer(matchableSeasonPlayers, apiPlayer);
+
+            if (matchResult.ambiguous) {
+                console.warn(`${tag} [S${tour.season}:${tour._id}] Ambiguous match for "${normalizedName}" — skipping`);
+                ambiguous++;
+                continue;
+            }
+            const sp = matchResult.player;
+            if (!sp) {
+                notFound++;
+                continue;
+            }
+
+            const updatedPerMatchPoints = [...(sp.perMatchPoints || [])];
+            const matchIdx = updatedPerMatchPoints.findIndex(m => Number(m.matchId) === matchIdNum);
+            const entry = buildMatchPointsEntry(matchIdNum, apiPlayer);
+            if (matchIdx !== -1) updatedPerMatchPoints[matchIdx] = entry;
+            else updatedPerMatchPoints.push(entry);
+
+            await SeasonPlayerModel.findByIdAndUpdate(sp._id, {
+                $set: {
+                    perMatchPoints: updatedPerMatchPoints,
+                    points: computeSeasonRawPoints(updatedPerMatchPoints)
+                }
+            });
+            updated++;
+        }
+    }
+
+    return { updated, ambiguous, notFound };
+}
+
 async function pollAndUpdate(job) {
     const tag = `[LiveSync:${job.matchId}]`;
     try {
@@ -71,83 +185,21 @@ async function pollAndUpdate(job) {
             return;
         }
 
-        // 2. Load all players from auction_v2 and dream11 once per tick
-        const dbPlayers = await Player.find({}).lean();
+        // 2. Update FANTASY module (dream11 DB — kept independent)
         const FantasyPlayer = await getFantasyPlayerModel();
         const fantasyPlayers = await FantasyPlayer.find({}).lean();
-
-        let updated   = 0;
-        let ambiguous = 0;
-        let notFound  = 0;
-
-        // 3. Process each API player
         for (const apiPlayer of apiPlayers) {
-            const normalizedName = normalizeApiName(apiPlayer.player);
             const basePoints = Number(apiPlayer.total) || 0;
-
-            // --- 1. Update FANTASY module (dream11 DB) ---
             const fantasyMatch = findUniqueDbPlayer(fantasyPlayers, apiPlayer);
             if (fantasyMatch.player) {
                 await FantasyPlayer.findByIdAndUpdate(fantasyMatch.player._id, {
                     $set: { points: basePoints }
                 });
             }
-
-            // --- 2. Update AUCTION module (auction_v2 DB) ---
-            const auctionMatch = findUniqueDbPlayer(dbPlayers, apiPlayer);
-
-            if (auctionMatch.ambiguous) {
-                console.warn(
-                    `${tag} Ambiguous match for "${normalizedName}" — candidates: [${auctionMatch.candidates.join(', ')}] — skipping`
-                );
-                ambiguous++;
-                continue;
-            }
-
-            const dbPlayer = auctionMatch.player;
-            if (!dbPlayer) {
-                notFound++;
-                continue;
-            }
-
-            const updateData = {};
-
-            // Check for playerId update if missing
-            if (!dbPlayer.playerId && apiPlayer.player_id) {
-                updateData.playerId = String(apiPlayer.player_id);
-            }
-
-            // Update perMatchPoints array (RAW points)
-            const matchIdNum = Number(job.matchId);
-            let updatedPerMatchPoints = [...(dbPlayer.perMatchPoints || [])];
-            const matchIdx = updatedPerMatchPoints.findIndex(m => m.matchId === matchIdNum);
-            
-            const matchPointsEntry = {
-                matchId: matchIdNum,
-                total: Number(basePoints.toFixed(2)),
-                batting: Number((Number(apiPlayer.bat) || 0).toFixed(2)),
-                bowling: Number((Number(apiPlayer.bowl) || 0).toFixed(2)),
-                fielding: Number((Number(apiPlayer.field) || 0).toFixed(2)),
-                announcement: 0
-            };
-
-            if (matchIdx !== -1) {
-                updatedPerMatchPoints[matchIdx] = matchPointsEntry;
-            } else {
-                updatedPerMatchPoints.push(matchPointsEntry);
-            }
-            updateData.perMatchPoints = updatedPerMatchPoints;
-
-            // Standardize Player.points to always store season-total RAW points
-            updateData.points = computeSeasonRawPoints(updatedPerMatchPoints);
-
-            // Update DB with RAW per-match and season-total points
-            await Player.findByIdAndUpdate(dbPlayer._id, {
-                $set: updateData
-            });
-
-            updated++;
         }
+
+        // 3. Update Auction module (Season 1 + active Season 2+ tournaments)
+        const { updated, ambiguous, notFound } = await syncApiPlayersForSeason(apiPlayers, job.matchId);
 
         job.lastUpdatedAt = new Date().toISOString();
         console.log(

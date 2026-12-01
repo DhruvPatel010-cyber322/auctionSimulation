@@ -1,6 +1,6 @@
-import Team from '../models/Team.js';
-import Tournament from '../models/Tournament.js';
 import { calculatePointsForWindow } from '../utils/weekManager.js';
+import { resolveControllerContext, SeasonContextError } from '../utils/seasonContext.js';
+import { TOURNAMENT_OPERATIONS, TournamentPolicyError } from '../utils/tournamentPolicy.js';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -156,7 +156,7 @@ async function buildPlayerBreakdown(team, tournament, squadPlayers, livePlayerPo
 
 
 // --- REUSABLE SCORING LOGIC ---
-export const getTeamScoringSummary = async (team, tournament) => {
+export const getTeamScoringSummary = async (team, tournament, ctx = null) => {
     // 1. Finalized total from past weeks (already includes Week 1 from migration)
     let totalFinalized = team.totalPoints || 0;
     let currentWeekLivePoints = 0;
@@ -168,7 +168,7 @@ export const getTeamScoringSummary = async (team, tournament) => {
 
     // 3. Add live points only for Week 2+ (or if Week 1 snapshot somehow existed)
     if (weekStartTime) {
-        const snapshot = team.playing11History.find(h => h.week === currentWeekNum);
+        const snapshot = (team.playing11History || []).find(h => h.week === currentWeekNum);
         
         let actualStartTime = weekStartTime;
         const prevWeek = tournament?.weekData?.find(w => w.week === currentWeekNum - 1);
@@ -181,7 +181,8 @@ export const getTeamScoringSummary = async (team, tournament) => {
                 team, 
                 actualStartTime, 
                 new Date(), // Current live window
-                snapshot
+                snapshot,
+                ctx ? { Player: ctx.models.Player, scopeFilter: ctx.scopeFilter } : {}
             );
             currentWeekLivePoints = result.total;
             playerWeekPoints = result.playerPoints;
@@ -219,13 +220,15 @@ export const getTeamScoringSummary = async (team, tournament) => {
 
 export const getPointsTable = async (req, res) => {
     try {
-        const tournamentId = req.params.id;
-        const query = tournamentId ? { _id: tournamentId } : {};
-        const tournament = await Tournament.findOne(query).sort({ createdAt: -1 });
-        const teams = await Team.find({}).populate('playing11');
+        const ctx = await resolveControllerContext(req, {
+            requireTournament: true,
+            operation: TOURNAMENT_OPERATIONS.READ
+        });
+        const { Team: TeamModel } = ctx.models;
+        const teams = await TeamModel.find(ctx.scopeFilter).populate('playing11');
 
         const pointsTable = await Promise.all(teams.map(async team => {
-            return await getTeamScoringSummary(team, tournament);
+            return await getTeamScoringSummary(team, ctx.tournament, ctx);
         }));
 
         // Sort by Grand Total (Descending)
@@ -233,12 +236,16 @@ export const getPointsTable = async (req, res) => {
 
         res.json({
             success: true,
-            currentWeek: tournament?.currentWeek || 1,
-            isWeekActive: !!tournament?.weekStartTime,
+            season: ctx.season,
+            currentWeek: ctx.tournament?.currentWeek || 1,
+            isWeekActive: !!ctx.tournament?.weekStartTime,
             pointsTable
         });
 
     } catch (error) {
+        if (error instanceof SeasonContextError || error instanceof TournamentPolicyError) {
+            return res.status(error.statusCode).json({ message: error.message });
+        }
         console.error("Get Points Table Error:", error);
         res.status(500).json({ message: 'Failed to fetch points table' });
     }
