@@ -2,6 +2,14 @@ import React, { createContext, useContext, useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import * as api from '../services/api';
 
+// Only persist essential auth fields — avoids bloating localStorage with
+// large nested arrays (playersBought, squad data, etc.)
+const slimUser = (userData) => {
+    if (!userData) return null;
+    const { playersBought, squad, players, ...slim } = userData;
+    return slim;
+};
+
 const AuthContext = createContext();
 
 export const useAuth = () => useContext(AuthContext);
@@ -91,7 +99,9 @@ export const AuthProvider = ({ children }) => {
                 setUser(userData);
                 setToken(data.token);
                 localStorage.setItem('token', data.token);
-                localStorage.setItem('user', JSON.stringify(userData));
+                // Store only essential fields — strips large nested arrays
+                localStorage.setItem('user', JSON.stringify(slimUser(userData)));
+                // Never persist the Firebase token — it's short-lived and should stay in memory
                 return { success: true };
             }
             return { success: false, message: data.message };

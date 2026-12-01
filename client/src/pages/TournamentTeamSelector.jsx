@@ -131,7 +131,7 @@ const TournamentTeamSelector = () => {
             if (res.ok) {
                 localStorage.setItem('token', data.token);
                 localStorage.setItem('user', JSON.stringify(data.team));
-                window.location.href = '/dashboard';
+                window.location.href = '/points-table';
             } else {
                 setError(data.message || 'Team Selection Failed');
                 setLoading(false);
@@ -163,7 +163,7 @@ const TournamentTeamSelector = () => {
             if (res.ok) {
                 localStorage.setItem('token', data.token);
                 localStorage.setItem('user', JSON.stringify(data.team));
-                window.location.href = '/dashboard';
+                window.location.href = '/points-table';
             } else {
                 setError(data.message || 'Failed to enter watch mode');
                 setLoading(false);
@@ -273,10 +273,10 @@ const TournamentTeamSelector = () => {
                 <div className="text-center mb-8 relative">
                     {myAssignedTeam && (
                         <Link
-                            to="/dashboard"
+                            to="/points-table"
                             className="absolute top-0 right-0 hidden md:flex items-center gap-2 px-6 py-2 bg-green-600 hover:bg-green-500 text-white font-bold rounded-full shadow-lg shadow-green-600/20 transition-all animate-in fade-in"
                         >
-                            Go to Dashboard <ArrowRight size={18} />
+                            Go to Points Table <ArrowRight size={18} />
                         </Link>
                     )}
                     <div className="inline-flex items-center justify-center w-16 h-16 rounded-full bg-gradient-to-br from-blue-400 to-indigo-600 mb-6 shadow-2xl shadow-blue-500/30">
@@ -295,10 +295,10 @@ const TournamentTeamSelector = () => {
                     {myAssignedTeam && (
                         <div className="md:hidden mt-4">
                             <Link
-                                to="/dashboard"
+                                to="/points-table"
                                 className="inline-flex items-center gap-2 px-6 py-3 bg-green-600 hover:bg-green-500 text-white font-bold rounded-full shadow-lg shadow-green-600/20 transition-all"
                             >
-                                Go to Dashboard <ArrowRight size={18} />
+                                Go to Points Table <ArrowRight size={18} />
                             </Link>
                         </div>
                     )}

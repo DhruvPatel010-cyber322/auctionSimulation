@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { API_BASE_URL as API_URL } from '../config';
 import { Trophy, AlertCircle, ChevronDown, Star } from 'lucide-react';
 import { cn } from '../lib/utils';
+import LiveScoreboardHub from '../components/LiveScoreboardHub';
 
 const POINT_FILTERS = [
     { key: 'total',    label: 'Total Points',    color: 'text-indigo-600',  bg: 'bg-indigo-50',  border: 'border-indigo-200' },
@@ -25,6 +26,7 @@ const PointsTablePage = () => {
     const [error, setError] = useState('');
     const [pointsFilter, setPointsFilter] = useState('total');
     const [showDropdown, setShowDropdown] = useState(false);
+    const [showAllWeeks, setShowAllWeeks] = useState(false);
 
     const activeFilter = POINT_FILTERS.find(f => f.key === pointsFilter);
 
@@ -57,6 +59,8 @@ const PointsTablePage = () => {
         };
 
         fetchPoints();
+        const interval = setInterval(fetchPoints, 60000); // 1 min auto-refresh
+        return () => clearInterval(interval);
     }, []);
 
     // Re-sort whenever filter changes
@@ -69,6 +73,7 @@ const PointsTablePage = () => {
 
     return (
         <div className="max-w-7xl mx-auto p-4 md:p-8">
+            <LiveScoreboardHub />
             <header className="mb-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
                 <div>
                     <h1 className="text-2xl md:text-3xl font-black text-gray-900 flex items-center gap-3">
@@ -110,6 +115,15 @@ const PointsTablePage = () => {
                 </div>
             </header>
 
+            <div className="flex justify-end mb-4">
+                <button
+                    onClick={() => setShowAllWeeks(!showAllWeeks)}
+                    className="text-sm font-bold text-blue-600 hover:text-blue-700 bg-blue-50 hover:bg-blue-100 px-4 py-2 rounded-xl transition-colors flex items-center gap-2"
+                >
+                    {showAllWeeks ? 'Hide Previous Weeks' : 'Show All Weeks'}
+                </button>
+            </div>
+
             <div className="bg-white rounded-3xl shadow-sm border border-gray-100 overflow-hidden animate-in fade-in slide-in-from-bottom-4">
                 <div className="overflow-x-auto">
                     <table className="w-full text-left">
@@ -117,25 +131,35 @@ const PointsTablePage = () => {
                             <tr className="bg-gray-50 border-b border-gray-100 text-xs uppercase text-gray-400 font-bold tracking-wider">
                                 <th className="p-3 md:p-6">Pos</th>
                                 <th className="p-3 md:p-6">Team</th>
-                                <th className="p-3 md:p-6 text-center">Playing XI</th>
-                                <th className={cn('p-3 md:p-6 text-right', activeFilter.color)}>{activeFilter.label}</th>
+                                
+                                {/* Dynamic Week Columns */}
+                                {(() => {
+                                    const maxWeeks = Math.max(0, ...pointsTable.flatMap(t => 
+                                        Object.keys(t.weeklyBreakdown || {}).map(k => parseInt(k.replace('week', '')))
+                                    ));
+                                    const displayWeeks = showAllWeeks ? Array.from({ length: maxWeeks }, (_, i) => i + 1) 
+                                        : Array.from({ length: Math.min(2, maxWeeks) }, (_, i) => maxWeeks - 1 + i).filter(w => w > 0);
+                                    
+                                    return displayWeeks.map(w => (
+                                        <th key={w} className="p-3 md:p-6 text-center">Wk {w}</th>
+                                    ));
+                                })()}
+
+                                <th className="p-3 md:p-6 text-center text-blue-600 bg-blue-50/50">Live</th>
+                                <th className={cn('p-3 md:p-6 text-right font-black', activeFilter.color)}>Total Pts</th>
                             </tr>
                         </thead>
                         <tbody className="divide-y divide-gray-50">
                             {sortedTable.map((team, index) => {
                                 const pts = getTeamPoints(team, pointsFilter);
+                                const maxWeeks = Math.max(0, ...pointsTable.flatMap(t => 
+                                    Object.keys(t.weeklyBreakdown || {}).map(k => parseInt(k.replace('week', '')))
+                                ));
+
                                 return (
                                     <tr key={team.id} className="hover:bg-blue-50/50 transition-colors group">
                                         <td className="p-3 md:p-6 font-bold text-gray-400 group-hover:text-blue-600 transition-colors">
-                                            {index === 0 ? (
-                                                <span className="text-yellow-500 text-lg">🥇</span>
-                                            ) : index === 1 ? (
-                                                <span className="text-gray-400 text-lg">🥈</span>
-                                            ) : index === 2 ? (
-                                                <span className="text-amber-600 text-lg">🥉</span>
-                                            ) : (
-                                                `#${index + 1}`
-                                            )}
+                                            {index === 0 ? '🥇' : index === 1 ? '🥈' : index === 2 ? '🥉' : `#${index + 1}`}
                                         </td>
                                         <td className="p-3 md:p-6">
                                             <div className="flex items-center gap-2 md:gap-4">
@@ -148,14 +172,32 @@ const PointsTablePage = () => {
                                                 </div>
                                             </div>
                                         </td>
-                                        <td className="p-3 md:p-6 text-center">
-                                            <span className={`px-2 py-1 rounded-full text-xs font-bold ${team.playing11Count === 11 ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'}`}>
-                                                {team.playing11Count}/11
+                                        
+                                        {/* Weekly Data Cells */}
+                                        {(() => {
+                                            const maxWeeks = Math.max(0, ...pointsTable.flatMap(t => 
+                                                Object.keys(t.weeklyBreakdown || {}).map(k => parseInt(k.replace('week', '')))
+                                            ));
+                                            const displayWeeks = showAllWeeks ? Array.from({ length: maxWeeks }, (_, i) => i + 1) 
+                                                : Array.from({ length: Math.min(2, maxWeeks) }, (_, i) => maxWeeks - 1 + i).filter(w => w > 0);
+                                            
+                                            return displayWeeks.map(w => (
+                                                <td key={w} className="p-3 md:p-6 text-center font-bold text-gray-500">
+                                                    {team.weeklyBreakdown?.[`week${w}`] || '-'}
+                                                </td>
+                                            ));
+                                        })()}
+
+                                        <td className="p-3 md:p-6 text-center bg-blue-50/20">
+                                            <span className="font-black text-blue-600">
+                                                +{team.livePoints || 0}
                                             </span>
                                         </td>
+
                                         <td className="p-3 md:p-6 text-right">
-                                            <div className={cn('text-2xl md:text-3xl font-black group-hover:scale-110 transition-transform origin-right', activeFilter.color)}>{pts}</div>
-                                            <div className="text-xs font-bold text-gray-400 uppercase">Pts</div>
+                                            <div className={cn('text-2xl md:text-3xl font-black group-hover:scale-110 transition-transform origin-right', activeFilter.color)}>
+                                                {pts}
+                                            </div>
                                         </td>
                                     </tr>
                                 );

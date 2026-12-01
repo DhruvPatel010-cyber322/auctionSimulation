@@ -137,7 +137,7 @@ const MainMenuPage = () => {
                         </div>
                     </article>
 
-                    {/* Fantasy Box */}
+                    {/* Fantasy Box (Dream11) */}
                     <article 
                         onClick={() => navigate('/fantasy')} 
                         className="group relative cursor-pointer overflow-hidden rounded-[36px] bg-gradient-to-br from-red-600 to-rose-700 shadow-xl hover:shadow-2xl hover:shadow-red-500/30 hover:-translate-y-1 transition-all duration-300"

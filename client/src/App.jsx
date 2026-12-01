@@ -20,13 +20,12 @@ import MatchCentrePage from './pages/MatchCentrePage';
 import ProfilePage from './pages/ProfilePage';
 import AdminPage from './pages/AdminPage';
 import ErrorBoundary from './components/ErrorBoundary';
-// Revert to RequireAuth logic if changed previously
 import RequireAuth from './components/RequireAuth';
 import RequireAdmin from './components/RequireAdmin';
-// Main Menu
 import MainMenuPage from './pages/MainMenuPage';
+import PlayerPointsPage from './pages/PlayerPointsPage';
 
-// Fantasy Module Imports
+// Fantasy Module Imports (Dream11)
 import FantasyMatchesPage from './pages/FantasyMatchesPage';
 import TeamBuilderPage from './pages/TeamBuilderPage';
 import MyFantasyTeamsPage from './pages/MyFantasyTeamsPage';
@@ -49,7 +48,7 @@ function App() {
 
               <Route path="/admin" element={<RequireAdmin><AdminPage /></RequireAdmin>} />
 
-              {/* Protected Routes (Layout applied) */}
+              {/* Protected Routes */}
               <Route element={<RequireAuth />}>
                 <Route path="/" element={<MainLayout />}>
                   <Route index element={<Navigate to="/main-menu" replace />} />
@@ -63,9 +62,10 @@ function App() {
                   <Route path="points-table" element={<PointsTablePage />} />
                   <Route path="match-centre" element={<MatchCentrePage />} />
                   <Route path="profile" element={<ProfilePage />} />
+                  <Route path="player-points" element={<PlayerPointsPage />} />
                 </Route>
 
-                {/* Fantasy Routes */}
+                {/* Fantasy Routes (Dream11) */}
                 <Route path="/fantasy" element={<FantasyLayout />}>
                   <Route index element={<FantasyMatchesPage />} />
                   <Route path="match-centre" element={<MatchCentrePage />} />
@@ -77,7 +77,7 @@ function App() {
                 </Route>
               </Route>
 
-              {/* Fallback code */}
+              {/* Fallback */}
               <Route path="*" element={<div className="p-10 text-center"><h1>404 - Page Not Found</h1><a href="/login" className="text-blue-500">Go Home</a></div>} />
             </Routes>
           </BrowserRouter>

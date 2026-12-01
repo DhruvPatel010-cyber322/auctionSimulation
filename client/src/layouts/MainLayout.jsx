@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Outlet, NavLink, Link } from 'react-router-dom';
-import { LayoutDashboard, Gavel, Users, UserCircle, Menu, X, BookOpen, LogOut, Wallet, Shield, Trophy, Check, ArrowLeftRight, ArrowLeft } from 'lucide-react';
+import { LayoutDashboard, Gavel, Users, UserCircle, Menu, X, BookOpen, LogOut, Wallet, Shield, Trophy, Check, ArrowLeftRight, ArrowLeft, Zap, Activity, ListOrdered } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
@@ -88,10 +88,11 @@ const MainLayout = () => {
         { name: 'Players', path: '/players', icon: Users },
         { name: 'Teams', path: '/teams', icon: Users },
         { name: 'Trade', path: '/trade', icon: ArrowLeftRight },
-        { name: 'Match Centre', path: '/match-centre', icon: Trophy },
+        { name: 'Match Centre', path: '/match-centre', icon: Activity },
         { name: 'Rules', path: '/rules', icon: BookOpen },
         { name: 'Playing XI', path: '/select-playing-xi', icon: Check },
-        { name: 'Points Table', path: '/points-table', icon: Trophy },
+        { name: 'Points Table', path: '/points-table', icon: ListOrdered },
+        { name: 'Player Points', path: '/player-points', icon: Zap },
         { name: 'Main Menu', path: '/main-menu', icon: ArrowLeft },
     ];
 
@@ -215,7 +216,7 @@ const MainLayout = () => {
 
             {/* Mobile Bottom Navigation */}
             {(() => {
-                const primaryPaths = ['/dashboard', '/select-playing-xi', '/match-centre', '/points-table'];
+                const primaryPaths = ['/dashboard', '/select-playing-xi', '/match-centre', '/points-table', '/player-points'];
                 const primaryItems = navItems.filter(item => !item.hidden && primaryPaths.includes(item.path)).sort((a,b) => primaryPaths.indexOf(a.path) - primaryPaths.indexOf(b.path));
                 const moreItems = navItems.filter(item => !item.hidden && !primaryPaths.includes(item.path));
                 return (
