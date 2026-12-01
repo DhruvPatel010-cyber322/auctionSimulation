@@ -59,16 +59,34 @@ const seasonAuctionStateSchema = new mongoose.Schema({
                 'NONE',
                 'AWAITING_FORMER_DECISION_1',
                 'AWAITING_HIGHEST_BIDDER_COUNTER',
-                'AWAITING_FORMER_FINAL_DECISION'
+                'AWAITING_FORMER_FINAL_DECISION',
+                'COMPLETED'
             ],
             default: 'NONE'
         },
         processing: { type: Boolean, default: false },
         txId: { type: String, default: null },
+        rtmAppliedTxId: { type: String, default: null },
+        playerId: { type: mongoose.Schema.Types.ObjectId, ref: 'SeasonPlayer', default: null },
+        formerTeamId: { type: mongoose.Schema.Types.ObjectId, ref: 'SeasonTeam', default: null },
         formerTeamCode: { type: String, default: null },
+        highestBidderTeamId: { type: mongoose.Schema.Types.ObjectId, ref: 'SeasonTeam', default: null },
         highestBidderCode: { type: String, default: null },
         originalBid: { type: Number, default: null },
-        counterBidAmount: { type: Number, default: null }
+        counterBidAmount: { type: Number, default: null },
+        finalPrice: { type: Number, default: null },
+        winnerTeamCode: { type: String, default: null },
+        rtmCardConsumed: { type: Boolean, default: false },
+        startedAt: { type: Date, default: null },
+        completedAt: { type: Date, default: null },
+        decisionHistory: [{
+            step: String,
+            actorUserId: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+            teamCode: String,
+            decision: String,
+            amount: { type: Number, default: null },
+            timestamp: { type: Date, default: Date.now }
+        }]
     },
     updatedAt: { type: Date, default: Date.now }
 }, {

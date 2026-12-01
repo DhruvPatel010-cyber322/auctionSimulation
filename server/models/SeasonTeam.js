@@ -102,6 +102,10 @@ const seasonTeamSchema = new mongoose.Schema({
         order: { type: Number, required: true },
         price: { type: Number, required: true }
     }],
+    retentionCost: {
+        type: Number,
+        default: 0
+    },
     baseRtmCards: {
         type: Number,
         default: 0
@@ -113,6 +117,10 @@ const seasonTeamSchema = new mongoose.Schema({
     adminBonusRtmCards: {
         type: Number,
         default: 0
+    },
+    awardedBonusTxIds: {
+        type: [String],
+        default: []
     },
     usedRtmCards: {
         type: Number,
@@ -129,6 +137,7 @@ const seasonTeamSchema = new mongoose.Schema({
         counterBid: { type: Number, default: null },
         finalPrice: { type: Number, required: true },
         outcome: { type: String, enum: ['WON', 'LOST', 'DECLINED'], required: true },
+        rtmCardConsumed: { type: Boolean, default: false },
         timestamp: { type: Date, default: Date.now }
     }]
 }, {

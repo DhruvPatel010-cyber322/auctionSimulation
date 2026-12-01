@@ -26,6 +26,7 @@ import AuctionState from '../models/AuctionState.js';
 import { createSeasonTwoPlusTournament, deleteSeasonTournamentSafely, SeasonSeederError } from '../services/seasonSeeder.js';
 import { assertTournamentWritable, TOURNAMENT_OPERATIONS, TournamentPolicyError } from '../utils/tournamentPolicy.js';
 import { getSeasonContext, hydrateSeasonPlayer, SeasonContextError } from '../utils/seasonContext.js';
+import retentionRtmRoutes from './retentionRtmRoutes.js';
 
 const router = express.Router();
 
@@ -1149,5 +1150,8 @@ router.get('/tournaments/:id/teams/:teamCode/squad', protect, async (req, res) =
 
 // 10. Points Table
 router.get('/tournaments/:id/points-table', protect, teamController.getPointsTable);
+
+// 11. Season 2+ Retention & RTM Routes
+router.use('/', retentionRtmRoutes);
 
 export default router;

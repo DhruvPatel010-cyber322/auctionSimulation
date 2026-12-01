@@ -66,8 +66,8 @@ export function validateRetentionConfig(retentionConfig) {
         }
         normalizedPrices = predefinedSlotPrices.slice(0, maxRetentions).map((price, idx) => {
             const num = Number(price);
-            if (!Number.isFinite(num) || num < 0) {
-                throw new SeasonSeederError(`Invalid predefinedSlotPrices[${idx}]: must be >= 0.`, 400);
+            if (!Number.isFinite(num) || num <= 0) {
+                throw new SeasonSeederError(`Invalid predefinedSlotPrices[${idx}]: must be > 0.`, 400);
             }
             return num;
         });

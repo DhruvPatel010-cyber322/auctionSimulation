@@ -11,6 +11,7 @@ import {
     TOURNAMENT_OPERATIONS,
     TournamentPolicyError
 } from '../utils/tournamentPolicy.js';
+import { openRtmOpportunityIfEligible } from '../services/rtmService.js';
 
 function handleControllerError(res, error) {
     if (error instanceof SeasonContextError || error instanceof TournamentPolicyError) {
@@ -192,7 +193,16 @@ export const startAuction = async (req, res) => {
     try {
         const ctx = await resolveControllerContext(req, { operation: TOURNAMENT_OPERATIONS.AUCTION_BID });
         const { AuctionState, Player, Team } = ctx.models;
+
+        if (!ctx.isSeasonOne && !ctx.tournament?.retentionLocked) {
+            return res.status(409).json({ message: 'Retention must be locked before starting the Season 2+ auction.' });
+        }
+
         let state = await getAuctionState(ctx);
+
+        if (state.rtmState?.active) {
+            return res.status(409).json({ message: 'Cannot start or advance auction while an RTM decision is pending.' });
+        }
 
         if (state.status === 'ACTIVE' && state.currentPlayer) {
             return res.status(400).json({ message: 'Auction is already active' });
@@ -245,6 +255,15 @@ export const nextPlayer = async (req, res) => {
         const ctx = await resolveControllerContext(req, { operation: TOURNAMENT_OPERATIONS.AUCTION_BID });
         const { AuctionState, Player, Team } = ctx.models;
 
+        if (!ctx.isSeasonOne && !ctx.tournament?.retentionLocked) {
+            return res.status(409).json({ message: 'Retention must be locked before starting the Season 2+ auction.' });
+        }
+
+        const existingState = await getAuctionState(ctx);
+        if (existingState.rtmState?.active) {
+            return res.status(409).json({ message: 'Cannot advance to next player while an RTM decision is pending.' });
+        }
+
         await Player.updateMany(
             { ...ctx.scopeFilter, status: 'LIVE' },
             { $set: { status: 'AVAILABLE' } }
@@ -252,13 +271,20 @@ export const nextPlayer = async (req, res) => {
 
         await resolveAuctionTurn(false, ctx.tournamentId, ctx.roomName);
 
+        const postResolveState = await getAuctionState(ctx);
+        if (postResolveState.rtmState?.active) {
+            return res.status(409).json({ message: 'RTM opportunity opened for current player; resolve RTM before advancing.' });
+        }
+
         await AuctionState.updateOne(ctx.scopeFilter, {
             status: 'WAITING',
             currentPlayer: null,
             highestBidder: null,
             currentBid: 0,
             timerEndsAt: null,
-            bidHistory: []
+            bidHistory: [],
+            'rtmState.active': false,
+            'rtmState.phase': 'NONE'
         });
 
         const nextP = await pickNextAvailablePlayer(ctx);
@@ -326,6 +352,9 @@ export const placeBid = async (req, res) => {
         }
 
         let state = await getAuctionState(ctx);
+        if (state.rtmState?.active) {
+            return res.status(409).json({ message: 'Bidding is paused while an RTM decision is pending.' });
+        }
         if (state.status !== 'ACTIVE' || !state.currentPlayer) {
             return res.status(400).json({ message: 'No active auction' });
         }
@@ -441,6 +470,11 @@ export const resolveAuctionTurn = async (triggeredByTimer = false, tournamentId 
             }
         }
 
+        if (state.rtmState?.active) {
+            await session.abortTransaction();
+            return;
+        }
+
         if ((state.status !== 'ACTIVE' && state.status !== 'RESOLVING') || !state.currentPlayer) {
             await session.abortTransaction();
             return;
@@ -454,6 +488,34 @@ export const resolveAuctionTurn = async (triggeredByTimer = false, tournamentId 
         if (state.highestBidder) {
             const teamCode = state.highestBidder;
             const amount = state.currentBid;
+
+            // Season 2+ RTM check before finalizing sale
+            if (!ctx.isSeasonOne) {
+                const rtmCheck = await openRtmOpportunityIfEligible(
+                    ctx,
+                    state,
+                    rawPlayer,
+                    player,
+                    teamCode,
+                    amount,
+                    session
+                );
+                if (rtmCheck.rtmOpened) {
+                    await session.commitTransaction();
+                    updateAuctionTimer(null, roomName, ctx.tournamentId);
+
+                    if (io) {
+                        io.to(roomName).emit('rtm:opportunity', {
+                            rtmState: rtmCheck.rtmState,
+                            player: rtmCheck.player
+                        });
+                        const teams = await Team.find(ctx.scopeFilter);
+                        const standardizedState = getStandardizedState(rtmCheck.state, teams, ctx);
+                        io.to(roomName).emit('auction:state', { ...standardizedState, timer: 0 });
+                    }
+                    return;
+                }
+            }
 
             const success = await AuctionState.findOneAndUpdate(
                 { _id: state._id, ...ctx.scopeFilter, status: { $in: ['ACTIVE', 'RESOLVING'] }, currentPlayer: rawPlayer._id },

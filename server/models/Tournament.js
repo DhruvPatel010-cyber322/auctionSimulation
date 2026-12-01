@@ -69,6 +69,18 @@ const tournamentSchema = new mongoose.Schema({
         type: Date,
         default: null
     },
+    rtmLockSummaries: [{
+        teamCode: String,
+        maxRetentions: Number,
+        actualRetentions: Number,
+        unusedRetentionSlots: Number,
+        baseRtmCards: Number,
+        adminBonusRtmCards: Number,
+        totalAllocatedRtmCards: Number,
+        lockingAdminId: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+        txId: String,
+        timestamp: { type: Date, default: Date.now }
+    }],
     retentionConfig: {
         maxRetentions: { type: Number, default: null },
         baseRtmCards: { type: Number, default: null },
