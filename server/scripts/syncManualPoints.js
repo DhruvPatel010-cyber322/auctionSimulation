@@ -5,14 +5,13 @@ import Player from '../models/Player.js';
 import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { fetchLivePointsApi, computeSeasonRawPoints } from '../config/livePointsApi.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 dotenv.config({ path: path.resolve(__dirname, '../.env') });
 
 const MONGO_URI = process.env.MONGO_URI;
-
-const EXTERNAL_API_BASE = 'https://a-bhavy-bot-bbheroku-5f1b58e25c41.herokuapp.com';
 
 /** Normalize API name */
 function normalizeApiName(raw) {
@@ -36,8 +35,8 @@ async function syncPoints(matchId) {
     console.log(`[ManualSync] 🔥 Starting for match ${matchId}`);
 
     try {
-        // 1. Fetch API
-        const res = await fetch(`${EXTERNAL_API_BASE}/points?match_id=${matchId}`);
+        // 1. Fetch API (15s timeout)
+        const res = await fetchLivePointsApi(`/points?match_id=${matchId}`);
 
         if (!res.ok) {
             console.error(`[ManualSync] API Error: ${res.status}`);
@@ -90,21 +89,6 @@ async function syncPoints(matchId) {
                 announcement: 0
             };
 
-            // Apply multipliers ONLY for the live display (points field) if in Playing 11
-            let finalPoints = { ...rawPoints };
-            if (dbPlayer.isInPlaying11) {
-                let multiplier = 1;
-                if (dbPlayer.isCaptain) multiplier = 2;
-                else if (dbPlayer.isViceCaptain) multiplier = 1.5;
-
-                finalPoints.total = Number((rawPoints.total * multiplier).toFixed(2));
-                finalPoints.batting = Number((rawPoints.batting * multiplier).toFixed(2));
-                finalPoints.bowling = Number((rawPoints.bowling * multiplier).toFixed(2));
-                finalPoints.fielding = Number((rawPoints.fielding * multiplier).toFixed(2));
-            }
-
-            updateData.points = finalPoints;
-
             const matchIdNum = Number(matchId);
             let updatedPerMatchPoints = [...(dbPlayer.perMatchPoints || [])];
             const matchIdx = updatedPerMatchPoints.findIndex(m => m.matchId === matchIdNum);
@@ -121,6 +105,9 @@ async function syncPoints(matchId) {
                 updatedPerMatchPoints.push(matchPointsEntry);
             }
             updateData.perMatchPoints = updatedPerMatchPoints;
+
+            // Standardize Player.points to always store season-total RAW points
+            updateData.points = computeSeasonRawPoints(updatedPerMatchPoints);
 
             await Player.findByIdAndUpdate(dbPlayer._id, { $set: updateData });
 

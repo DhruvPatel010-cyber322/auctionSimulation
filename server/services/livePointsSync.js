@@ -21,70 +21,45 @@ import { fileURLToPath } from 'url';
 import Player from '../models/Player.js';
 import getFantasyPlayerModel from '../models/FantasyPlayer.js';
 import getFantasyMatchModel from '../models/FantasyMatch.js';
+import { getLivePointsApiUrl, fetchLivePointsApi, computeSeasonRawPoints } from '../config/livePointsApi.js';
+import { findUniqueDbPlayer, normalizeApiName } from '../utils/playerMatcher.js';
 
-const EXTERNAL_API_BASE = 'https://a-bhavy-bot-bbheroku-5f1b58e25c41.herokuapp.com';
 const POLL_INTERVAL_MS  = 2 * 60 * 1000; // 2 minutes
 const MATCH_DURATION_MS = (5 * 60) * 60 * 1000; // 5h (as requested)
 
-// ── In-memory state (exported for /live-status endpoint) ─────────────────────
-const state = {
-    isLive:      false,
-    matchId:     null,
-    matchName:   null,
-    startTime:   null,
-    lastUpdatedAt: null,
-    pollTimer:   null,
-    stopTimer:   null
+// ── Per-match in-memory job registry (supports double-headers) ───────────────
+// Map<string, { matchId, matchName, startTime, isLive, lastUpdatedAt, pollTimer, stopTimer, startTimer }>
+const matchJobs = new Map();
+
+export const getSyncState = () => {
+    const jobs = Array.from(matchJobs.values());
+    const liveJobs = jobs.filter(j => j.isLive);
+    const primary = liveJobs[liveJobs.length - 1] || jobs[0] || null;
+
+    return {
+        isLive: liveJobs.length > 0,
+        matchId: primary ? primary.matchId : null,
+        matchName: primary ? primary.matchName : null,
+        startTime: primary ? primary.startTime : null,
+        lastUpdatedAt: primary ? primary.lastUpdatedAt : null,
+        activeMatches: jobs.map(j => ({
+            matchId: j.matchId,
+            matchName: j.matchName,
+            startTime: j.startTime,
+            isLive: j.isLive,
+            lastUpdatedAt: j.lastUpdatedAt
+        }))
+    };
 };
-
-export const getSyncState = () => ({
-    isLive:       state.isLive,
-    matchId:      state.matchId,
-    matchName:    state.matchName,
-    startTime:    state.startTime,
-    lastUpdatedAt: state.lastUpdatedAt
-});
-
-
-// ── Helpers ───────────────────────────────────────────────────────────────────
-
-/** Strip role/status suffixes the API appends to player names */
-function normalizeApiName(raw) {
-    if (!raw) return '';
-    return raw
-        .replace(/\s*\((c|wk|ip|rp|impact\s*player)\)\s*/gi, '')
-        .replace(/\s+/g, ' ')
-        .trim();
-}
-
-/**
- * Fuzzy name match — same strategy as masterScript.js findDbPlayer()
- * exact → dbName contains apiName → apiName contains dbName
- */
-/**
- * Fuzzy name match — strips spaces and non-alphanumeric for comparison
- */
-function fuzzyMatch(dbName, apiName) {
-    const clean = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
-    const db = clean(dbName || '');
-    const api = clean(apiName || '');
-    
-    if (db === api)             return true;
-    if (db.includes(api))       return true;
-    if (api.includes(db))       return true;
-    return false;
-}
 
 
 // ── Core poll tick ────────────────────────────────────────────────────────────
 
-async function pollAndUpdate() {
-    const tag = '[LiveSync]';
+async function pollAndUpdate(job) {
+    const tag = `[LiveSync:${job.matchId}]`;
     try {
-        // 1. Fetch points from external API
-        const res = await fetch(
-            `${EXTERNAL_API_BASE}/points?match_id=${state.matchId}`
-        );
+        // 1. Fetch points from external API (15s timeout)
+        const res = await fetchLivePointsApi(`/points?match_id=${job.matchId}`);
         if (!res.ok) {
             console.warn(`${tag} /points responded ${res.status} — skipping tick`);
             return;
@@ -92,7 +67,7 @@ async function pollAndUpdate() {
         const json = await res.json();
         const apiPlayers = json?.data;
         if (!Array.isArray(apiPlayers) || apiPlayers.length === 0) {
-            console.warn(`${tag} No player data returned for match ${state.matchId}`);
+            console.warn(`${tag} No player data returned for match ${job.matchId}`);
             return;
         }
 
@@ -101,9 +76,9 @@ async function pollAndUpdate() {
         const FantasyPlayer = await getFantasyPlayerModel();
         const fantasyPlayers = await FantasyPlayer.find({}).lean();
 
-        let updated  = 0;
-        let skipped  = 0;
-        let notFound = 0;
+        let updated   = 0;
+        let ambiguous = 0;
+        let notFound  = 0;
 
         // 3. Process each API player
         for (const apiPlayer of apiPlayers) {
@@ -111,17 +86,25 @@ async function pollAndUpdate() {
             const basePoints = Number(apiPlayer.total) || 0;
 
             // --- 1. Update FANTASY module (dream11 DB) ---
-            const dbFantasyPlayer = fantasyPlayers.find(p => fuzzyMatch(p.name, normalizedName));
-            if (dbFantasyPlayer) {
-                await FantasyPlayer.findByIdAndUpdate(dbFantasyPlayer._id, {
+            const fantasyMatch = findUniqueDbPlayer(fantasyPlayers, apiPlayer);
+            if (fantasyMatch.player) {
+                await FantasyPlayer.findByIdAndUpdate(fantasyMatch.player._id, {
                     $set: { points: basePoints }
                 });
             }
 
             // --- 2. Update AUCTION module (auction_v2 DB) ---
-            // Find matching DB player (fuzzy)
-            const dbPlayer = dbPlayers.find(p => fuzzyMatch(p.name, normalizedName));
+            const auctionMatch = findUniqueDbPlayer(dbPlayers, apiPlayer);
 
+            if (auctionMatch.ambiguous) {
+                console.warn(
+                    `${tag} Ambiguous match for "${normalizedName}" — candidates: [${auctionMatch.candidates.join(', ')}] — skipping`
+                );
+                ambiguous++;
+                continue;
+            }
+
+            const dbPlayer = auctionMatch.player;
             if (!dbPlayer) {
                 notFound++;
                 continue;
@@ -129,31 +112,22 @@ async function pollAndUpdate() {
 
             const updateData = {};
 
-            // Extract raw points (NO MULTIPLIERS as per User rule)
-            updateData.points = {
-                total: Number(basePoints.toFixed(2)),
-                batting: Number((apiPlayer.bat || 0).toFixed(2)),
-                bowling: Number((apiPlayer.bowl || 0).toFixed(2)),
-                fielding: Number((apiPlayer.field || 0).toFixed(2)),
-                announcement: 0
-            };
-            
             // Check for playerId update if missing
             if (!dbPlayer.playerId && apiPlayer.player_id) {
-                updateData.playerId = apiPlayer.player_id;
+                updateData.playerId = String(apiPlayer.player_id);
             }
 
             // Update perMatchPoints array (RAW points)
-            const matchIdNum = Number(state.matchId);
+            const matchIdNum = Number(job.matchId);
             let updatedPerMatchPoints = [...(dbPlayer.perMatchPoints || [])];
             const matchIdx = updatedPerMatchPoints.findIndex(m => m.matchId === matchIdNum);
             
             const matchPointsEntry = {
                 matchId: matchIdNum,
-                total: updateData.points.total,
-                batting: updateData.points.batting,
-                bowling: updateData.points.bowling,
-                fielding: updateData.points.fielding,
+                total: Number(basePoints.toFixed(2)),
+                batting: Number((Number(apiPlayer.bat) || 0).toFixed(2)),
+                bowling: Number((Number(apiPlayer.bowl) || 0).toFixed(2)),
+                fielding: Number((Number(apiPlayer.field) || 0).toFixed(2)),
                 announcement: 0
             };
 
@@ -164,7 +138,10 @@ async function pollAndUpdate() {
             }
             updateData.perMatchPoints = updatedPerMatchPoints;
 
-            // Update DB with RAW points (Sets Player.points to current match scores)
+            // Standardize Player.points to always store season-total RAW points
+            updateData.points = computeSeasonRawPoints(updatedPerMatchPoints);
+
+            // Update DB with RAW per-match and season-total points
             await Player.findByIdAndUpdate(dbPlayer._id, {
                 $set: updateData
             });
@@ -172,80 +149,103 @@ async function pollAndUpdate() {
             updated++;
         }
 
-        state.lastUpdatedAt = new Date().toISOString();
+        job.lastUpdatedAt = new Date().toISOString();
         console.log(
-            `${tag} Tick | Updated: ${updated} | Benched/Skipped: ${skipped} | Not found: ${notFound} | ${state.lastUpdatedAt}`
+            `${tag} Tick | Updated: ${updated} | Ambiguous: ${ambiguous} | Not found: ${notFound} | ${job.lastUpdatedAt}`
         );
 
     } catch (err) {
-        console.error(`[LiveSync] Poll error:`, err.message);
+        console.error(`${tag} Poll error:`, err.message);
     }
 }
 
 
 // ── Scheduler ─────────────────────────────────────────────────────────────────
 
-async function startPolling() {
-    console.log(`[LiveSync] ▶ Polling started for match ${state.matchId} every ${POLL_INTERVAL_MS / 60000} min`);
-    state.isLive = true;
+async function startPolling(job, options = {}) {
+    const pollFn = options.pollFn || pollAndUpdate;
+    const pollIntervalMs = options.pollIntervalMs || POLL_INTERVAL_MS;
+    const matchDurationMs = options.matchDurationMs || MATCH_DURATION_MS;
+    const skipDbStatus = Boolean(options.skipDbStatus);
 
-    try {
-        const FantasyMatch = await getFantasyMatchModel();
-        await FantasyMatch.findOneAndUpdate(
-            { legacyMatchId: String(state.matchId) },
-            { $set: { status: 'Live' } }
-        );
-    } catch (e) {
-        console.warn('[LiveSync] Failed to mark match as Live in DB', e.message);
+    if (job.pollTimer) {
+        console.log(`[LiveSync:${job.matchId}] Polling already active — skipping duplicate start`);
+        return;
+    }
+
+    console.log(`[LiveSync:${job.matchId}] ▶ Polling started for ${job.matchName} every ${pollIntervalMs / 60000} min`);
+    job.isLive = true;
+    job.startTimer = null;
+
+    if (!skipDbStatus) {
+        try {
+            const FantasyMatch = await getFantasyMatchModel();
+            await FantasyMatch.findOneAndUpdate(
+                { legacyMatchId: String(job.matchId) },
+                { $set: { status: 'Live' } }
+            );
+        } catch (e) {
+            console.warn(`[LiveSync:${job.matchId}] Failed to mark match as Live in DB`, e.message);
+        }
     }
 
     // Immediate first fetch
-    pollAndUpdate();
+    pollFn(job);
 
-    // Recurring interval
-    state.pollTimer = setInterval(pollAndUpdate, POLL_INTERVAL_MS);
+    // Recurring interval scoped to this match job
+    job.pollTimer = setInterval(() => pollFn(job), pollIntervalMs);
 
     // Auto-stop after match window
-    state.stopTimer = setTimeout(() => {
-        console.log('[LiveSync] ■ Match window ended — stopping sync');
-        stopPolling();
-    }, MATCH_DURATION_MS);
+    const remainingMs = Math.max(
+        1000,
+        new Date(job.startTime).getTime() + matchDurationMs - Date.now()
+    );
+    job.stopTimer = setTimeout(() => {
+        console.log(`[LiveSync:${job.matchId}] ■ Match window ended — stopping sync`);
+        stopPolling(job.matchId, { skipDbStatus });
+    }, options.matchDurationMs ? matchDurationMs : remainingMs);
 }
 
-async function stopPolling() {
-    state.isLive = false;
-    if (state.pollTimer) { clearInterval(state.pollTimer); state.pollTimer = null; }
-    if (state.stopTimer) { clearTimeout(state.stopTimer);  state.stopTimer = null; }
+async function stopPolling(matchId, options = {}) {
+    const job = matchJobs.get(String(matchId));
+    if (!job) return;
 
-    try {
-        if (state.matchId) {
+    job.isLive = false;
+    if (job.startTimer) { clearTimeout(job.startTimer);  job.startTimer = null; }
+    if (job.pollTimer)  { clearInterval(job.pollTimer);  job.pollTimer  = null; }
+    if (job.stopTimer)  { clearTimeout(job.stopTimer);   job.stopTimer  = null; }
+
+    matchJobs.delete(String(matchId));
+
+    if (!options.skipDbStatus) {
+        try {
             const FantasyMatch = await getFantasyMatchModel();
             await FantasyMatch.findOneAndUpdate(
-                { legacyMatchId: String(state.matchId) },
+                { legacyMatchId: String(matchId) },
                 { $set: { status: 'Completed' } }
             );
+        } catch (e) {
+            console.warn(`[LiveSync:${matchId}] Failed to mark match as Completed in DB`, e.message);
         }
-    } catch (e) {
-        console.warn('[LiveSync] Failed to mark match as Completed in DB', e.message);
+    }
+}
+
+export async function stopAllPolling(options = {}) {
+    const ids = Array.from(matchJobs.keys());
+    for (const id of ids) {
+        await stopPolling(id, options);
     }
 }
 
 
 // ── Entry point ───────────────────────────────────────────────────────────────
 
-function getTodayISTDateString() {
-    const now = new Date();
+function getTodayISTDateString(now = new Date()) {
     const istOptions = { timeZone: 'Asia/Kolkata', year: 'numeric', month: 'short', day: 'numeric' };
-    const formatted = now.toLocaleDateString('en-GB', istOptions); // "31 Mar 2026"
-    
-    // Convert "31 Mar 2026" to "31 Mar 2026" (matches JSON format "31 Mar 2026" or "1 Apr 2026")
-    // Wait, let's just use a more robust comparison
-    return formatted;
+    return now.toLocaleDateString('en-GB', istOptions);
 }
 
 function parseISTDate(dateStr, timeStr) {
-    // dateStr: "31 Mar 2026", timeStr: "19:30"
-    // We want to create a Date object in IST
     const [day, monthStr, year] = dateStr.split(' ');
     const months = {
         'Jan': 0, 'Feb': 1, 'Mar': 2, 'Apr': 3, 'May': 4, 'Jun': 5,
@@ -253,21 +253,88 @@ function parseISTDate(dateStr, timeStr) {
     };
     const month = months[monthStr];
     const [hours, minutes] = timeStr.split(':');
-
-    // Create date as UTC then adjust for IST offset (+5:30)
-    // Or more simply, construct an ISO string
     const isoMonth = (month + 1).toString().padStart(2, '0');
     const isoDay = day.padStart(2, '0');
-    const isoString = `${year}-${isoMonth}-${isoDay}T${hours}:${minutes}:00+05:30`;
-    return new Date(isoString);
+    return new Date(`${year}-${isoMonth}-${isoDay}T${hours}:${minutes}:00+05:30`);
 }
 
-export async function startLivePointsSync() {
+export async function scheduleMatchesForDate(schedule, options = {}) {
+    const now = options.now || new Date();
+    const todayIST = options.todayIST || getTodayISTDateString(now);
+    const matchDurationMs = options.matchDurationMs || MATCH_DURATION_MS;
+
+    const todaysMatches = schedule.filter(m => m.MatchDate === todayIST);
+    if (todaysMatches.length === 0) {
+        console.log(`[LiveSync] No matches scheduled for today (${todayIST})`);
+        return [];
+    }
+
+    console.log(`[LiveSync] Found ${todaysMatches.length} match(es) for today (${todayIST})`);
+    const scheduled = [];
+
+    for (const match of todaysMatches) {
+        const matchId = String(match.MatchID);
+        if (matchJobs.has(matchId)) {
+            console.log(`[LiveSync:${matchId}] Match ${match.MatchName} is already tracked — skipping duplicate`);
+            continue;
+        }
+
+        const matchStart = parseISTDate(match.MatchDate, match.MatchTime);
+        const matchEnd   = new Date(matchStart.getTime() + matchDurationMs);
+
+        if (now >= matchStart && now < matchEnd) {
+            console.log(`[LiveSync:${matchId}] Match ${match.MatchName} is LIVE — starting independent sync`);
+            const job = {
+                matchId,
+                matchName: match.MatchName,
+                startTime: matchStart.toISOString(),
+                isLive: false,
+                lastUpdatedAt: null,
+                pollTimer: null,
+                stopTimer: null,
+                startTimer: null
+            };
+            matchJobs.set(matchId, job);
+            startPolling(job, options);
+            scheduled.push(job);
+            continue;
+        }
+
+        if (now < matchStart) {
+            const msUntilStart = matchStart.getTime() - now.getTime();
+            console.log(`[LiveSync:${matchId}] Scheduled ${match.MatchName} to start in ${Math.round(msUntilStart / 60000)} minutes`);
+            const job = {
+                matchId,
+                matchName: match.MatchName,
+                startTime: matchStart.toISOString(),
+                isLive: false,
+                lastUpdatedAt: null,
+                pollTimer: null,
+                stopTimer: null,
+                startTimer: null
+            };
+            job.startTimer = setTimeout(() => {
+                console.log(`[LiveSync:${matchId}] ⏰ Match start time reached for ${match.MatchName} — beginning sync`);
+                startPolling(job, options);
+            }, msUntilStart);
+            matchJobs.set(matchId, job);
+            scheduled.push(job);
+            continue;
+        }
+
+        console.log(`[LiveSync:${matchId}] Match ${match.MatchName} already concluded today`);
+    }
+
+    return scheduled;
+}
+
+export async function startLivePointsSync(options = {}) {
     try {
+        if (!options.skipEnvCheck) {
+            getLivePointsApiUrl();
+        }
         console.log('[LiveSync] Checking local schedule (ipl_schedule_export.json)...');
 
-        // Path: b:\auction_git\v5\auctionSimulation\ipl_schedule_export.json
-        // __dirname equivalent for ES modules
         const __filename = fileURLToPath(import.meta.url);
         const __dirname = path.dirname(__filename);
         const schedulePath = path.join(__dirname, '..', '..', 'ipl_schedule_export.json');
@@ -278,54 +345,7 @@ export async function startLivePointsSync() {
         }
 
         const schedule = JSON.parse(fs.readFileSync(schedulePath, 'utf8'));
-        const now = new Date();
-        const todayIST = getTodayISTDateString();
-
-        // 1. Find matches for today
-        const todaysMatches = schedule.filter(m => m.MatchDate === todayIST);
-
-        if (todaysMatches.length === 0) {
-            console.log(`[LiveSync] No matches scheduled for today (${todayIST})`);
-            return;
-        }
-
-        console.log(`[LiveSync] Found ${todaysMatches.length} match(es) for today`);
-
-        for (const match of todaysMatches) {
-            const matchStart = parseISTDate(match.MatchDate, match.MatchTime);
-            const matchEnd   = new Date(matchStart.getTime() + MATCH_DURATION_MS);
-
-            // If match is LIVE now
-            if (now >= matchStart && now < matchEnd) {
-                if (state.isLive && state.matchId === String(match.MatchID)) {
-                    console.log(`[LiveSync] Match ${match.MatchName} is already being synced`);
-                    continue;
-                }
-                console.log(`[LiveSync] Match ${match.MatchName} is LIVE — starting sync`);
-                state.matchId = String(match.MatchID);
-                state.matchName = match.MatchName;
-                state.startTime = matchStart.toISOString();
-                startPolling();
-                return; // Assume one match at a time as requested ("no overlap")
-            }
-
-            // If match is in the future
-            if (now < matchStart) {
-                const msUntilStart = matchStart.getTime() - now.getTime();
-                console.log(`[LiveSync] Scheduled ${match.MatchName} to start in ${Math.round(msUntilStart / 60000)} minutes`);
-                
-                setTimeout(() => {
-                    console.log(`[LiveSync] ⏰ Match start time reached for ${match.MatchName} — beginning sync`);
-                    state.matchId = String(match.MatchID);
-                    state.matchName = match.MatchName;
-                    state.startTime = matchStart.toISOString();
-                    startPolling();
-                }, msUntilStart);
-                return; // Assume one match at a time
-            }
-        }
-
-        console.log('[LiveSync] All matches for today have already concluded');
+        await scheduleMatchesForDate(schedule, options);
 
     } catch (err) {
         console.error('[LiveSync] Init failed:', err.message);
@@ -336,10 +356,9 @@ export async function startLivePointsSync() {
  * Manual override triggered by Admin
  */
 export async function manualTriggerSync() {
-    console.log('[LiveSync] Manual trigger received. Re-scanning schedule...');
-    // Stop any existing polling first
-    stopPolling();
-    // Re-run the startup logic
+    console.log('[LiveSync] Manual trigger received. Stopping all active/scheduled jobs and re-scanning schedule...');
+    await stopAllPolling();
     await startLivePointsSync();
-    return { success: true, isLive: state.isLive, matchName: state.matchName };
+    const state = getSyncState();
+    return { success: true, isLive: state.isLive, matchName: state.matchName, activeMatches: state.activeMatches };
 }

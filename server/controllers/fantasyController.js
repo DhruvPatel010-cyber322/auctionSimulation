@@ -395,11 +395,19 @@ export const getLiveMatchStatus = (req, res) => {
     }
 };
 
-const EXTERNAL_API_BASE = 'https://a-bhavy-bot-bbheroku-5f1b58e25c41.herokuapp.com';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { execFile } from 'child_process';
+import util from 'util';
+import { fetchLivePointsApi } from '../config/livePointsApi.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const execFilePromise = util.promisify(execFile);
 
 export const getExternalLiveMatch = async (req, res) => {
     try {
-        const response = await fetch(`${EXTERNAL_API_BASE}/match`);
+        const response = await fetchLivePointsApi('/match');
         if (!response.ok) {
             return res.status(response.status).json({ message: `External API responded with ${response.status}` });
         }
@@ -414,7 +422,7 @@ export const getExternalLiveMatch = async (req, res) => {
 export const getExternalLivePoints = async (req, res) => {
     try {
         const matchId = req.params.matchId;
-        const response = await fetch(`${EXTERNAL_API_BASE}/points?match_id=${matchId}`);
+        const response = await fetchLivePointsApi(`/points?match_id=${encodeURIComponent(matchId)}`);
         if (!response.ok) {
             return res.status(response.status).json({ message: `External API responded with ${response.status}` });
         }
@@ -436,15 +444,11 @@ export const manualTriggerSyncHandler = async (req, res) => {
     }
 };
 
-import { exec } from 'child_process';
-import util from 'util';
-const execPromise = util.promisify(exec);
-
 export const triggerSumPerMatchPoints = async (req, res) => {
     try {
         console.log('Triggering sumPerMatchPoints script...');
-        // Run the script using node
-        const { stdout, stderr } = await execPromise('node server/scripts/sumPerMatchPoints.js');
+        const scriptPath = path.resolve(__dirname, '../scripts/sumPerMatchPoints.js');
+        const { stdout, stderr } = await execFilePromise(process.execPath, [scriptPath]);
         if (stderr && !stdout.includes('Success')) {
             console.warn('sumPerMatchPoints stderr:', stderr);
         }
@@ -462,7 +466,8 @@ export const triggerSyncManualPoints = async (req, res) => {
             return res.status(400).json({ message: 'Match ID is required.' });
         }
         console.log(`Triggering syncManualPoints script for match ${matchId}...`);
-        const { stdout, stderr } = await execPromise(`node server/scripts/syncManualPoints.js ${matchId}`);
+        const scriptPath = path.resolve(__dirname, '../scripts/syncManualPoints.js');
+        const { stdout, stderr } = await execFilePromise(process.execPath, [scriptPath, String(matchId)]);
         if (stderr && !stdout.includes('Updated')) {
             console.warn('syncManualPoints stderr:', stderr);
         }

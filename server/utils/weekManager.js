@@ -4,34 +4,12 @@ import { fileURLToPath } from 'url';
 import Team from '../models/Team.js';
 import Tournament from '../models/Tournament.js';
 import Player from '../models/Player.js';
+import { fetchLivePointsApi, computeSeasonRawPoints } from '../config/livePointsApi.js';
+import { findUniqueDbPlayer, normalizeApiName } from './playerMatcher.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const schedulePath = path.join(__dirname, '..', '..', 'ipl_schedule_export.json');
-
-const EXTERNAL_API_BASE = 'https://a-bhavy-bot-bbheroku-5f1b58e25c41.herokuapp.com';
-
-/** Normalize API name */
-function normalizeApiName(raw) {
-    if (!raw) return '';
-    return raw
-        .replace(/\s*\((c|wk|ip|rp|impact\s*player)\)\s*/gi, '')
-        .replace(/\s+/g, ' ')
-        .trim();
-}
-
-/** 
- * Fuzzy name match — strips spaces and non-alphanumeric for comparison
- */
-function fuzzyMatch(dbName, apiName) {
-    const clean = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
-    const db = clean(dbName || '');
-    const api = clean(apiName || '');
-    
-    if (db === api)             return true;
-    if (db.includes(api) || api.includes(db))       return true;
-    return false;
-}
 
 /**
  * Synchronizes points for a single match from the external API to the DB (Used during Audit)
@@ -39,7 +17,7 @@ function fuzzyMatch(dbName, apiName) {
 async function syncMatchPointsForAudit(matchId) {
     console.log(`[Audit] 🔍 Verifying points for match ${matchId}...`);
     try {
-        const res = await fetch(`${EXTERNAL_API_BASE}/points?match_id=${matchId}`);
+        const res = await fetchLivePointsApi(`/points?match_id=${matchId}`);
         if (!res.ok) {
             throw new Error(`Points API returned status ${res.status} for match ${matchId}`);
         }
@@ -57,9 +35,16 @@ async function syncMatchPointsForAudit(matchId) {
 
         for (const apiP of apiPlayers) {
             const normalized = normalizeApiName(apiP.player);
-            // Case-insensitive fuzzy match
-            const dbPlayer = dbPlayers.find(p => fuzzyMatch(p.name, normalized));
+            const matchResult = findUniqueDbPlayer(dbPlayers, apiP);
 
+            if (matchResult.ambiguous) {
+                console.warn(
+                    `[Audit] ⚠️ Ambiguous match for "${normalized}" — candidates: [${matchResult.candidates.join(', ')}] — skipping`
+                );
+                continue;
+            }
+
+            const dbPlayer = matchResult.player;
             if (!dbPlayer) continue;
 
             const base = Number(apiP.total) || 0;
@@ -89,19 +74,8 @@ async function syncMatchPointsForAudit(matchId) {
             }
             updateData.perMatchPoints = updatedPMP;
 
-            // 2. Update points field (Live display) with multipliers
-            let finalPoints = { ...rawMatchPoints };
-            if (dbPlayer.isInPlaying11) {
-                let multiplier = 1;
-                if (dbPlayer.isCaptain) multiplier = 2;
-                else if (dbPlayer.isViceCaptain) multiplier = 1.5;
-
-                finalPoints.total = Number((rawMatchPoints.total * multiplier).toFixed(2));
-                finalPoints.batting = Number((rawMatchPoints.batting * multiplier).toFixed(2));
-                finalPoints.bowling = Number((rawMatchPoints.bowling * multiplier).toFixed(2));
-                finalPoints.fielding = Number((rawMatchPoints.fielding * multiplier).toFixed(2));
-            }
-            updateData.points = finalPoints;
+            // 2. Standardize Player.points to always store season-total RAW points
+            updateData.points = computeSeasonRawPoints(updatedPMP);
 
             // Save to DB
             await Player.findByIdAndUpdate(dbPlayer._id, { $set: updateData });
@@ -341,14 +315,7 @@ export const finalizeWeek = async (tournamentId = null) => {
     console.log('[Finalize] 🔄 Running final universal summation...');
     const allPlayers = await Player.find({});
     for (const player of allPlayers) {
-        const sumPoints = (player.perMatchPoints || []).reduce((acc, mp) => {
-            acc.total += (mp.total || 0);
-            acc.batting += (mp.batting || 0);
-            acc.bowling += (mp.bowling || 0);
-            acc.fielding += (mp.fielding || 0);
-            return acc;
-        }, { total: 0, batting: 0, bowling: 0, fielding: 0, announcement: 0 });
-
+        const sumPoints = computeSeasonRawPoints(player.perMatchPoints || []);
         await Player.findByIdAndUpdate(player._id, { $set: { points: sumPoints } });
     }
     console.log('[Finalize] ✅ Universal Summation Complete.');
