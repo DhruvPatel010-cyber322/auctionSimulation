@@ -9,35 +9,64 @@ import { API_BASE_URL as API_URL } from '../config';
 
 const LoginPage = () => {
     const [teams, setTeams] = useState([]);
+    const [teamsLoading, setTeamsLoading] = useState(true);
+    const [teamsError, setTeamsError] = useState('');
     const [selectedTeam, setSelectedTeam] = useState(null);
+    const [isAdminLogin, setIsAdminLogin] = useState(false);
     const [password, setPassword] = useState('');
     const [error, setError] = useState('');
-    // const [loading, setLoading] = useState(false); // AuthContext provides loading if needed, but for submit we can use local
     const [loading, setLoading] = useState(false);
     const navigate = useNavigate();
     const { login } = useAuth(); // AuthContext
 
     useEffect(() => {
-        // Teams list can be public
-        fetch(`${API_URL}/api/teams`)
-            .then(res => res.json())
-            .then(data => setTeams(data))
-            .catch(err => console.error('Failed to load teams', err));
+        let cancelled = false;
+
+        const fetchPublicTeams = async () => {
+            setTeamsLoading(true);
+            setTeamsError('');
+            try {
+                const res = await fetch(`${API_URL}/api/teams/public`);
+                const data = await res.json().catch(() => null);
+
+                if (!res.ok) {
+                    throw new Error(data?.message || `Failed to load teams (${res.status})`);
+                }
+                if (!Array.isArray(data)) {
+                    throw new Error('Invalid teams response format from server');
+                }
+                if (!cancelled) {
+                    setTeams(data);
+                }
+            } catch (err) {
+                console.error('Failed to load teams', err);
+                if (!cancelled) {
+                    setTeams([]);
+                    setTeamsError(err.message || 'Failed to load teams');
+                }
+            } finally {
+                if (!cancelled) {
+                    setTeamsLoading(false);
+                }
+            }
+        };
+
+        fetchPublicTeams();
+        return () => { cancelled = true; };
     }, []);
 
     const handleLogin = async (e) => {
         e.preventDefault();
-        if (!selectedTeam || !password) return;
+        if ((!isAdminLogin && !selectedTeam) || !password) return;
 
         setLoading(true);
         setError('');
 
-        // selectedTeam.id corresponds to 'rcb', 'mi' etc.
-        // Simple V1 Login
-        const res = await login(selectedTeam.id, password);
+        const targetCode = isAdminLogin ? 'admin' : selectedTeam.id;
+        const res = await login(targetCode, password);
 
         if (res.success) {
-            navigate('/dashboard');
+            navigate(isAdminLogin ? '/admin' : '/dashboard');
         } else {
             setError(res.message);
         }
@@ -70,31 +99,52 @@ const LoginPage = () => {
                     <p className="text-gray-400 text-lg max-w-md mx-auto">
                         Select your franchise to enter the bidding war.
                     </p>
+                    <div className="mt-4">
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setIsAdminLogin(prev => !prev);
+                                setSelectedTeam(null);
+                                setPassword('');
+                                setError('');
+                            }}
+                            className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-white/5 hover:bg-white/10 border border-white/15 text-sm font-medium text-gray-300 hover:text-white transition-colors"
+                        >
+                            <Shield size={16} />
+                            {isAdminLogin ? 'Back to Franchise Selection' : 'Admin Login'}
+                        </button>
+                    </div>
                 </div>
 
                 {/* Team Selector Component */}
-                <div className="w-full mb-12">
-                    <TeamSelector
-                        teams={teams}
-                        selectedTeam={selectedTeam}
-                        onSelect={(team) => {
-                            setSelectedTeam(team);
-                            setError('');
-                            setPassword('');
-                        }}
-                    />
-                </div>
+                {!isAdminLogin && (
+                    <div className="w-full mb-12">
+                        <TeamSelector
+                            teams={teams}
+                            selectedTeam={selectedTeam}
+                            loading={teamsLoading}
+                            error={teamsError}
+                            onSelect={(team) => {
+                                setSelectedTeam(team);
+                                setError('');
+                                setPassword('');
+                            }}
+                        />
+                    </div>
+                )}
 
-                {/* Login Form Section - Appears when team is selected */}
+                {/* Login Form Section - Appears when team is selected or Admin Login is active */}
                 <div className={`
                     w-full max-w-md transition-all duration-700 ease-in-out
-                    ${selectedTeam ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-10 pointer-events-none h-0'}
+                    ${(selectedTeam || isAdminLogin) ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-10 pointer-events-none h-0'}
                 `}>
-                    {selectedTeam && (
+                    {(selectedTeam || isAdminLogin) && (
                         <form onSubmit={handleLogin} className="bg-white/5 backdrop-blur-xl border border-white/10 p-8 rounded-3xl shadow-2xl">
                             <div className="text-center mb-6">
                                 <p className="text-gray-400 text-sm mb-1">Authenticating as</p>
-                                <h3 className="text-2xl font-bold text-white">{selectedTeam.name}</h3>
+                                <h3 className="text-2xl font-bold text-white">
+                                    {isAdminLogin ? 'Administrator' : selectedTeam.name}
+                                </h3>
                             </div>
 
                             <div className="space-y-4">
@@ -105,7 +155,7 @@ const LoginPage = () => {
                                         value={password}
                                         onChange={(e) => setPassword(e.target.value)}
                                         className="w-full bg-black/30 border border-white/10 rounded-xl px-12 py-4 text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-blue-500/50 transition-all"
-                                        placeholder="Enter Team Password"
+                                        placeholder={isAdminLogin ? 'Enter Admin Password' : 'Enter Team Password'}
                                         autoFocus
                                     />
                                 </div>
@@ -127,13 +177,18 @@ const LoginPage = () => {
                                         }
                                     `}
                                 >
-                                    {loading ? 'Authenticating...' : 'Enter Auction'}
+                                    {loading ? 'Authenticating...' : (isAdminLogin ? 'Enter Admin Console' : 'Enter Auction')}
                                     {!loading && <ArrowRight size={20} />}
                                 </button>
 
                                 <button
                                     type="button"
-                                    onClick={() => setSelectedTeam(null)}
+                                    onClick={() => {
+                                        setSelectedTeam(null);
+                                        setIsAdminLogin(false);
+                                        setPassword('');
+                                        setError('');
+                                    }}
                                     className="w-full py-2 text-sm text-gray-500 hover:text-white transition-colors"
                                 >
                                     Cancel Selection

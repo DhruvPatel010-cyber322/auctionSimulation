@@ -91,6 +91,7 @@ const MainLayout = () => {
         { name: 'Match Centre', path: '/match-centre', icon: Activity },
         { name: 'Rules', path: '/rules', icon: BookOpen },
         { name: 'Playing XI', path: '/select-playing-xi', icon: Check },
+        ...(team?.tournamentId ? [{ name: 'Retention', path: '/retention', icon: Shield }] : []),
         { name: 'Points Table', path: '/points-table', icon: ListOrdered },
         { name: 'Player Points', path: '/player-points', icon: Zap },
         { name: 'Main Menu', path: '/main-menu', icon: ArrowLeft },

@@ -112,8 +112,9 @@ export const AuthProvider = ({ children }) => {
 
     const logout = async () => {
         try {
-            // Optional: Call backend to clear session explicitly
-            if (user) await api.logout(user.code);
+            // Optional: Call backend to clear session explicitly for team sessions
+            const teamIdentifier = user?.code || user?.teamCode;
+            if (teamIdentifier) await api.logout(teamIdentifier);
         } catch (e) {
             console.error("Logout error", e);
         }

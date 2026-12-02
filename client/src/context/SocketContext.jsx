@@ -19,8 +19,20 @@ export const SocketProvider = ({ children }) => {
     const { token, user } = useAuth();
 
     useEffect(() => {
-        // Phase 4: Re-enable Socket connection
-        if (token) {
+        // Only open an auction Socket.IO connection once the user has a tournament
+        // or a team/admin/spectator session. Pre-tournament lobby users (role: 'user'
+        // with no tournamentId) should not connect yet, otherwise socketHandler rejects
+        // with "Authentication error: tournamentId is required" and triggers a logout loop.
+        const hasAuctionContext = Boolean(
+            token &&
+            user &&
+            (user.tournamentId ||
+                user.role === 'team' ||
+                user.role === 'admin' ||
+                user.role === 'spectator')
+        );
+
+        if (hasAuctionContext) {
             const newSocket = io(API_BASE_URL, {
                 auth: { token },
                 transports: ['websocket']
@@ -28,20 +40,14 @@ export const SocketProvider = ({ children }) => {
 
             newSocket.on('connect_error', (err) => {
                 console.error("Socket Connection Error:", err.message);
-                if (err.message.includes("Authentication error")) {
+                if (
+                    err.message.includes("Authentication error") &&
+                    !err.message.includes("tournamentId is required")
+                ) {
                     console.warn("Socket auth failed, logging out...");
-                    // We can't easily call logout() from here because it's in AuthContext
-                    // But we can manually clear storage and reload, OR better:
-                    // Use a custom event or callback if possible. 
-                    // However, since we are inside SocketProvider which uses useAuth...
-                    // We can't access 'logout' directly if it causes circular deps or closure issues?
-                    // actually 'logout' is not destructured from useAuth() above.
-                    // Let's rely on a global event or just reload for now to be safe,
-                    // OR simple: clear storage and window.location.href = '/';
-
                     localStorage.removeItem('token');
                     localStorage.removeItem('user');
-                    window.location.href = '/';
+                    window.location.href = '/email-login?reason=session_expired';
                 }
             });
 
@@ -55,7 +61,7 @@ export const SocketProvider = ({ children }) => {
             };
         }
         setSocket(null);
-    }, [token]);
+    }, [token, user?.tournamentId, user?.teamCode, user?.role]);
 
     return (
         <SocketContext.Provider value={{ socket, isConnected: !!socket }}>

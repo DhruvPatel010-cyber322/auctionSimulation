@@ -1,0 +1,1293 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Real-Time Auction App: Senior Developer Mentorship Guide</title>
+    <!-- Google Fonts -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    
+    <style>
+        :root {
+            --bg-primary: #f8fafc;
+            --bg-card: #ffffff;
+            --text-primary: #0f172a;
+            --text-secondary: #475569;
+            --text-muted: #94a3b8;
+            --brand-color: #2563eb;
+            --brand-gradient: linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%);
+            --accent-green: #10b981;
+            --accent-red: #ef4444;
+            --accent-purple: #8b5cf6;
+            --accent-yellow: #f59e0b;
+            --border-color: #e2e8f0;
+            --shadow-sm: 0 1px 3px 0 rgba(0, 0, 0, 0.05), 0 1px 2px -1px rgba(0, 0, 0, 0.05);
+            --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.05), 0 2px 4px -2px rgba(0, 0, 0, 0.05);
+            --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.03), 0 4px 6px -4px rgba(0, 0, 0, 0.03);
+            --radius-sm: 8px;
+            --radius-md: 12px;
+            --radius-lg: 20px;
+            --font-sans: 'Plus Jakarta Sans', sans-serif;
+            --font-mono: 'JetBrains Mono', monospace;
+        }
+
+        /* Dark Mode Preferences */
+        @media (prefers-color-scheme: dark) {
+            :root {
+                --bg-primary: #0b0f19;
+                --bg-card: #151c2c;
+                --text-primary: #f1f5f9;
+                --text-secondary: #94a3b8;
+                --text-muted: #64748b;
+                --brand-color: #3b82f6;
+                --brand-gradient: linear-gradient(135deg, #3b82f6 0%, #1d4ed8 100%);
+                --border-color: #1e293b;
+            }
+        }
+
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+
+        body {
+            background-color: var(--bg-primary);
+            color: var(--text-primary);
+            font-family: var(--font-sans);
+            line-height: 1.6;
+            padding: 0;
+            margin: 0;
+            -webkit-font-smoothing: antialiased;
+        }
+
+        /* Container Layout */
+        .container {
+            max-width: 1100px;
+            margin: 0 auto;
+            padding: 40px 24px;
+        }
+
+        /* Header Styles */
+        header {
+            background: var(--brand-gradient);
+            color: #ffffff;
+            padding: 60px 40px;
+            border-radius: var(--radius-lg);
+            margin-bottom: 40px;
+            position: relative;
+            overflow: hidden;
+            box-shadow: 0 20px 25px -5px rgba(37, 99, 235, 0.15);
+        }
+
+        header::before {
+            content: '';
+            position: absolute;
+            top: -50%;
+            right: -20%;
+            width: 500px;
+            height: 500px;
+            border-radius: 50%;
+            background: radial-gradient(circle, rgba(255,255,255,0.15) 0%, rgba(255,255,255,0) 70%);
+            pointer-events: none;
+        }
+
+        .header-tag {
+            background: rgba(255, 255, 255, 0.2);
+            color: #ffffff;
+            padding: 6px 14px;
+            border-radius: 50px;
+            font-size: 0.85rem;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            display: inline-block;
+            margin-bottom: 20px;
+        }
+
+        header h1 {
+            font-size: 2.8rem;
+            font-weight: 800;
+            line-height: 1.15;
+            margin-bottom: 16px;
+            letter-spacing: -0.02em;
+        }
+
+        header p.subtitle {
+            font-size: 1.25rem;
+            color: rgba(255, 255, 255, 0.85);
+            max-width: 750px;
+            font-weight: 400;
+        }
+
+        .meta-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 20px;
+            margin-top: 30px;
+            padding-top: 30px;
+            border-top: 1px solid rgba(255, 255, 255, 0.15);
+        }
+
+        .meta-item h4 {
+            font-size: 0.8rem;
+            color: rgba(255, 255, 255, 0.6);
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            margin-bottom: 4px;
+        }
+
+        .meta-item p {
+            font-weight: 600;
+            font-size: 1.05rem;
+        }
+
+        /* Navigation / TOC Table of Contents */
+        .toc {
+            background: var(--bg-card);
+            border: 1px solid var(--border-color);
+            border-radius: var(--radius-md);
+            padding: 24px;
+            margin-bottom: 40px;
+            box-shadow: var(--shadow-sm);
+        }
+
+        .toc h3 {
+            font-size: 1.2rem;
+            font-weight: 700;
+            margin-bottom: 16px;
+            color: var(--text-primary);
+        }
+
+        .toc-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+            gap: 12px;
+        }
+
+        .toc-link {
+            color: var(--brand-color);
+            text-decoration: none;
+            font-size: 0.95rem;
+            font-weight: 500;
+            display: flex;
+            align-items: center;
+            padding: 8px 12px;
+            border-radius: var(--radius-sm);
+            background: transparent;
+            transition: all 0.2s ease;
+        }
+
+        .toc-link:hover {
+            background: rgba(37, 99, 235, 0.06);
+            transform: translateX(4px);
+        }
+
+        /* Floating action buttons */
+        .floating-actions {
+            display: flex;
+            gap: 12px;
+            margin-bottom: 30px;
+            justify-content: flex-end;
+        }
+
+        .btn-action {
+            background: var(--bg-card);
+            border: 1px solid var(--border-color);
+            color: var(--text-primary);
+            padding: 10px 20px;
+            border-radius: var(--radius-sm);
+            font-weight: 600;
+            font-size: 0.9rem;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            transition: all 0.2s ease;
+            box-shadow: var(--shadow-sm);
+        }
+
+        .btn-action:hover {
+            background: var(--border-color);
+        }
+
+        .btn-primary {
+            background: var(--brand-color);
+            color: #ffffff;
+            border: none;
+        }
+
+        .btn-primary:hover {
+            background: #1d4ed8;
+        }
+
+        /* File Card Styling */
+        .file-section {
+            background: var(--bg-card);
+            border: 1px solid var(--border-color);
+            border-radius: var(--radius-lg);
+            padding: 40px;
+            margin-bottom: 50px;
+            box-shadow: var(--shadow-lg);
+            position: relative;
+            transition: transform 0.2s ease;
+        }
+
+        .file-section:hover {
+            transform: translateY(-2px);
+        }
+
+        .file-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            border-bottom: 2px solid var(--border-color);
+            padding-bottom: 20px;
+            margin-bottom: 30px;
+        }
+
+        .file-badge {
+            background: rgba(139, 92, 246, 0.1);
+            color: var(--accent-purple);
+            padding: 6px 12px;
+            border-radius: 6px;
+            font-size: 0.8rem;
+            font-weight: 700;
+            text-transform: uppercase;
+        }
+
+        .file-title h2 {
+            font-size: 1.8rem;
+            font-weight: 800;
+            color: var(--text-primary);
+            font-family: var(--font-mono);
+            letter-spacing: -0.02em;
+            margin-bottom: 4px;
+        }
+
+        .file-desc {
+            font-size: 1.05rem;
+            color: var(--text-secondary);
+        }
+
+        /* The 14 Points Detailed Grid */
+        .point-grid {
+            display: flex;
+            flex-direction: column;
+            gap: 24px;
+        }
+
+        .point-card {
+            background: rgba(148, 163, 184, 0.03);
+            border: 1px solid var(--border-color);
+            border-radius: var(--radius-md);
+            padding: 24px;
+            position: relative;
+        }
+
+        .point-card h4 {
+            font-size: 1.05rem;
+            font-weight: 700;
+            color: var(--text-primary);
+            margin-bottom: 8px;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .point-number {
+            background: var(--brand-color);
+            color: #ffffff;
+            width: 24px;
+            height: 24px;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 0.75rem;
+            font-weight: 800;
+            flex-shrink: 0;
+        }
+
+        .point-card p {
+            color: var(--text-secondary);
+            font-size: 0.95rem;
+            margin-left: 34px;
+        }
+
+        .point-card strong {
+            color: var(--text-primary);
+        }
+
+        /* Analogy Card */
+        .analogy-box {
+            background: rgba(245, 158, 11, 0.05);
+            border-left: 4px solid var(--accent-yellow);
+            padding: 16px 20px;
+            border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+            margin-top: 12px;
+            margin-left: 34px;
+        }
+
+        .analogy-title {
+            font-weight: 700;
+            color: #b45309;
+            font-size: 0.9rem;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            margin-bottom: 4px;
+        }
+
+        .analogy-text {
+            color: var(--text-secondary);
+            font-size: 0.95rem;
+            font-style: italic;
+        }
+
+        /* Post-explanation Box styling */
+        .post-box {
+            margin-top: 30px;
+            border-top: 1px solid var(--border-color);
+            padding-top: 30px;
+        }
+
+        .post-title {
+            font-weight: 800;
+            font-size: 1.2rem;
+            margin-bottom: 16px;
+            color: var(--text-primary);
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+        }
+
+        .learnings-list, .questions-list {
+            margin-left: 20px;
+            margin-bottom: 24px;
+        }
+
+        .learnings-list li, .questions-list li {
+            margin-bottom: 8px;
+            color: var(--text-secondary);
+            font-size: 0.95rem;
+        }
+
+        .questions-list li {
+            font-weight: 500;
+            color: var(--text-primary);
+        }
+
+        .practice-task {
+            background: rgba(16, 185, 129, 0.04);
+            border: 1px dashed var(--accent-green);
+            padding: 20px;
+            border-radius: var(--radius-md);
+        }
+
+        .practice-task h5 {
+            color: var(--accent-green);
+            font-size: 1rem;
+            font-weight: 700;
+            margin-bottom: 6px;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+        }
+
+        .practice-task p {
+            font-size: 0.95rem;
+            color: var(--text-secondary);
+        }
+
+        /* Code highlight simulation */
+        pre {
+            background: #0f172a;
+            color: #f8fafc;
+            padding: 16px 20px;
+            border-radius: var(--radius-sm);
+            font-family: var(--font-mono);
+            font-size: 0.85rem;
+            overflow-x: auto;
+            border: 1px solid #1e293b;
+            margin-top: 10px;
+            margin-left: 34px;
+        }
+
+        /* Section: Technical Debt */
+        .debt-section {
+            background: var(--bg-card);
+            border: 1px solid var(--border-color);
+            border-radius: var(--radius-lg);
+            padding: 40px;
+            margin-bottom: 50px;
+            box-shadow: var(--shadow-lg);
+        }
+
+        .debt-header {
+            border-bottom: 2px solid var(--border-color);
+            padding-bottom: 20px;
+            margin-bottom: 30px;
+        }
+
+        .debt-header h2 {
+            font-size: 1.8rem;
+            font-weight: 800;
+            color: var(--text-primary);
+        }
+
+        .debt-card {
+            border-left: 4px solid var(--accent-red);
+            background: rgba(239, 68, 68, 0.02);
+            padding: 20px;
+            border-radius: 0 var(--radius-md) var(--radius-md) 0;
+            margin-bottom: 24px;
+        }
+
+        .debt-card h3 {
+            font-size: 1.1rem;
+            font-weight: 700;
+            color: var(--text-primary);
+            margin-bottom: 8px;
+        }
+
+        .debt-card p {
+            color: var(--text-secondary);
+            font-size: 0.95rem;
+            margin-bottom: 12px;
+        }
+
+        .debt-solution {
+            background: rgba(16, 185, 129, 0.06);
+            padding: 12px 16px;
+            border-radius: var(--radius-sm);
+            font-size: 0.9rem;
+            color: var(--text-primary);
+            border: 1px solid rgba(16, 185, 129, 0.2);
+        }
+
+        .debt-solution strong {
+            color: var(--accent-green);
+        }
+
+        /* Footer */
+        footer {
+            text-align: center;
+            padding: 40px 0;
+            color: var(--text-muted);
+            font-size: 0.9rem;
+            border-top: 1px solid var(--border-color);
+            margin-top: 60px;
+        }
+
+        /* Print Media CSS - Critical for clean PDF generation */
+        @media print {
+            body {
+                background: #ffffff;
+                color: #000000;
+                font-size: 11pt;
+            }
+
+            .container {
+                max-width: 100%;
+                padding: 0;
+            }
+
+            header {
+                background: #ffffff;
+                color: #000000;
+                border: 2px solid #000000;
+                border-radius: 0;
+                box-shadow: none;
+                padding: 30px;
+                margin-bottom: 30px;
+                page-break-after: avoid;
+            }
+
+            header p.subtitle {
+                color: #333333;
+            }
+
+            .meta-grid {
+                border-top: 1px solid #000000;
+                margin-top: 20px;
+                padding-top: 20px;
+            }
+
+            .meta-item h4 {
+                color: #555555;
+            }
+
+            .meta-item p {
+                color: #000000;
+            }
+
+            .toc, .floating-actions, .btn-action {
+                display: none !important; /* Hide non-printable elements */
+            }
+
+            .file-section {
+                border: none;
+                border-bottom: 2px solid #e2e8f0;
+                border-radius: 0;
+                box-shadow: none;
+                padding: 20px 0;
+                margin-bottom: 40px;
+                page-break-inside: avoid;
+            }
+
+            .file-header {
+                border-bottom: 1px solid #000000;
+            }
+
+            .point-card {
+                background: #ffffff;
+                border: 1px solid #e2e8f0;
+                border-radius: 4px;
+                padding: 12px;
+                page-break-inside: avoid;
+                margin-bottom: 12px;
+            }
+
+            .analogy-box {
+                background: #fdfdfd;
+                border-left: 2px solid #f59e0b;
+                page-break-inside: avoid;
+            }
+
+            .post-box {
+                page-break-inside: avoid;
+            }
+
+            .practice-task {
+                background: #ffffff;
+                border: 1px dashed #10b981;
+                page-break-inside: avoid;
+            }
+
+            .debt-section {
+                border: none;
+                box-shadow: none;
+                padding: 20px 0;
+                page-break-before: always;
+            }
+
+            .debt-card {
+                background: #ffffff;
+                border: 1px solid #ef4444;
+                page-break-inside: avoid;
+            }
+
+            pre {
+                background: #f8fafc;
+                color: #0f172a;
+                border: 1px solid #e2e8f0;
+                page-break-inside: avoid;
+                white-space: pre-wrap; /* Wrap long code lines in print */
+            }
+
+            h1, h2, h3, h4, h5, h6 {
+                page-break-after: avoid;
+            }
+        }
+    </style>
+</head>
+<body>
+
+    <div class="container">
+        
+        <!-- Action Buttons -->
+        <div class="floating-actions">
+            <button onclick="window.print()" class="btn-action btn-primary">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 6 2 18 2 18 9"></polyline><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path><rect x="6" y="14" width="12" height="8"></rect></svg>
+                Print / Save as PDF
+            </button>
+            <button onclick="window.scrollTo({top: document.getElementById('debt').offsetTop, behavior: 'smooth'})" class="btn-action">
+                View Tech Debt
+            </button>
+        </div>
+
+        <!-- Main Header -->
+        <header>
+            <span class="header-tag">Senior Engineer Mentorship</span>
+            <h1>Real-Time Auction Application</h1>
+            <p class="subtitle">A masterclass guide mapping out the core database-driven mechanics, reactive synchronization pipelines, and system architectures required to scale from vibe coding to professional software development.</p>
+            
+            <div class="meta-grid">
+                <div class="meta-item">
+                    <h4>Assigned Mentor</h4>
+                    <p>Antigravity AI (Senior Software Architect)</p>
+                </div>
+                <div class="meta-item">
+                    <h4>Stack</h4>
+                    <p>React, Node.js, Express, MongoDB, Socket.IO</p>
+                </div>
+                <div class="meta-item">
+                    <h4>Target Audience</h4>
+                    <p>Transitioning Engineers</p>
+                </div>
+            </div>
+        </header>
+
+        <!-- Table of Contents -->
+        <div class="toc">
+            <h3>Table of Contents</h3>
+            <div class="toc-grid">
+                <a href="#file-index" class="toc-link">1. server/index.js (Express Entry)</a>
+                <a href="#file-socket" class="toc-link">2. server/socketHandler.js (WebSockets)</a>
+                <a href="#file-controller" class="toc-link">3. server/controllers/auctionController.js (Logic)</a>
+                <a href="#file-auth" class="toc-link">4. client/src/context/AuthContext.jsx (Client Guard)</a>
+                <a href="#file-page" class="toc-link">5. client/src/pages/AuctionPage.jsx (Real-Time UI)</a>
+                <a href="#debt" class="toc-link">6. Vibe Coding Technical Debt & Cleanup</a>
+            </div>
+        </div>
+
+        <!-- ==========================================
+             FILE 1: server/index.js
+             ========================================== -->
+        <section id="file-index" class="file-section">
+            <div class="file-header">
+                <div class="file-title">
+                    <span class="file-badge">Backend Core</span>
+                    <h2>server/index.js</h2>
+                </div>
+                <div class="file-desc">The Entry Point and Bootstrapper of the Server</div>
+            </div>
+
+            <div class="point-grid">
+                
+                <div class="point-card">
+                    <h4><span class="point-number">1</span> Simple English Purpose</h4>
+                    <p>This file acts as the <strong>hotel general manager</strong>. When the hotel boots up, the manager turns on the lights (connects to MongoDB databases), places security guards at key entrances (JWT authentication middleware), opens the customer service desks (configures API routers), and turns on the intercom (attaches Socket.IO WebSockets).</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">2</span> File Connections and Modules</h4>
+                    <p>Imports and ties together Express routing modules (<code>authRoutes</code>, <code>tradeRoutes</code>, <code>scheduleRoutes</code>, <code>fantasyRoutes</code>), database setups (<code>connectDB</code>), token checkers (<code>auth.js</code>), static data stores (<code>TEAMS</code>), and real-time triggers (<code>socketHandler.js</code>).</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">3</span> Data Flow</h4>
+                    <p>Loads environmental configurations (<code>dotenv</code>) &rarr; Initializes DB connections &rarr; Evaluates and restores active timers &rarr; Parses incoming HTTP request bodies &rarr; Passes routes through authentication interceptors &rarr; Dispatches handlers &rarr; Resolves responses as standard JSON packets.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">4</span> Important Functions</h4>
+                    <p><code>restoreAuctionTimer()</code>: Runs asynchronously immediately upon server launch. It searches MongoDB for any active auction. If found and the clock is still ticking, it synchronizes the local timer variable so bidding continues seamlessly even if the server crashes and reboots.</p>
+                    <pre>const restoreAuctionTimer = async () => {
+  const state = await AuctionState.findOne({ status: 'ACTIVE' });
+  if (state && state.timerEndsAt) {
+    updateAuctionTimer(state.timerEndsAt);
+  }
+};</pre>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">5</span> Frontend / Backend Interaction</h4>
+                    <p>Acts as the HTTP API Server. The frontend makes asynchronous API requests via Axios (such as submitting credentials to <code>POST /api/auth/login</code>) and receives direct JSON structures in return.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">6</span> Database Operations and Schemas</h4>
+                    <p>Executes Mongoose document calls (e.g. <code>Team.findOne({ code })</code>, <code>Team.findOneAndUpdate()</code>, <code>Player.find()</code>) to search for teams, register active user session IDs, and filter available player groups.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">7</span> API Calls and Response Structures</h4>
+                    <p><code>POST /api/auth/login</code>:<br>
+                    <strong>Payload:</strong> <code>{ teamCode: "RCB", password: "...", firebaseToken: "..." }</code><br>
+                    <strong>Success Response:</strong> <code>{ success: true, token: "JWT_STRING", team: { code: "RCB", remainingPurse: 85.0 } }</code><br>
+                    <strong>Already Logged In:</strong> <code>{ success: false, message: "Team is already logged in on another tab..." }</code> (409 Conflict)</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">8</span> State Management Logic</h4>
+                    <p>Enforces unique concurrent sessions. By recording the active <code>sessionId</code> in MongoDB when a team logs in, any subsequent action with an old token gets blocked, forcing multi-tab isolation.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">9</span> Business Logic in Simple Terms</h4>
+                    <div class="analogy-box">
+                        <div class="analogy-title">Real-World Analogy: Bidding Badges</div>
+                        <div class="analogy-text">Imagine a physical auction hall where a team is given exactly one pass token. If someone else walks in wearing a duplicate badge, the gatekeeper at the door checks the database log, notices the team is already seated, and denies entrance. This prevents budget double-spending.</div>
+                    </div>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">10</span> Bugs and Edge Cases</h4>
+                    <p><strong>System Clock Skews:</strong> If the database hosting server and the application server clocks differ by just 10 seconds, startup timer restorations could expire instantly, causing auction turns to resolve prematurely.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">11</span> Production-Grade Improvements</h4>
+                    <p>Move session tracking (like <code>isLoggedIn</code> and <code>activeSessionId</code>) out of the slower MongoDB database and place it inside an in-memory key-value cache layer like <strong>Redis</strong> to speed up API performance.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">12</span> Performance Bottlenecks</h4>
+                    <p><code>Team.find().populate('playersBought')</code> loads every team record and then makes secondary database lookups to populate player items (N+1 query problem). This becomes a lag vector as squads fill up.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">13</span> Security Concerns</h4>
+                    <p>The system issues <strong>long-lived tokens (5 days)</strong>. If a team token is intercepted, the attacker can perform bids remotely. There is no blacklist register to revoke compromised JWTs instantly before their natural expiry.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">14</span> Complete Request-to-DB Lifecycle</h4>
+                    <p>User enters team code &rarr; Axios sends POST request &rarr; <code>index.js</code> extracts body &rarr; Verifies Firebase token integrity &rarr; Searches MongoDB for team code &rarr; Generates session ID and writes to DB &rarr; Encodes payload into JWT &rarr; Sends response &rarr; Client stores token.</p>
+                </div>
+
+            </div>
+
+            <!-- Post Explanation: Key Learnings, Questions, Practice -->
+            <div class="post-box">
+                <div class="post-title">Learning & Review</div>
+                <ul class="learnings-list">
+                    <li><strong>Crash Recovery:</strong> A reliable backend never stores runtime state entirely in RAM; it writes metrics like <code>timerEndsAt</code> directly to the DB so it can boot-recover.</li>
+                    <li><strong>Session Integrity:</strong> Single-session checks can be securely implemented by storing unique random session IDs in JWTs and comparing them on every request.</li>
+                </ul>
+                
+                <h4 style="margin-bottom: 10px;">Interview Q&A Prep</h4>
+                <ul class="questions-list">
+                    <li>How does <code>restoreAuctionTimer()</code> distinguish between an auction that was active before a crash and one that has already expired during server downtime?</li>
+                    <li>What is the N+1 database querying problem, and how can we mitigate it when fetching populated team rosters?</li>
+                    <li>Why is a unique server-assigned <code>sessionId</code> in the JWT payload superior to using just static team IDs for managing multi-tab login protection?</li>
+                </ul>
+
+                <div class="practice-task">
+                    <h5>Practice Task</h5>
+                    <p>Add a <code>/api/health</code> endpoint to <code>index.js</code> that pings MongoDB and checks if the connection is alive, returning a detailed <code>503 Service Unavailable</code> if the database goes offline.</p>
+                </div>
+            </div>
+        </section>
+
+        <!-- ==========================================
+             FILE 2: server/socketHandler.js
+             ========================================== -->
+        <section id="file-socket" class="file-section">
+            <div class="file-header">
+                <div class="file-title">
+                    <span class="file-badge">Real-Time</span>
+                    <h2>server/socketHandler.js</h2>
+                </div>
+                <div class="file-desc">The Bi-Directional WebSocket Roster & Timer Engine</div>
+            </div>
+
+            <div class="point-grid">
+                
+                <div class="point-card">
+                    <h4><span class="point-number">1</span> Simple English Purpose</h4>
+                    <p>This file acts as the <strong>intercom switchboard operator</strong>. Sockets are open telephone lines. Rather than having 10 team browsers constantly polling the server via HTTP to ask, <i>"Any new bids? How much time is left?"</i>, this handler holds open a pipeline and instantly shouts state changes to everyone at the exact same millisecond.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">2</span> File Connections and Modules</h4>
+                    <p>Ties Socket.IO events to <code>auctionController.js</code>. Integrates with the JSONWebToken validator and references the <code>AuctionState</code> and <code>Team</code> database models during handshake validation.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">3</span> Data Flow</h4>
+                    <p>Handshakes client socket &rarr; Decodes JWT token &rarr; Validates session DB record &rarr; Grants connection &rarr; Emits initial state sync &rarr; Fires cheap 1-second in-memory countdown checks &rarr; Triggers database resolutions on expiration &rarr; Broadcasts updated payloads to all participants.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">4</span> Important Functions</h4>
+                    <p><code>startAuctionCheckLoop()</code>: Runs a 1000ms server interval loop. Instead of hammering MongoDB every second to check if time is up, it evaluates the cheap in-memory date stamp <code>activeTimerEndsAt</code>. If expired, it triggers turn resolution.</p>
+                    <pre>timerInterval = setInterval(async () => {
+  if (activeTimerEndsAt && !isProcessingTurn) {
+    if (new Date() >= activeTimerEndsAt) {
+      isProcessingTurn = true; // Lock immediately to prevent double fires
+      const controller = await import('./controllers/auctionController.js');
+      await controller.resolveAuctionTurn(true);
+    }
+  }
+}, 1000);</pre>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">5</span> Frontend / Backend Interaction</h4>
+                    <p>Maintains persistent bi-directional WebSocket connections. Listens to events like <code>auction:request_sync</code> and emits global real-time notifications like <code>auction:state</code>, <code>bidPlaced</code>, and <code>playerSold</code>.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">6</span> Database Operations and Schemas</h4>
+                    <p>Runs database reads to verify team session codes and queries <code>AuctionState</code> to build complete state snapshots whenever clients connect or manual synchronizations are requested.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">7</span> API Calls and Response Structures</h4>
+                    <p>Bypasses traditional REST APIs entirely. It operates via WebSocket frames containing event strings and structured JSON parameters: e.g. emitting <code>'users:active_list'</code> with the array <code>["RCB", "CSK", "MI"]</code>.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">8</span> State Management Logic</h4>
+                    <p>Maintains a temporary in-memory JavaScript Map <code>connectedUsers</code> matching <code>socket.id</code> to <code>teamCode</code>. This maps active online users and automatically recalculates the online list on user disconnects.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">9</span> Business Logic in Simple Terms</h4>
+                    <div class="analogy-box">
+                        <div class="analogy-title">Real-World Analogy: The Stop-Watch Operator</div>
+                        <div class="analogy-text">Imagine the stopwatch operator in an arena. They don't look at the massive paper files every second. They hold a stopwatch in their hands (in-memory timer). When the clock hits zero, they freeze the game, enter the record in the main logbook, and announce the result to the entire arena.</div>
+                    </div>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">10</span> Bugs and Edge Cases</h4>
+                    <p><strong>Double-Trigger Race Condition:</strong> If the database resolution takes longer than 1000ms to complete, the next tick of the timer interval could fire a duplicate resolution. The handler blocks this by locking <code>isProcessingTurn = true</code> instantly.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">11</span> Production-Grade Improvements</h4>
+                    <p>Integrate a <strong>Socket.IO Redis Adapter</strong>. This lets you run multiple NodeJS server instances behind a load balancer and share real-time events across all servers seamlessly.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">12</span> Performance Bottlenecks</h4>
+                    <p>Fetching full team listings and populating player information inside connection handshakes. If a brief network drop causes all 10 teams to reconnect at the exact same moment, the database will experience a sudden spike in queries.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">13</span> Security Concerns</h4>
+                    <p><strong>Stale Connection Authorization:</strong> While sockets require a JWT validation on connection, there is no mid-session active validation. If the admin revokes a session in the database, the socket remains connected and can receive events until they naturally disconnect.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">14</span> Complete Request-to-DB Lifecycle</h4>
+                    <p>In-memory tick loop notices timer expired &rarr; Locks loop &rarr; Invokes <code>resolveAuctionTurn()</code> &rarr; Deducts database funds &rarr; Saves player status as SOLD &rarr; Clears active date &rarr; Emits WebSocket broadcast <code>playerSold</code> &rarr; Clients display visual confetti.</p>
+                </div>
+
+            </div>
+
+            <!-- Post Explanation: Key Learnings, Questions, Practice -->
+            <div class="post-box">
+                <div class="post-title">Learning & Review</div>
+                <ul class="learnings-list">
+                    <li><strong>In-Memory Timing:</strong> Never poll databases repeatedly within tight loops. Cache critical timestamps in RAM, and write back to the database only when the transaction finishes.</li>
+                    <li><strong>Roster Sync:</strong> Broadcasting structured snapshots on user connect and disconnect keeps all client dashboards updated with zero manual polling.</li>
+                </ul>
+                
+                <h4 style="margin-bottom: 10px;">Interview Q&A Prep</h4>
+                <ul class="questions-list">
+                    <li>Why do we perform JWT authentication during the Socket.IO handshake rather than verifying the token inside custom socket events later?</li>
+                    <li>How does a local boolean lock (like <code>isProcessingTurn</code>) defend against race conditions in asynchronous timer intervals?</li>
+                    <li>If the server crashes mid-auction, how does our socket handler restore the timer loop state back to the exact millisecond upon rebooting?</li>
+                </ul>
+
+                <div class="practice-task">
+                    <h5>Practice Task</h5>
+                    <p>Create a socket listener inside <code>socketHandler.js</code> for a new event called <code>'admin:ping_clients'</code>. When received, it should send a <code>'ping'</code> event to all connected team sockets, allowing them to calculate and display their connection latency (RTT).</p>
+                </div>
+            </div>
+        </section>
+
+        <!-- ==========================================
+             FILE 3: server/controllers/auctionController.js
+             ========================================== -->
+        <section id="file-controller" class="file-section">
+            <div class="file-header">
+                <div class="file-title">
+                    <span class="file-badge">Business Logic</span>
+                    <h2>server/controllers/auctionController.js</h2>
+                </div>
+                <div class="file-desc">The Atomic Transaction Coordinator and Rule Enforcer</div>
+            </div>
+
+            <div class="point-grid">
+                
+                <div class="point-card">
+                    <h4><span class="point-number">1</span> Simple English Purpose</h4>
+                    <p>This is the <strong>official auctioneer and the accountant</strong>. It is the absolute authority on the rules. It makes sure no team bids more money than they have, keeps track of foreign player limits, decides when a bid is valid, and writes the final transaction in the official bank books.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">2</span> File Connections and Modules</h4>
+                    <p>Ties directly into server HTTP routes and triggers from <code>socketHandler.js</code>. Reads and writes to the three primary MongoDB models: <code>AuctionState</code>, <code>Player</code>, and <code>Team</code>.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">3</span> Data Flow</h4>
+                    <p>Receives request parameters &rarr; Validates team codes via token contexts &rarr; Enforces squad size and budget rules &rarr; Runs atomic find-and-update database queries &rarr; Restarts server timer memories &rarr; Commands WebSockets to broadcast changes &rarr; Returns success JSON to the user.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">4</span> Important Functions</h4>
+                    <p><code>resolveAuctionTurn()</code>: An atomic transaction coordinator. If a player is successfully sold, it updates the player status to SOLD, deducts funds from the team's remaining budget, increments squad sizes, and pushes the player to the team's squad list. If any step fails, the entire transaction rolls back.</p>
+                    <pre>const session = await mongoose.startSession();
+session.startTransaction();
+try {
+  // 1. Deduct Team purse
+  teamDoc.remainingPurse -= amount;
+  // 2. Assign player to Team
+  playerDoc.status = 'SOLD';
+  playerDoc.soldToTeam = teamCode;
+  await session.commitTransaction();
+} catch (e) {
+  await session.abortTransaction();
+}</pre>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">5</span> Frontend / Backend Interaction</h4>
+                    <p>Acts as the endpoint target for bids. It processes bid HTTP POST requests and uses the Socket.IO instance to push the updated state to all connected screens instantly, synchronizing the client dashboards.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">6</span> Database Operations and Schemas</h4>
+                    <p>Uses advanced MongoDB atomic queries (like <code>findOneAndUpdate</code> with logical <code>$or</code> gates to prevent duplicate bids), multi-document sessions, transactions, and aggregate structures (like <code>$sample</code> for random player selections).</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">7</span> API Calls and Response Structures</h4>
+                    <p><code>POST /api/auction/bid</code>:<br>
+                    <strong>Payload:</strong> <code>{ amount: 12.5 }</code> (Represents bid value in Crores)<br>
+                    <strong>Success Response:</strong> <code>{ success: true, bid: 12.5 }</code><br>
+                    <strong>Failed Rules Response:</strong> <code>{ message: "Maximum overseas limit of 8 reached" }</code> (400 Bad Request)</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">8</span> State Management Logic</h4>
+                    <p>Implements the <strong>Single Source of Truth</strong> model. The local states and real-time broadcasts are updated only after the database updates are completed and confirmed.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">9</span> Business Logic in Simple Terms</h4>
+                    <div class="analogy-box">
+                        <div class="analogy-title">Real-World Analogy: The Safe Banker</div>
+                        <div class="analogy-text">Imagine a physical auction where a banker holds the money. If a team bids, the banker checks: Do you have enough money? Is your squad already full? Did someone else shout a higher bid at the exact same instant? If all checks pass, the banker updates the board.</div>
+                    </div>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">10</span> Bugs and Edge Cases</h4>
+                    <p><strong>Floating-Point Precision Errors:</strong> Decimal numbers like <code>0.3 + 0.05</code> can result in strange values like <code>0.350000000004</code> in JavaScript. The controller prevents this by rounding values to two decimal places: <code>Math.round(amount * 100) / 100</code>.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">11</span> Production-Grade Improvements</h4>
+                    <p>Add <strong>Distributed Locks (e.g. Redlock)</strong> on the player document. This guarantees absolute safety against concurrent requests, preventing any possibility of two different bids being processed at the exact same millisecond.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">12</span> Performance Bottlenecks</h4>
+                    <p>Initializing a new MongoDB transaction session on every bid can impact database performance under high load. However, for a 10-team auction, this is perfectly fine.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">13</span> Security Concerns</h4>
+                    <p><strong>Identity Spoofing:</strong> The controller extracts the bidder's identity directly from the verified JWT (<code>req.user.teamCode</code>) instead of trusting a team ID parameter in the request body. This prevents users from placing bids on behalf of other teams.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">14</span> Complete Request-to-DB Lifecycle</h4>
+                    <p>Team clicks bid &rarr; HTTP request is validated &rarr; Transaction locks document &rarr; Verifies squad and budget limits &rarr; Commits funds deduction &rarr; Updates player status &rarr; Triggers WebSocket broadcast &rarr; Returns success response.</p>
+                </div>
+
+            </div>
+
+            <!-- Post Explanation: Key Learnings, Questions, Practice -->
+            <div class="post-box">
+                <div class="post-title">Learning & Review</div>
+                <ul class="learnings-list">
+                    <li><strong>Atomic Queries:</strong> Use atomic database operations (like <code>findOneAndUpdate</code> with validation checks) to handle high-concurrency actions like bidding safely.</li>
+                    <li><strong>Server-Side Validation:</strong> Never rely on the client to validate rules or declare wins. The server must be the absolute authority.</li>
+                </ul>
+                
+                <h4 style="margin-bottom: 10px;">Interview Q&A Prep</h4>
+                <ul class="questions-list">
+                    <li>Why are database transactions essential when updating multiple related documents, like deducting a team's budget and assigning them a player?</li>
+                    <li>How does our bidding logic prevent floating-point precision issues when adding bids in decimal values like Crores?</li>
+                    <li>Why is it critical to extract the bidder's team identity from the verified JWT instead of a request body parameter?</li>
+                </ul>
+
+                <div class="practice-task">
+                    <h5>Practice Task</h5>
+                    <p>Modify the bidding rules to increase the minimum bid increment as the price rises: bids under ₹2 Cr increment by ₹0.10 Cr, bids between ₹2 Cr and ₹5 Cr increment by ₹0.20 Cr, and bids above ₹5 Cr increment by ₹0.50 Cr.</p>
+                </div>
+            </div>
+        </section>
+
+        <!-- ==========================================
+             FILE 4: client/src/context/AuthContext.jsx
+             ========================================== -->
+        <section id="file-auth" class="file-section">
+            <div class="file-header">
+                <div class="file-title">
+                    <span class="file-badge">Frontend State</span>
+                    <h2>client/src/context/AuthContext.jsx</h2>
+                </div>
+                <div class="file-desc">The Client-Side Session Guardian and Guard Layout</div>
+            </div>
+
+            <div class="point-grid">
+                
+                <div class="point-card">
+                    <h4><span class="point-number">1</span> Simple English Purpose</h4>
+                    <p>This file acts as the browser's <strong>digital passport holder</strong>. When a user logs in, the server issues a passport (JWT token). This context stores that passport in browser memory, presents it to let the user access protected pages, and automatically clears it when they log out or if the token expires.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">2</span> File Connections and Modules</h4>
+                    <p>Integrates with API services in <code>api.js</code> and wraps the application in <code>App.jsx</code>, providing authentication states to routing guards like <code>RequireAuth</code> and real-time connections like <code>SocketContext</code>.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">3</span> Data Flow</h4>
+                    <p>Reads stored token on boot &rarr; Decodes token using base64 decoding (<code>atob</code>) &rarr; Verifies expiration date &rarr; Sets react context state &rarr; Triggers socket connections &rarr; Clears local storage and redirects user on logout.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">4</span> Important Functions</h4>
+                    <p><code>refreshUser()</code>: Decodes the stored JWT, extracts session payload parameters (like teamCode and tournamentId), and merges them into the React user state. This ensures components always have the latest context without requiring a full page refresh.</p>
+                    <pre>const refreshUser = () => {
+  const storedToken = localStorage.getItem('token');
+  if (storedToken) {
+    const payload = JSON.parse(atob(storedToken.split('.')[1]));
+    setUser(prev => ({ ...prev, teamCode: payload.teamCode }));
+  }
+};</pre>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">5</span> Frontend / Backend Interaction</h4>
+                    <p>Sends login requests to the server, receives the generated JWT token, and stores it in the client's local storage. This token is then automatically attached as an authorization header to all outgoing Axios requests.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">6</span> Database Operations and Schemas</h4>
+                    <p>Does not interact with the database directly (runs entirely in the browser). It manages the client-side representation of the authenticated team or user state.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">7</span> API Calls and Response Structures</h4>
+                    <p>Calls <code>api.login()</code> and handles responses: e.g. storing the returned token and user metadata in <code>localStorage</code> on success, or displaying error messages on failure.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">8</span> State Management Logic</h4>
+                    <p>Uses React Context (<code>useState</code>, <code>useContext</code>) to share authentication state across all pages. It synchronizes state with <code>localStorage</code> to persist sessions across page refreshes.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">9</span> Business Logic in Simple Terms</h4>
+                    <div class="analogy-box">
+                        <div class="analogy-title">Real-World Analogy: The Theme Park Wristband</div>
+                        <div class="analogy-text">Imagine getting a wristband at a theme park. The ride attendants (routing guards) look at your wristband to let you into the rides. If your wristband is torn or expired, they take it off and send you back to the ticket booth (login page).</div>
+                    </div>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">10</span> Bugs and Edge Cases</h4>
+                    <p><strong>Corrupted Token Crash:</strong> If a token in <code>localStorage</code> is modified or corrupted, calling <code>atob()</code> on it can throw a fatal error. The context prevents this by wrapping the decoding logic in a <code>try/catch</code> block, clearing the invalid token, and redirecting safely.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">11</span> Production-Grade Improvements</h4>
+                    <p>Store JWT tokens in <strong>secure, httpOnly cookies</strong> instead of <code>localStorage</code>. This protects the tokens from Cross-Site Scripting (XSS) attacks by preventing JavaScript from reading them directly.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">12</span> Performance Bottlenecks</h4>
+                    <p>Decodes and parses tokens in memory. This is extremely fast and has no noticeable performance impact on the client side.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">13</span> Security Concerns</h4>
+                    <p><strong>Local Storage Vulnerability:</strong> Because <code>localStorage</code> is accessible by any script running on the page, third-party npm packages or browser extensions could read the token and hijack a user's session.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">14</span> Complete Request-to-DB Lifecycle</h4>
+                    <p>App loads &rarr; <code>AuthContext</code> reads token &rarr; Decodes token payload &rarr; Validates expiration &rarr; Updates React state &rarr; Enables <code>SocketContext</code> &rarr; Renders protected pages.</p>
+                </div>
+
+            </div>
+
+            <!-- Post Explanation: Key Learnings, Questions, Practice -->
+            <div class="post-box">
+                <div class="post-title">Learning & Review</div>
+                <ul class="learnings-list">
+                    <li><strong>Client-Side Expiry Check:</strong> Decoding the JWT payload allows you to check token expiration instantly in the browser without making server requests.</li>
+                    <li><strong>Robust Session Persistence:</strong> Always synchronize key authentication states with browser storage to maintain user sessions across page refreshes.</li>
+                </ul>
+                
+                <h4 style="margin-bottom: 10px;">Interview Q&A Prep</h4>
+                <ul class="questions-list">
+                    <li>What are the security trade-offs of storing JWT tokens in <code>localStorage</code> versus <code>httpOnly</code> cookies?</li>
+                    <li>How does <code>AuthContext</code> notify other contexts, like <code>SocketContext</code>, when a user logs in or out?</li>
+                    <li>Why do we decode the JWT token client-side instead of making a backend API request to validate it on startup?</li>
+                </ul>
+
+                <div class="practice-task">
+                    <h5>Practice Task</h5>
+                    <p>Modify <code>AuthContext.jsx</code> to run a background timer (every 5 minutes) that checks the token's expiration, automatically logging the user out and showing an alert if the token expires while they are active on the page.</p>
+                </div>
+            </div>
+        </section>
+
+        <!-- ==========================================
+             FILE 5: client/src/pages/AuctionPage.jsx
+             ========================================== -->
+        <section id="file-page" class="file-section">
+            <div class="file-header">
+                <div class="file-title">
+                    <span class="file-badge">Frontend View</span>
+                    <h2>client/src/pages/AuctionPage.jsx</h2>
+                </div>
+                <div class="file-desc">The Real-Time Auction Dashboard Interface</div>
+            </div>
+
+            <div class="point-grid">
+                
+                <div class="point-card">
+                    <h4><span class="point-number">1</span> Simple English Purpose</h4>
+                    <p>This file is the <strong>auction room itself</strong>. It displays the player currently up for auction, shows their stats, updates the bid price in real-time, shows who is winning, ticks down the timer, plays sound alerts, and shows confetti when a deal is closed.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">2</span> File Connections and Modules</h4>
+                    <p>Ties into the real-time websocket context (<code>useSocket</code>) and authentication context (<code>useAuth</code>). Imports API functions (<code>placeBid</code>, <code>getPlayers</code>) and styling utilities to render the dashboard.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">3</span> Data Flow</h4>
+                    <p>Requests initial state sync on mount &rarr; Listens to real-time socket events &rarr; Updates local React states (bids, history, and teams) &rarr; Runs high-frequency countdown timers locally &rarr; Sends new bids via HTTP POST requests.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">4</span> Important Functions</h4>
+                    <p><code>playBeep()</code>: Initializes and plays a lightweight audio notification using the browser's Web Audio API. This alerts users instantly whenever a new bid is placed by another team.</p>
+                    <pre>const playBeep = () => {
+  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.connect(gain);
+  gain.connect(ctx.destination);
+  osc.frequency.value = 800;
+  gain.gain.value = 0.1;
+  osc.start();
+  setTimeout(() => osc.stop(), 100);
+};</pre>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">5</span> Frontend / Backend Interaction</h4>
+                    <p>Uses a hybrid approach: sends bids via <strong>secure HTTP REST POST requests</strong>, and receives real-time bidding updates and timer resets via <strong>WebSocket events</strong>.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">6</span> Database Operations and Schemas</h4>
+                    <p>Does not execute database operations. It consumes the structured state payload broadcast by the server's <code>getStandardizedState</code> helper.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">7</span> API Calls and Response Structures</h4>
+                    <p>Calls <code>placeBid(nextBidValue)</code> to submit a bid, and fetches the list of sold players on mount using <code>getPlayers({ status: 'SOLD' })</code> to populate the recent deals feed.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">8</span> State Management Logic</h4>
+                    <p>Maintains local state for toasts, popups, and the countdown timer. It merges incoming server snapshots into the local <code>auctionState</code> to keep the UI synchronized.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">9</span> Business Logic in Simple Terms</h4>
+                    <div class="analogy-box">
+                        <div class="analogy-title">Real-World Analogy: The Auction Board</div>
+                        <div class="analogy-text">Imagine the bidding board in an auction room. The board displays the player's photo, the current highest bid, who holds the bid, and a ticking clock. If you already hold the highest bid, the board prevents you from raising your own bid.</div>
+                    </div>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">10</span> Bugs and Edge Cases</h4>
+                    <p><strong>Audio Block Error:</strong> Browsers block audio playback until the user interacts with the page. If the page loads and a bid is placed before the user clicks anywhere, the beep sound will fail. The code prevents this by initializing audio only after user interaction.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">11</span> Production-Grade Improvements</h4>
+                    <p>Implement <strong>Optimistic UI Updates</strong>. When a team clicks bid, show the bid instantly as "pending" instead of waiting for the server to write to the database and broadcast the update back, making the button feel highly responsive.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">12</span> Performance Bottlenecks</h4>
+                    <p>Because the socket updates the state frequently (every second during countdowns), the entire page re-renders. Splitting the timer into a separate component will prevent unnecessary re-renders of the entire page, improving performance.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">13</span> Security Concerns</h4>
+                    <p><strong>Spectator Override:</strong> The frontend hides the bid button for spectators. However, a user could open the browser console and run the API function <code>placeBid(amount)</code> directly. The backend must validate user roles to reject these unauthorized bids.</p>
+                </div>
+
+                <div class="point-card">
+                    <h4><span class="point-number">14</span> Complete Request-to-DB Lifecycle</h4>
+                    <p>User clicks "Place Bid" &rarr; Frontend runs budget checks &rarr; Disables button &rarr; Sends HTTP POST &rarr; Server writes to DB &rarr; Server broadcasts <code>bidPlaced</code> and <code>auction:state</code> events &rarr; Frontend updates state &rarr; Re-enables button.</p>
+                </div>
+
+            </div>
+
+            <!-- Post Explanation: Key Learnings, Questions, Practice -->
+            <div class="post-box">
+                <div class="post-title">Learning & Review</div>
+                <ul class="learnings-list">
+                    <li><strong>Countdown Accuracy:</strong> Always calculate remaining time by comparing the current local time against a server-provided timestamp (<code>timerEndsAt</code>) to ensure accuracy across all clients.</li>
+                    <li><strong>Web Audio API:</strong> Using the Web Audio API is a lightweight, modern way to play sounds without loading large external audio files.</li>
+                </ul>
+                
+                <h4 style="margin-bottom: 10px;">Interview Q&A Prep</h4>
+                <ul class="questions-list">
+                    <li>Why is it better to calculate countdowns using a server-provided future timestamp rather than counting down a static integer sent by the server?</li>
+                    <li>How does <code>AuctionPage</code> handle cases where a user navigates away and then returns to the page mid-auction?</li>
+                    <li>What is an optimistic UI update, and how would you implement it for the 'Place Bid' action?</li>
+                </ul>
+
+                <div class="practice-task">
+                    <h5>Practice Task</h5>
+                    <p>Modify <code>AuctionPage.jsx</code> to display a custom notification badge on the page header when a player is sold for more than ₹10 Cr, marking them as a "Marquee Signing".</p>
+                </div>
+            </div>
+        </section>
+
+        <!-- ==========================================
+             SECTION 6: TECHNICAL DEBT & CLEANUP
+             ========================================== -->
+        <section id="debt" class="debt-section">
+            <div class="debt-header">
+                <h2>⚠️ Technical Debt & Vibe Coding Cleanups</h2>
+                <p style="color: var(--text-secondary); margin-top: 4px;">Common shortcuts left behind by AI development, and how to fix them like a senior engineer.</p>
+            </div>
+
+            <div class="debt-card">
+                <h3>1. Inconsistent Hybrid Authentication (Firebase + Static Config)</h3>
+                <p>The backend authenticates users by checking Firebase tokens for email logins, but verifies credentials against a <strong>static configuration array</strong> (<code>TEAMS</code> in <code>teams.js</code>). This makes it very difficult to change passwords or manage teams without redeploying the server.</p>
+                <div class="debt-solution">
+                    <strong>Senior Solution:</strong> Move all team credentials into the MongoDB <code>Team</code> collection, encrypt passwords using a hashing algorithm like <code>bcrypt</code>, and manage them securely via database queries.
+                </div>
+            </div>
+
+            <div class="debt-card" style="border-left-color: var(--accent-yellow);">
+                <h3>2. Client-Side Local Storage for JWTs</h3>
+                <p>Storing JWT tokens in <code>localStorage</code> makes them vulnerable to <strong>Cross-Site Scripting (XSS) attacks</strong>. Any compromised npm package or browser extension running on your page can read the token and hijack a user's session.</p>
+                <div class="debt-solution">
+                    <strong>Senior Solution:</strong> Store JWT tokens in secure, <strong>httpOnly cookies</strong>. This prevents JavaScript from reading the token directly, making the session significantly more secure.
+                </div>
+            </div>
+
+            <div class="debt-card">
+                <h3>3. Redundant Database Session Checks</h3>
+                <p>WebSockets authenticate handshakes securely, but query the database for every single message exchange to verify session IDs. Under high load, this creates unnecessary database traffic.</p>
+                <div class="debt-solution">
+                    <strong>Senior Solution:</strong> Cache active sessions in memory on the server using <strong>Redis</strong>. This allows you to validate session IDs in microseconds without hitting the database on every request.
+                </div>
+            </div>
+
+        </section>
+
+        <!-- Footer -->
+        <footer>
+            <p>&copy; 2026 Real-Time Auction Application. Senior Developer Mentorship Masterclass Guide.</p>
+        </footer>
+
+    </div>
+
+</body>
+</html>

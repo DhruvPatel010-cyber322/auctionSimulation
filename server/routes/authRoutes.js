@@ -535,6 +535,7 @@ router.get('/tournaments/:id/teams', protect, async (req, res) => {
     console.log(`[API] Fetching teams for tournament: ${req.params.id}`);
     try {
         const ctx = await getSeasonContext(req.params.id);
+        const tournament = ctx.tournament;
         const tournamentId = ctx.tournamentId;
 
         const [takenAssignments, dbTeams, userAssignment] = await Promise.all([
@@ -593,6 +594,9 @@ router.get('/tournaments/:id/teams', protect, async (req, res) => {
             isAdmin: req.user.role === 'admin'
         });
     } catch (err) {
+        if (err instanceof SeasonContextError || err instanceof TournamentPolicyError) {
+            return res.status(err.statusCode).json({ message: err.message });
+        }
         console.error("[API] Error fetching tournament teams:", err);
         res.status(500).json({ message: 'Error fetching tournament teams' });
     }
@@ -749,6 +753,14 @@ router.post('/tournaments/:id/unassign-team', firebaseAuth, adminOnly, async (re
     if (!userId && !assignmentId) return res.status(400).json({ message: 'User ID or Assignment ID is required' });
 
     try {
+        const ctx = await getSeasonContext(tournamentId);
+        assertTournamentWritable(ctx.tournament, TOURNAMENT_OPERATIONS.TEAM_ASSIGNMENT, {
+            userRole: req.user?.role,
+            adminId: req.user?.userId,
+            adminOverride: req.body?.adminOverride,
+            reason: req.body?.reason
+        });
+
         console.log(`[API] Unassigning team. Tournament: ${tournamentId}, AssignmentId: ${assignmentId}, UserId: ${userId}`);
 
         const query = assignmentId
@@ -776,6 +788,9 @@ router.post('/tournaments/:id/unassign-team', firebaseAuth, adminOnly, async (re
 
         res.json({ success: true, message: 'User unassigned successfully' });
     } catch (err) {
+        if (err instanceof SeasonContextError || err instanceof TournamentPolicyError) {
+            return res.status(err.statusCode).json({ message: err.message });
+        }
         console.error("[API] Error unassigning team:", err);
         res.status(500).json({ message: 'Failed to unassign team' });
     }
@@ -784,24 +799,21 @@ router.post('/tournaments/:id/unassign-team', firebaseAuth, adminOnly, async (re
 // 5.5 Watch Auction (Spectator Mode)
 router.post('/tournaments/:id/watch', protect, async (req, res) => {
     const tournamentId = req.params.id;
-    const userId = req.user.userId;
+    const userId = req.user.userId || null;
 
     try {
         const ctx = await getSeasonContext(tournamentId);
         const tournament = ctx.tournament;
-        const myExistingAssignment = await TournamentUser.findOne({ tournament: tournamentId, user: userId });
-        const isReturningToOwnTeam = myExistingAssignment?.teamCode === teamCode.toUpperCase();
 
-        if (!isReturningToOwnTeam) {
-            assertTournamentWritable(tournament, TOURNAMENT_OPERATIONS.TEAM_ASSIGNMENT, {
-                userRole: req.user?.role,
-                adminId: req.user?.userId,
-                adminOverride: req.body?.adminOverride,
-                reason: req.body?.reason
-            });
-        }
+        // Spectator mode is read-only; validate tournament readability without requiring a team assignment
+        assertTournamentWritable(tournament, TOURNAMENT_OPERATIONS.READ, {
+            userRole: req.user?.role,
+            adminId: req.user?.userId,
+            adminOverride: req.body?.adminOverride,
+            reason: req.body?.reason
+        });
 
-        // Issue Spectator Token
+        // Issue Spectator Token scoped to this tournament
         const sessionId = crypto.randomUUID();
         const token = jwt.sign({
             teamCode: 'spectator',
@@ -811,7 +823,7 @@ router.post('/tournaments/:id/watch', protect, async (req, res) => {
             sessionId: sessionId
         }, process.env.JWT_SECRET, { expiresIn: '24h' });
 
-        const spectatorUserDoc = await User.findById(userId);
+        const spectatorUserDoc = userId ? await User.findById(userId) : null;
 
         res.json({
             success: true,
@@ -820,6 +832,7 @@ router.post('/tournaments/:id/watch', protect, async (req, res) => {
                 name: 'Spectator',
                 role: 'spectator',
                 code: 'spectator',
+                tournamentId: tournament._id,
                 remainingPurse: 0,
                 squadSize: 0,
                 overseasCount: 0,
@@ -828,6 +841,9 @@ router.post('/tournaments/:id/watch', protect, async (req, res) => {
         });
 
     } catch (err) {
+        if (err instanceof SeasonContextError || err instanceof TournamentPolicyError) {
+            return res.status(err.statusCode).json({ message: err.message });
+        }
         console.error("Watch Auction Error:", err);
         res.status(500).json({ message: 'Failed to enter spectator mode' });
     }

@@ -169,4 +169,65 @@ export const adminFinalizeWeek = async (tournamentId) => {
     return response.data;
 };
 
+// --- SEASON 2+ RETENTION & RTM API ---
+export const getRetentionConfig = async (tournamentId) => {
+    const response = await api.get(`/api/v2/auth/tournaments/${tournamentId}/retention/config`);
+    return response.data;
+};
+
+export const updateRetentionConfig = async (tournamentId, payload) => {
+    const response = await api.put(`/api/v2/auth/tournaments/${tournamentId}/retention/config`, payload);
+    return response.data;
+};
+
+export const lockRetention = async (tournamentId) => {
+    const response = await api.post(`/api/v2/auth/tournaments/${tournamentId}/retention/lock`);
+    return response.data;
+};
+
+export const awardBonusRtm = async (tournamentId, payload) => {
+    const response = await api.post(`/api/v2/auth/tournaments/${tournamentId}/rtm/bonus`, payload);
+    return response.data;
+};
+
+export const getRetentionSummary = async (tournamentId) => {
+    const response = await api.get(`/api/v2/auth/tournaments/${tournamentId}/retention/summary`);
+    return response.data;
+};
+
+export const getMyTeamRetention = async (tournamentId) => {
+    const response = await api.get(`/api/v2/auth/tournaments/${tournamentId}/retention/my-team`);
+    return response.data;
+};
+
+export const selectRetentionPlayer = async (tournamentId, seasonPlayerId) => {
+    const response = await api.post(`/api/v2/auth/tournaments/${tournamentId}/retention/select`, { seasonPlayerId });
+    return response.data;
+};
+
+export const removeRetentionPlayer = async (tournamentId, seasonPlayerId) => {
+    const response = await api.delete(`/api/v2/auth/tournaments/${tournamentId}/retention/select/${seasonPlayerId}`);
+    return response.data;
+};
+
+export const getRtmState = async (tournamentId) => {
+    const response = await api.get(`/api/v2/auth/tournaments/${tournamentId}/rtm/state`);
+    return response.data;
+};
+
+export const submitRtmFormerDecision1 = async (tournamentId, decision) => {
+    const response = await api.post(`/api/v2/auth/tournaments/${tournamentId}/rtm/former-decision-1`, { decision });
+    return response.data;
+};
+
+export const submitRtmCounter = async (tournamentId, action, counterBidAmount = null) => {
+    const response = await api.post(`/api/v2/auth/tournaments/${tournamentId}/rtm/counter`, { action, counterBidAmount });
+    return response.data;
+};
+
+export const submitRtmFormerFinalDecision = async (tournamentId, decision) => {
+    const response = await api.post(`/api/v2/auth/tournaments/${tournamentId}/rtm/former-final-decision`, { decision });
+    return response.data;
+};
+
 export default api;

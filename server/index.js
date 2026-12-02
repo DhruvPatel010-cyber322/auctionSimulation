@@ -226,7 +226,37 @@ app.post('/api/logout', protect, async (req, res) => {
 });
 
 
-// --- TEAMS API ---
+// --- PUBLIC TEAMS LIST (for unauthenticated login team selector) ---
+app.get('/api/teams/public', async (req, res) => {
+  try {
+    let logoByCode = new Map();
+    try {
+      const dbTeams = await Team.find({}).select('code logo').lean();
+      logoByCode = new Map(dbTeams.map(t => [String(t.code || '').toUpperCase(), t.logo || null]));
+    } catch (dbErr) {
+      console.warn('[Teams Public] Falling back to static team configs:', dbErr.message);
+    }
+
+    const publicTeams = TEAMS.map(t => {
+      const code = String(t.id || '').toUpperCase();
+      return {
+        id: t.id,
+        code,
+        name: t.name,
+        primaryColor: t.primaryColor,
+        secondaryColor: t.secondaryColor,
+        textColor: t.textColor,
+        logo: logoByCode.get(code) || null
+      };
+    });
+
+    res.json(publicTeams);
+  } catch (err) {
+    console.error('[Teams Public] Error:', err);
+    res.status(500).json({ message: 'Failed to load public teams list' });
+  }
+});
+
 // --- TEAMS API (Smart V2 Compatible) ---
 app.get('/api/teams', protect, async (req, res) => {
   try {

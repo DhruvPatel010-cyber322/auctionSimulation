@@ -2,17 +2,22 @@ import React, { useRef, useEffect } from 'react';
 import { cn } from '../lib/utils';
 import { TEAM_COLORS } from '../constants/teamColors';
 
-const TeamSelector = ({ teams, selectedTeam, onSelect }) => {
+const TeamSelector = ({ teams, selectedTeam, onSelect, loading = false, error = '' }) => {
     const scrollRef = useRef(null);
 
-    // Duplicate teams for infinite scroll
-    const displayTeams = [...teams, ...teams, ...teams, ...teams];
+    const hasValidArray = Array.isArray(teams);
+    const safeTeams = hasValidArray ? teams : [];
+
+    // Duplicate teams for infinite scroll only when non-empty
+    const displayTeams = safeTeams.length > 0
+        ? [...safeTeams, ...safeTeams, ...safeTeams, ...safeTeams]
+        : [];
 
     useEffect(() => {
         const el = scrollRef.current;
-        if (el) {
+        if (el && safeTeams.length > 0) {
             const cardWidth = 280;
-            const startOffset = teams.length * cardWidth;
+            const startOffset = safeTeams.length * cardWidth;
             el.scrollLeft = startOffset;
 
             const handleWheel = (e) => {
@@ -25,7 +30,42 @@ const TeamSelector = ({ teams, selectedTeam, onSelect }) => {
             el.addEventListener('wheel', handleWheel, { passive: false });
             return () => el.removeEventListener('wheel', handleWheel);
         }
-    }, [teams]);
+    }, [safeTeams.length]);
+
+    if (loading) {
+        return (
+            <div className="relative w-full max-w-7xl mx-auto h-[450px] flex items-center justify-center">
+                <div className="text-center text-gray-400">
+                    <div className="w-10 h-10 border-4 border-blue-500 border-t-transparent rounded-full animate-spin mx-auto mb-3"></div>
+                    <p className="text-sm font-medium">Loading teams...</p>
+                </div>
+            </div>
+        );
+    }
+
+    if (error || !hasValidArray) {
+        return (
+            <div className="relative w-full max-w-2xl mx-auto h-[220px] flex items-center justify-center">
+                <div className="w-full p-6 rounded-2xl bg-red-500/10 border border-red-500/30 text-center text-red-200">
+                    <p className="font-semibold mb-1">Unable to load teams</p>
+                    <p className="text-sm text-red-300/80">
+                        {error || 'Unexpected response format received from server.'}
+                    </p>
+                </div>
+            </div>
+        );
+    }
+
+    if (safeTeams.length === 0) {
+        return (
+            <div className="relative w-full max-w-2xl mx-auto h-[220px] flex items-center justify-center">
+                <div className="w-full p-6 rounded-2xl bg-white/5 border border-white/10 text-center text-gray-400">
+                    <p className="font-semibold text-gray-200 mb-1">No teams available</p>
+                    <p className="text-sm">No franchises are currently available for selection.</p>
+                </div>
+            </div>
+        );
+    }
 
     return (
         <div className="relative w-full max-w-7xl mx-auto h-[450px] flex items-center group/container">

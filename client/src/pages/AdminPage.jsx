@@ -8,6 +8,7 @@ import TeamSelector from '../components/TeamSelector';
 import { cn } from '../lib/utils';
 
 import { API_BASE_URL as API_URL } from '../config';
+import AdminRetentionPanel from '../components/AdminRetentionPanel';
 
 import { Navigate } from 'react-router-dom';
 
@@ -36,11 +37,19 @@ const AdminPage = () => {
     // --- NEW: TOURNAMENT MANAGEMENT STATE ---
     const [tournaments, setTournaments] = useState([]);
     const [selectedTournamentId, setSelectedTournamentId] = useState('');
+    const selectedTournament = tournaments.find(t => t._id === selectedTournamentId) || null;
     const [tournamentUsers, setTournamentUsers] = useState([]);
     const [isManagingTournament, setIsManagingTournament] = useState(false); // Toggle visibility
 
     // Create Tournament State
     const [newTournamentName, setNewTournamentName] = useState('');
+    const [newTournamentSeason, setNewTournamentSeason] = useState('1');
+    const [previousTournamentId, setPreviousTournamentId] = useState('');
+    const [createMaxRetentions, setCreateMaxRetentions] = useState('');
+    const [createBaseRtmCards, setCreateBaseRtmCards] = useState('');
+    const [createPricingMode, setCreatePricingMode] = useState('');
+    const [createSlotPrices, setCreateSlotPrices] = useState([]);
+    const [createTournamentError, setCreateTournamentError] = useState('');
     const [isCreatingTournament, setIsCreatingTournament] = useState(false);
 
     // Sync State
@@ -56,6 +65,46 @@ const AdminPage = () => {
     const handleCreateTournament = async (e) => {
         e.preventDefault();
         if (!newTournamentName.trim()) return;
+        setCreateTournamentError('');
+
+        const seasonNum = Number(newTournamentSeason);
+        const payload = { name: newTournamentName.trim(), season: seasonNum };
+
+        if (seasonNum >= 2) {
+            const maxRet = Number(createMaxRetentions);
+            const baseRtm = Number(createBaseRtmCards);
+            if (!Number.isInteger(maxRet) || maxRet < 0) {
+                return setCreateTournamentError('Max retentions must be a non-negative integer.');
+            }
+            if (!Number.isInteger(baseRtm) || baseRtm < 0) {
+                return setCreateTournamentError('Base RTM cards must be a non-negative integer.');
+            }
+            if (createPricingMode !== 'PREDEFINED_SLOTS' && createPricingMode !== 'PREVIOUS_PRICE') {
+                return setCreateTournamentError('Please select a retention pricing mode.');
+            }
+            let parsedPrices = [];
+            if (createPricingMode === 'PREDEFINED_SLOTS' && maxRet > 0) {
+                if (createSlotPrices.length < maxRet) {
+                    return setCreateTournamentError(`Please enter positive prices for all ${maxRet} retention slots.`);
+                }
+                for (let i = 0; i < maxRet; i++) {
+                    const p = Number(createSlotPrices[i]);
+                    if (!Number.isFinite(p) || p <= 0) {
+                        return setCreateTournamentError(`Slot ${i + 1} price must be greater than 0.`);
+                    }
+                    parsedPrices.push(p);
+                }
+            }
+            if (previousTournamentId) {
+                payload.previousTournamentId = previousTournamentId;
+            }
+            payload.retentionConfig = {
+                maxRetentions: maxRet,
+                baseRtmCards: baseRtm,
+                pricingMode: createPricingMode,
+                predefinedSlotPrices: parsedPrices
+            };
+        }
 
         setIsCreatingTournament(true);
         const firebaseToken = localStorage.getItem('token');
@@ -66,19 +115,25 @@ const AdminPage = () => {
                     'Authorization': `Bearer ${firebaseToken}`,
                     'Content-Type': 'application/json'
                 },
-                body: JSON.stringify({ name: newTournamentName })
+                body: JSON.stringify(payload)
             });
             const data = await res.json();
             if (res.ok) {
                 setNewTournamentName('');
-                alert('Tournament created successfully!');
-                fetchTournaments(); // Refresh list
+                setNewTournamentSeason('1');
+                setPreviousTournamentId('');
+                setCreateMaxRetentions('');
+                setCreateBaseRtmCards('');
+                setCreatePricingMode('');
+                setCreateSlotPrices([]);
+                alert(data.message || 'Tournament created successfully!');
+                fetchTournaments();
             } else {
-                alert(data.message || 'Failed to create tournament');
+                setCreateTournamentError(data.message || 'Failed to create tournament');
             }
         } catch (err) {
             console.error(err);
-            alert('Network Error');
+            setCreateTournamentError('Network Error');
         } finally {
             setIsCreatingTournament(false);
         }
@@ -617,23 +672,120 @@ const AdminPage = () => {
                                 <p className="text-xs text-gray-500 font-medium mt-0.5">Spawn a new event for players to join.</p>
                             </div>
                         </div>
-                        <form onSubmit={handleCreateTournament} className="flex gap-4">
-                            <input
-                                type="text"
-                                value={newTournamentName}
-                                onChange={(e) => setNewTournamentName(e.target.value)}
-                                placeholder="Enter Tournament Name (e.g. Winter League 2026)"
-                                className="flex-1 bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-green-500/50 transition-all font-bold"
-                            />
-                            <button
-                                type="submit"
-                                disabled={isCreatingTournament || !newTournamentName.trim()}
-                                className="px-6 py-3 bg-gradient-to-r from-green-600 to-green-700 hover:from-green-500 hover:to-green-600 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold rounded-xl shadow-lg border border-white/10 transition-all active:scale-95"
-                            >
-                                {isCreatingTournament ? 'Creating...' : 'Create'}
-                            </button>
+                        <form onSubmit={handleCreateTournament} className="space-y-4">
+                            <div className="flex flex-wrap gap-4">
+                                <input
+                                    type="text"
+                                    value={newTournamentName}
+                                    onChange={(e) => setNewTournamentName(e.target.value)}
+                                    placeholder="Enter Tournament Name (e.g. IPL Season 2)"
+                                    className="flex-1 min-w-[220px] bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-green-500/50 transition-all font-bold"
+                                />
+                                <select
+                                    value={newTournamentSeason}
+                                    onChange={(e) => setNewTournamentSeason(e.target.value)}
+                                    className="bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-white font-bold"
+                                >
+                                    <option value="1" className="text-black">Season 1 (Legacy)</option>
+                                    <option value="2" className="text-black">Season 2 (Isolated)</option>
+                                    <option value="3" className="text-black">Season 3 (Isolated)</option>
+                                </select>
+                                <button
+                                    type="submit"
+                                    disabled={isCreatingTournament || !newTournamentName.trim()}
+                                    className="px-6 py-3 bg-gradient-to-r from-green-600 to-green-700 hover:from-green-500 hover:to-green-600 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold rounded-xl shadow-lg border border-white/10 transition-all active:scale-95"
+                                >
+                                    {isCreatingTournament ? 'Creating...' : 'Create'}
+                                </button>
+                            </div>
+
+                            {Number(newTournamentSeason) >= 2 && (
+                                <div className="p-4 rounded-2xl bg-black/25 border border-white/10 space-y-3">
+                                    <p className="text-xs font-bold text-amber-300 uppercase tracking-wider">
+                                        Season {newTournamentSeason} Retention Configuration (Required)
+                                    </p>
+                                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                                        <input
+                                            type="number"
+                                            min="0"
+                                            step="1"
+                                            value={createMaxRetentions}
+                                            onChange={(e) => {
+                                                setCreateMaxRetentions(e.target.value);
+                                                const c = Number.parseInt(e.target.value, 10);
+                                                if (Number.isInteger(c) && c >= 0 && c <= 15) {
+                                                    setCreateSlotPrices(prev => Array.from({ length: c }, (_, i) => prev[i] ?? ''));
+                                                }
+                                            }}
+                                            placeholder="Max Retentions"
+                                            className="bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-white text-sm"
+                                        />
+                                        <input
+                                            type="number"
+                                            min="0"
+                                            step="1"
+                                            value={createBaseRtmCards}
+                                            onChange={(e) => setCreateBaseRtmCards(e.target.value)}
+                                            placeholder="Base RTM Cards"
+                                            className="bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-white text-sm"
+                                        />
+                                        <select
+                                            value={createPricingMode}
+                                            onChange={(e) => setCreatePricingMode(e.target.value)}
+                                            className="bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-white text-sm"
+                                        >
+                                            <option value="" className="text-black">Pricing Mode...</option>
+                                            <option value="PREDEFINED_SLOTS" className="text-black">PREDEFINED_SLOTS</option>
+                                            <option value="PREVIOUS_PRICE" className="text-black">PREVIOUS_PRICE</option>
+                                        </select>
+                                        <select
+                                            value={previousTournamentId}
+                                            onChange={(e) => setPreviousTournamentId(e.target.value)}
+                                            className="bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-white text-sm"
+                                        >
+                                            <option value="" className="text-black">Previous Tournament (Auto/None)</option>
+                                            {tournaments
+                                                .filter(t => Number(t.season || 1) < Number(newTournamentSeason))
+                                                .map(t => (
+                                                    <option key={t._id} value={t._id} className="text-black">
+                                                        {t.name} (S{t.season || 1})
+                                                    </option>
+                                                ))}
+                                        </select>
+                                    </div>
+                                    {createPricingMode === 'PREDEFINED_SLOTS' && Number(createMaxRetentions) > 0 && (
+                                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                                            {Array.from({ length: Number(createMaxRetentions) }, (_, idx) => (
+                                                <input
+                                                    key={idx}
+                                                    type="number"
+                                                    min="0.05"
+                                                    step="0.05"
+                                                    value={createSlotPrices[idx] ?? ''}
+                                                    onChange={(e) => {
+                                                        const next = [...createSlotPrices];
+                                                        next[idx] = e.target.value;
+                                                        setCreateSlotPrices(next);
+                                                    }}
+                                                    placeholder={`Slot ${idx + 1} (₹ Cr)`}
+                                                    className="bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-white text-sm"
+                                                />
+                                            ))}
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+
+                            {createTournamentError && (
+                                <p className="text-xs font-bold text-red-400">{createTournamentError}</p>
+                            )}
                         </form>
                     </div>
+
+                    {/* Season 2+ Retention & RTM Management */}
+                    {selectedTournament && Number(selectedTournament.season || 1) >= 2 && (
+                        <AdminRetentionPanel tournament={selectedTournament} />
+                    )}
 
                     {/* NEW: Weekly Scoring Management */}
                     <div className="bg-auction-surface rounded-3xl border border-white/5 overflow-hidden p-6 animate-in slide-in-from-top-2">

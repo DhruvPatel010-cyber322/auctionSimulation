@@ -24,6 +24,7 @@ import RequireAuth from './components/RequireAuth';
 import RequireAdmin from './components/RequireAdmin';
 import MainMenuPage from './pages/MainMenuPage';
 import PlayerPointsPage from './pages/PlayerPointsPage';
+import RetentionPage from './pages/RetentionPage';
 
 // Fantasy Module Imports (Dream11)
 import FantasyMatchesPage from './pages/FantasyMatchesPage';
@@ -63,6 +64,7 @@ function App() {
                   <Route path="match-centre" element={<MatchCentrePage />} />
                   <Route path="profile" element={<ProfilePage />} />
                   <Route path="player-points" element={<PlayerPointsPage />} />
+                  <Route path="retention" element={<RetentionPage />} />
                 </Route>
 
                 {/* Fantasy Routes (Dream11) */}

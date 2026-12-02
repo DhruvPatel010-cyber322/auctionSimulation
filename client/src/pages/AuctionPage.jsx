@@ -5,9 +5,20 @@ import { useSocket } from '../context/SocketContext';
 import { useAuth } from '../context/AuthContext';
 import { TEAM_COLORS } from '../constants/teamColors';
 import { cn } from '../lib/utils';
-import { placeBid, getPlayers } from '../services/api';
+import { placeBid, getPlayers, getRtmState } from '../services/api';
 import { toCr } from '../utils/formatCurrency';
 import { PLAYER_SETS } from '../constants/playerSets';
+import RtmAuctionPanel from '../components/RtmAuctionPanel';
+
+function decodeTournamentId() {
+    try {
+        const token = localStorage.getItem('token');
+        if (!token) return null;
+        return JSON.parse(atob(token.split('.')[1])).tournamentId || null;
+    } catch {
+        return null;
+    }
+}
 
 const AuctionPage = () => {
     const { socket } = useSocket();
@@ -28,21 +39,32 @@ const AuctionPage = () => {
     // Sold Popup State
     const [showSoldPopup, setShowSoldPopup] = useState(false);
     const [soldPopupData, setSoldPopupData] = useState(null);
+    const [rtmState, setRtmState] = useState(null);
+    const tournamentId = decodeTournamentId();
 
-    // Initial Fetch for Recent Deals
+    const refreshRtmState = async () => {
+        if (!tournamentId) return;
+        try {
+            const res = await getRtmState(tournamentId);
+            if (res?.rtmState) setRtmState(res.rtmState);
+        } catch {
+            // Season 1 tournaments return 400 ("only available on Season 2+"); ignore cleanly
+        }
+    };
+
+    // Initial Fetch for Recent Deals & Pending RTM
     useEffect(() => {
         const fetchRecent = async () => {
             try {
                 const soldPlayers = await getPlayers({ status: 'SOLD' });
-                // Sort by most recently updated (simplistic approx, or use updatedAt if available)
-                // ideally backend sorts, but we can reverse logic here or rely on list order
                 setRecentSales(soldPlayers.reverse());
             } catch (err) {
                 console.error("Failed to fetch recent sales", err);
             }
         };
         fetchRecent();
-    }, []);
+        refreshRtmState();
+    }, [tournamentId]);
 
     useEffect(() => {
         if (user) {
@@ -107,6 +129,7 @@ const AuctionPage = () => {
 
             const handleConnect = () => {
                 socket.emit('auction:request_sync');
+                refreshRtmState();
             };
             socket.on('connect', handleConnect);
 
@@ -115,6 +138,9 @@ const AuctionPage = () => {
                     ...prev,
                     ...newState,
                 }));
+                if (newState.rtmState) {
+                    setRtmState(newState.rtmState);
+                }
                 // Sync Timer
                 if (newState.timerEndsAt) {
                     setTimerEndsAt(newState.timerEndsAt);
@@ -172,6 +198,34 @@ const AuctionPage = () => {
             const handleError = (msg) => addToast(msg, 'error');
             socket.on('error', handleError);
 
+            const handleRtmOpportunity = (data) => {
+                setRtmState({ ...data.rtmState, player: data.player });
+                addToast(`RTM Opportunity opened for ${data.player?.name || 'player'}!`, 'info');
+            };
+            const handleRtmTransition = (data) => {
+                if (data?.rtmState) setRtmState(prev => ({ ...prev, ...data.rtmState }));
+                else refreshRtmState();
+            };
+            const handleRtmCompleted = (data) => {
+                setRtmState(data?.auctionState?.rtmState || {
+                    active: false,
+                    phase: 'COMPLETED',
+                    winnerTeamCode: data?.winningTeam?.id,
+                    finalPrice: data?.finalPrice,
+                    rtmCardConsumed: data?.rtmCardConsumed,
+                    player: data?.player
+                });
+                socket.emit('auction:request_sync');
+            };
+
+            socket.on('rtm:opportunity', handleRtmOpportunity);
+            socket.on('rtm:former_decision_1', handleRtmTransition);
+            socket.on('rtm:counter_opportunity', handleRtmTransition);
+            socket.on('rtm:counter_submitted', handleRtmTransition);
+            socket.on('rtm:former_final_decision', handleRtmTransition);
+            socket.on('rtm:completed', handleRtmCompleted);
+            socket.on('rtm:cards_updated', refreshRtmState);
+
             return () => {
                 socket.off('connect', handleConnect);
                 socket.off('auction:sync', handleStateUpdate);
@@ -180,6 +234,13 @@ const AuctionPage = () => {
                 socket.off('bidPlaced', handleBidPlaced);
                 socket.off('playerSold', handlePlayerSold);
                 socket.off('error', handleError);
+                socket.off('rtm:opportunity', handleRtmOpportunity);
+                socket.off('rtm:former_decision_1', handleRtmTransition);
+                socket.off('rtm:counter_opportunity', handleRtmTransition);
+                socket.off('rtm:counter_submitted', handleRtmTransition);
+                socket.off('rtm:former_final_decision', handleRtmTransition);
+                socket.off('rtm:completed', handleRtmCompleted);
+                socket.off('rtm:cards_updated', refreshRtmState);
             };
         }
     }, [socket, user]);
@@ -224,7 +285,8 @@ const AuctionPage = () => {
 
     // Rule: Min Increment Dynamic
     const isSpectator = myTeam?.role === 'spectator';
-    const canBid = !isSpectator && !isSold && !isUnsold && !isMyBid && currentPlayer && myTeam?.budget >= nextBidValue;
+    const isRtmPending = Boolean(rtmState?.active);
+    const canBid = !isSpectator && !isRtmPending && !isSold && !isUnsold && !isMyBid && currentPlayer && myTeam?.budget >= nextBidValue;
     const myColor = myTeam ? (TEAM_COLORS[myTeam.id?.toLowerCase()] || '#2563eb') : '#2563eb';
 
     const handleBid = async (amount) => {
@@ -476,6 +538,21 @@ const AuctionPage = () => {
                         </div>
                     )}
                 </div>
+
+                {/* RTM Panel (Season 2+ when RTM is active or just completed) */}
+                {tournamentId && (
+                    <RtmAuctionPanel
+                        tournamentId={tournamentId}
+                        rtmState={rtmState}
+                        currentPlayer={currentPlayer}
+                        teams={auctionState.teams}
+                        myTeamCode={myTeam?.code || myTeam?.id}
+                        onCompletedRefresh={() => {
+                            refreshRtmState();
+                            if (socket) socket.emit('auction:request_sync');
+                        }}
+                    />
+                )}
 
                 {/* Controls & Timer */}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6 flex-1 min-h-[200px]">

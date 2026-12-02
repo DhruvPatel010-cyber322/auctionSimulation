@@ -2,7 +2,7 @@ import express from 'express';
 import TournamentUser from '../models/TournamentUser.js';
 import SeasonTeam from '../models/SeasonTeam.js';
 import { protect } from '../middleware/auth.js';
-import { getSeasonContext, SeasonContextError } from '../utils/seasonContext.js';
+import { getSeasonContext, hydrateSeasonPlayer, SeasonContextError } from '../utils/seasonContext.js';
 import { TournamentPolicyError } from '../utils/tournamentPolicy.js';
 import {
     getRetentionConfig,
@@ -104,13 +104,34 @@ router.get('/tournaments/:id/retention/summary', protect, async (req, res) => {
             return res.status(400).json({ message: 'Retention summary is only available for Season 2+.' });
         }
         const teams = await SeasonTeam.find({ tournamentId: ctx.tournament._id })
-            .select('code name remainingPurse retentionCost retainedPlayers baseRtmCards unusedRetentionRtmBonus adminBonusRtmCards usedRtmCards remainingRtmCards rtmHistory')
+            .select('code name logo totalPurse remainingPurse retentionCost retainedPlayers baseRtmCards unusedRetentionRtmBonus adminBonusRtmCards usedRtmCards remainingRtmCards rtmHistory')
+            .populate({
+                path: 'retainedPlayers.player',
+                populate: { path: 'masterPlayerId' }
+            })
             .lean();
+
+        const hydratedTeams = teams.map(t => ({
+            ...t,
+            retainedPlayers: (t.retainedPlayers || []).map(r => ({
+                ...r,
+                player: r.player ? hydrateSeasonPlayer(r.player) : null
+            }))
+        }));
+
+        const bonusAuditLog = (ctx.tournament.auditLog || [])
+            .filter(a => a.operation === 'AWARD_BONUS_RTM_CARDS' || a.operation === 'LOCK_RETENTION_AND_CONVERT_RTM')
+            .slice()
+            .reverse();
+
         res.json({
             success: true,
             retentionLocked: Boolean(ctx.tournament.retentionLocked),
+            retentionConversionAppliedAt: ctx.tournament.retentionConversionAppliedAt || null,
             retentionConfig: ctx.tournament.retentionConfig,
-            teams
+            rtmLockSummaries: ctx.tournament.rtmLockSummaries || [],
+            bonusAuditLog,
+            teams: hydratedTeams
         });
     } catch (err) {
         handleError(res, err, 'Failed to fetch retention summary');

@@ -185,20 +185,24 @@ export async function createSeasonTwoPlusTournament(payload, adminUserId, deps =
             const tId = tournamentDoc._id;
 
             // Seed SeasonTeam documents
-            const teamDocs = staticTeams.map(t => ({
-                tournamentId: tId,
-                season: seasonNum,
-                code: t.code,
-                name: t.name,
-                logo: t.logo || null,
-                totalPurse: t.purse || 120,
-                remainingPurse: t.purse || 120,
-                baseRtmCards: validatedRetention.baseRtmCards,
-                unusedRetentionRtmBonus: 0,
-                adminBonusRtmCards: 0,
-                usedRtmCards: 0,
-                remainingRtmCards: validatedRetention.baseRtmCards
-            }));
+            const teamDocs = staticTeams.map(t => {
+                const resolvedCode = String(t.code || t.id || '').trim().toUpperCase();
+                const resolvedPurse = t.purse ?? (typeof t.budget === 'number' ? t.budget / 10000000 : 120);
+                return {
+                    tournamentId: tId,
+                    season: seasonNum,
+                    code: resolvedCode,
+                    name: t.name,
+                    logo: t.logo || null,
+                    totalPurse: resolvedPurse,
+                    remainingPurse: resolvedPurse,
+                    baseRtmCards: validatedRetention.baseRtmCards,
+                    unusedRetentionRtmBonus: 0,
+                    adminBonusRtmCards: 0,
+                    usedRtmCards: 0,
+                    remainingRtmCards: validatedRetention.baseRtmCards
+                };
+            });
             await SeasonTeamModel.insertMany(teamDocs, { session, ordered: true });
 
             // Seed SeasonPlayer documents (referencing masterPlayerId only)

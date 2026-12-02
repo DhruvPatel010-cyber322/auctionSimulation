@@ -75,7 +75,14 @@ const TournamentTeamSelector = () => {
                 const res = await fetch(`${API_URL}/api/v2/auth/tournaments/${tournamentId}/teams`, {
                     headers: { 'Authorization': `Bearer ${firebaseToken}` }
                 });
-                const data = await res.json();
+                const data = await res.json().catch(() => null);
+
+                if (!res.ok) {
+                    throw new Error(data?.message || `Failed to load team availability (${res.status})`);
+                }
+                if (!Array.isArray(data?.teams)) {
+                    throw new Error('Invalid team list response from server');
+                }
 
                 if (data.startDashboard && data.myTeamCode) {
                     // Auto-redirect if they already have a team and it's their turn (or just auto-login)
