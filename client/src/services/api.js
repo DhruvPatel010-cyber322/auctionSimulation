@@ -159,74 +159,177 @@ export const getSquads = async () => {
 };
 
 // --- ADMIN WEEK MANAGEMENT ---
-export const adminStartWeek = async (tournamentId) => {
-    const response = await api.post('/api/admin/start-week', { tournamentId });
+export const adminStartWeek = async (seasonId) => {
+    const response = await api.post('/api/admin/start-week', { seasonId, tournamentId: seasonId });
     return response.data;
 };
 
-export const adminFinalizeWeek = async (tournamentId) => {
-    const response = await api.post('/api/admin/finalize-week', { tournamentId });
+export const adminFinalizeWeek = async (seasonId) => {
+    const response = await api.post('/api/admin/finalize-week', { seasonId, tournamentId: seasonId });
     return response.data;
 };
 
 // --- SEASON 2+ RETENTION & RTM API ---
-export const getRetentionConfig = async (tournamentId) => {
-    const response = await api.get(`/api/v2/auth/tournaments/${tournamentId}/retention/config`);
+export const getRetentionConfig = async (seasonId) => {
+    const response = await api.get(`/api/v2/auth/seasons/${seasonId}/retention/config`);
     return response.data;
 };
 
-export const updateRetentionConfig = async (tournamentId, payload) => {
-    const response = await api.put(`/api/v2/auth/tournaments/${tournamentId}/retention/config`, payload);
+export const updateRetentionConfig = async (seasonId, payload) => {
+    const response = await api.put(`/api/v2/auth/seasons/${seasonId}/retention/config`, payload);
     return response.data;
 };
 
-export const lockRetention = async (tournamentId) => {
-    const response = await api.post(`/api/v2/auth/tournaments/${tournamentId}/retention/lock`);
+export const lockRetention = async (seasonId) => {
+    const response = await api.post(`/api/v2/auth/seasons/${seasonId}/retention/lock`);
     return response.data;
 };
 
-export const awardBonusRtm = async (tournamentId, payload) => {
-    const response = await api.post(`/api/v2/auth/tournaments/${tournamentId}/rtm/bonus`, payload);
+export const awardBonusRtm = async (seasonId, payload) => {
+    const response = await api.post(`/api/v2/auth/seasons/${seasonId}/rtm/bonus`, payload);
     return response.data;
 };
 
-export const getRetentionSummary = async (tournamentId) => {
-    const response = await api.get(`/api/v2/auth/tournaments/${tournamentId}/retention/summary`);
+export const getRetentionSummary = async (seasonId) => {
+    const response = await api.get(`/api/v2/auth/seasons/${seasonId}/retention/summary`);
     return response.data;
 };
 
-export const getMyTeamRetention = async (tournamentId) => {
-    const response = await api.get(`/api/v2/auth/tournaments/${tournamentId}/retention/my-team`);
+export const getMyTeamRetention = async (seasonId) => {
+    const response = await api.get(`/api/v2/auth/seasons/${seasonId}/retention/my-team`);
     return response.data;
 };
 
-export const selectRetentionPlayer = async (tournamentId, seasonPlayerId) => {
-    const response = await api.post(`/api/v2/auth/tournaments/${tournamentId}/retention/select`, { seasonPlayerId });
+export const selectRetentionPlayer = async (seasonId, seasonPlayerId) => {
+    const response = await api.post(`/api/v2/auth/seasons/${seasonId}/retention/select`, { seasonPlayerId });
     return response.data;
 };
 
-export const removeRetentionPlayer = async (tournamentId, seasonPlayerId) => {
-    const response = await api.delete(`/api/v2/auth/tournaments/${tournamentId}/retention/select/${seasonPlayerId}`);
+export const removeRetentionPlayer = async (seasonId, seasonPlayerId) => {
+    const response = await api.delete(`/api/v2/auth/seasons/${seasonId}/retention/select/${seasonPlayerId}`);
     return response.data;
 };
 
-export const getRtmState = async (tournamentId) => {
-    const response = await api.get(`/api/v2/auth/tournaments/${tournamentId}/rtm/state`);
+export const getRtmState = async (seasonId) => {
+    const response = await api.get(`/api/v2/auth/seasons/${seasonId}/rtm/state`);
     return response.data;
 };
 
-export const submitRtmFormerDecision1 = async (tournamentId, decision) => {
-    const response = await api.post(`/api/v2/auth/tournaments/${tournamentId}/rtm/former-decision-1`, { decision });
+export const submitRtmFormerDecision1 = async (seasonId, decision) => {
+    const response = await api.post(`/api/v2/auth/seasons/${seasonId}/rtm/former-decision-1`, { decision });
     return response.data;
 };
 
-export const submitRtmCounter = async (tournamentId, action, counterBidAmount = null) => {
-    const response = await api.post(`/api/v2/auth/tournaments/${tournamentId}/rtm/counter`, { action, counterBidAmount });
+export const submitRtmCounter = async (seasonId, action, counterBidAmount = null) => {
+    const response = await api.post(`/api/v2/auth/seasons/${seasonId}/rtm/counter`, { action, counterBidAmount });
     return response.data;
 };
 
-export const submitRtmFormerFinalDecision = async (tournamentId, decision) => {
-    const response = await api.post(`/api/v2/auth/tournaments/${tournamentId}/rtm/former-final-decision`, { decision });
+export const submitRtmFormerFinalDecision = async (seasonId, decision) => {
+    const response = await api.post(`/api/v2/auth/seasons/${seasonId}/rtm/former-final-decision`, { decision });
+    return response.data;
+};
+
+// --- ADMIN PARENT TOURNAMENT & CHILD SEASON MANAGEMENT API ---
+export const getAdminParentTournamentsOverview = async (includeMatchStatus = true) => {
+    const response = await api.get(`/api/v2/auth/admin/parent-tournaments?includeMatchStatus=${includeMatchStatus}`);
+    return response.data;
+};
+
+export const getAdminTournamentsOverview = getAdminParentTournamentsOverview;
+
+export const createAdminParentTournament = async (payload) => {
+    const response = await api.post('/api/v2/auth/admin/parent-tournaments', payload);
+    return response.data;
+};
+
+export const getAdminParentTournamentDetail = async (parentTournamentId, includeMatchStatus = true) => {
+    const response = await api.get(`/api/v2/auth/admin/parent-tournaments/${parentTournamentId}?includeMatchStatus=${includeMatchStatus}`);
+    return response.data;
+};
+
+export const updateAdminParentTournament = async (parentTournamentId, payload) => {
+    const response = await api.put(`/api/v2/auth/admin/parent-tournaments/${parentTournamentId}`, payload);
+    return response.data;
+};
+
+export const createAdminChildSeason = async (parentTournamentId, payload) => {
+    const response = await api.post(`/api/v2/auth/admin/parent-tournaments/${parentTournamentId}/seasons`, payload);
+    return response.data;
+};
+
+export const getAdminSeasonDetail = async (seasonId, includeMatchStatus = true) => {
+    const response = await api.get(`/api/v2/auth/admin/seasons/${seasonId}?includeMatchStatus=${includeMatchStatus}`);
+    return response.data;
+};
+
+export const getAdminTournamentDetail = getAdminSeasonDetail;
+
+export const updateAdminSeasonMetadata = async (seasonId, payload) => {
+    const response = await api.put(`/api/v2/auth/admin/seasons/${seasonId}`, payload);
+    return response.data;
+};
+
+export const updateAdminTournamentMetadata = updateAdminSeasonMetadata;
+
+export const updateAdminSeasonPhase = async (seasonId, seasonPhase, reason = '') => {
+    const response = await api.put(`/api/v2/auth/admin/seasons/${seasonId}/phase`, { seasonPhase, reason });
+    return response.data;
+};
+
+export const postAdminSeasonAnnouncement = async (seasonId, message) => {
+    const response = await api.post(`/api/v2/auth/admin/seasons/${seasonId}/announcements`, { message });
+    return response.data;
+};
+
+export const getAdminClosureReadiness = async (seasonId) => {
+    const response = await api.get(`/api/v2/auth/admin/seasons/${seasonId}/closure-readiness`);
+    return response.data;
+};
+
+export const endAdminSeason = async (seasonId, reason = '') => {
+    const response = await api.post(`/api/v2/auth/admin/seasons/${seasonId}/end-season`, { reason });
+    return response.data;
+};
+
+export const getAdminMatchStatus = async (seasonId) => {
+    const response = await api.get(`/api/v2/auth/admin/seasons/${seasonId}/match-status`);
+    return response.data;
+};
+
+export const deleteAdminSeason = async (seasonId) => {
+    const response = await api.delete(`/api/v2/auth/seasons/${seasonId}`);
+    return response.data;
+};
+
+// --- USER HIERARCHICAL TOURNAMENT -> SEASON DISCOVERY & ENDED POPUP API ---
+export const getUserParentTournaments = async (skipMatchApi = false) => {
+    const response = await api.get(`/api/v2/auth/user/tournaments?skipMatchApi=${skipMatchApi}`);
+    return response.data;
+};
+
+export const getUserTournamentSeasons = async (parentTournamentId, skipMatchApi = false) => {
+    const response = await api.get(`/api/v2/auth/user/tournaments/${parentTournamentId}/seasons?skipMatchApi=${skipMatchApi}`);
+    return response.data;
+};
+
+export const getUserSeasons = async (skipMatchApi = false) => {
+    const response = await api.get(`/api/v2/auth/seasons?skipMatchApi=${skipMatchApi}`);
+    return response.data;
+};
+
+export const getSeasonEntryStatus = async (seasonId, skipMatchApi = false) => {
+    const response = await api.get(`/api/v2/auth/seasons/${seasonId}/entry-status?skipMatchApi=${skipMatchApi}`);
+    return response.data;
+};
+
+export const submitSeasonEndedAction = async (seasonId, action) => {
+    const response = await api.post(`/api/v2/auth/seasons/${seasonId}/ended-prompt`, { action });
+    return response.data;
+};
+
+export const enterHistoricalSeason = async (seasonId) => {
+    const response = await api.post(`/api/v2/auth/seasons/${seasonId}/enter-historical`);
     return response.data;
 };
 

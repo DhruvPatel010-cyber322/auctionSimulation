@@ -30,8 +30,9 @@ const getAuctionState = async (ctx) => {
             timerEndsAt: null
         };
         if (!ctx.isSeasonOne) {
-            createPayload.tournamentId = ctx.tournamentId;
-            createPayload.season = ctx.season;
+            createPayload.seasonId = ctx.seasonId;
+            createPayload.tournamentId = ctx.parentTournamentId;
+            createPayload.season = ctx.seasonNumber ?? ctx.season;
         }
         state = await AuctionState.create(createPayload);
     }
@@ -122,9 +123,9 @@ export const endTurn = async (req, res) => {
         state.timerEndsAt = null;
         state.status = 'RESOLVING';
         await state.save();
-        updateAuctionTimer(null, ctx.roomName, ctx.tournamentId);
+        updateAuctionTimer(null, ctx.roomName, ctx.seasonId);
 
-        await resolveAuctionTurn(false, ctx.tournamentId, ctx.roomName);
+        await resolveAuctionTurn(false, ctx.seasonId, ctx.roomName);
         res.json({ success: true });
     } catch (error) {
         handleControllerError(res, error);
@@ -161,7 +162,7 @@ export const resetTimer = async (req, res) => {
         }
         await state.save();
 
-        updateAuctionTimer(state.timerEndsAt, ctx.roomName, ctx.tournamentId);
+        updateAuctionTimer(state.timerEndsAt, ctx.roomName, ctx.seasonId);
 
         if (io) {
             const fullState = await populateCurrentPlayer(ctx, await AuctionState.findById(state._id));
@@ -194,7 +195,7 @@ export const startAuction = async (req, res) => {
         const ctx = await resolveControllerContext(req, { operation: TOURNAMENT_OPERATIONS.AUCTION_BID });
         const { AuctionState, Player, Team } = ctx.models;
 
-        if (!ctx.isSeasonOne && !ctx.tournament?.retentionLocked) {
+        if (ctx.retentionSupported && !ctx.seasonDoc?.retentionLocked) {
             return res.status(409).json({ message: 'Retention must be locked before starting the Season 2+ auction.' });
         }
 
@@ -228,7 +229,7 @@ export const startAuction = async (req, res) => {
         state.timerEndsAt = new Date(Date.now() + (state.bidDuration * 1000));
         await state.save();
 
-        updateAuctionTimer(state.timerEndsAt, ctx.roomName, ctx.tournamentId);
+        updateAuctionTimer(state.timerEndsAt, ctx.roomName, ctx.seasonId);
 
         const fullState = await populateCurrentPlayer(ctx, await AuctionState.findById(state._id));
         const teams = await Team.find(ctx.scopeFilter);
@@ -255,7 +256,7 @@ export const nextPlayer = async (req, res) => {
         const ctx = await resolveControllerContext(req, { operation: TOURNAMENT_OPERATIONS.AUCTION_BID });
         const { AuctionState, Player, Team } = ctx.models;
 
-        if (!ctx.isSeasonOne && !ctx.tournament?.retentionLocked) {
+        if (ctx.retentionSupported && !ctx.seasonDoc?.retentionLocked) {
             return res.status(409).json({ message: 'Retention must be locked before starting the Season 2+ auction.' });
         }
 
@@ -269,7 +270,7 @@ export const nextPlayer = async (req, res) => {
             { $set: { status: 'AVAILABLE' } }
         );
 
-        await resolveAuctionTurn(false, ctx.tournamentId, ctx.roomName);
+        await resolveAuctionTurn(false, ctx.seasonId, ctx.roomName);
 
         const postResolveState = await getAuctionState(ctx);
         if (postResolveState.rtmState?.active) {
@@ -311,7 +312,7 @@ export const nextPlayer = async (req, res) => {
             { new: true, upsert: true }
         );
 
-        updateAuctionTimer(newState.timerEndsAt, ctx.roomName, ctx.tournamentId);
+        updateAuctionTimer(newState.timerEndsAt, ctx.roomName, ctx.seasonId);
 
         const fullState = await populateCurrentPlayer(ctx, await AuctionState.findById(newState._id));
         const teams = await Team.find(ctx.scopeFilter);
@@ -429,7 +430,7 @@ export const placeBid = async (req, res) => {
         }
 
         state = atomicUpdate;
-        updateAuctionTimer(state.timerEndsAt, ctx.roomName, ctx.tournamentId);
+        updateAuctionTimer(state.timerEndsAt, ctx.roomName, ctx.seasonId);
 
         const io = getIO();
         if (io) {
@@ -446,14 +447,14 @@ export const placeBid = async (req, res) => {
     }
 };
 
-export const resolveAuctionTurn = async (triggeredByTimer = false, tournamentId = null, roomNameOverride = null) => {
+export const resolveAuctionTurn = async (triggeredByTimer = false, seasonIdParam = null, roomNameOverride = null) => {
     const session = await mongoose.startSession();
     session.startTransaction();
     try {
         let ctx;
-        if (tournamentId) {
-            ctx = await getSeasonContext(tournamentId);
-            assertTournamentWritable(ctx.tournament, TOURNAMENT_OPERATIONS.AUCTION_BID);
+        if (seasonIdParam) {
+            ctx = await getSeasonContext(seasonIdParam);
+            assertTournamentWritable(ctx.seasonDoc, TOURNAMENT_OPERATIONS.AUCTION_BID);
         } else {
             ctx = await resolveControllerContext({ user: {}, params: {}, body: {}, query: {} }, { allowLegacy: true });
         }
@@ -490,7 +491,7 @@ export const resolveAuctionTurn = async (triggeredByTimer = false, tournamentId 
             const amount = state.currentBid;
 
             // Season 2+ RTM check before finalizing sale
-            if (!ctx.isSeasonOne) {
+            if (ctx.retentionSupported) {
                 const rtmCheck = await openRtmOpportunityIfEligible(
                     ctx,
                     state,
@@ -502,7 +503,7 @@ export const resolveAuctionTurn = async (triggeredByTimer = false, tournamentId 
                 );
                 if (rtmCheck.rtmOpened) {
                     await session.commitTransaction();
-                    updateAuctionTimer(null, roomName, ctx.tournamentId);
+                    updateAuctionTimer(null, roomName, ctx.seasonId);
 
                     if (io) {
                         io.to(roomName).emit('rtm:opportunity', {
@@ -548,7 +549,7 @@ export const resolveAuctionTurn = async (triggeredByTimer = false, tournamentId 
             await teamDoc.save({ session });
 
             await session.commitTransaction();
-            updateAuctionTimer(null, roomName, ctx.tournamentId);
+            updateAuctionTimer(null, roomName, ctx.seasonId);
 
             if (io) {
                 io.to(roomName).emit('playerSold', {
@@ -579,7 +580,7 @@ export const resolveAuctionTurn = async (triggeredByTimer = false, tournamentId 
             await playerDoc.save({ session });
 
             await session.commitTransaction();
-            updateAuctionTimer(null, roomName, ctx.tournamentId);
+            updateAuctionTimer(null, roomName, ctx.seasonId);
 
             if (io) {
                 io.to(roomName).emit('playerSold', { player, soldTo: null });

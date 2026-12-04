@@ -128,16 +128,16 @@ const SelectPlayingXI = () => {
                     window.location.href = '/email-login';
                     return;
                 }
-                const tournamentId = payload.tournamentId;
-                if (!tournamentId) {
-                    setError("No active tournament session.");
+                const seasonId = payload.seasonId || payload.tournamentId;
+                if (!seasonId) {
+                    setError("No active season session.");
                     setLoading(false);
                     return;
                 }
                 const fbToken = localStorage.getItem('token');
 
                 // Get All Teams
-                const res = await fetch(`${API_URL}/api/v2/auth/tournaments/${tournamentId}/teams`, {
+                const res = await fetch(`${API_URL}/api/v2/auth/seasons/${seasonId}/teams`, {
                     headers: { 'Authorization': `Bearer ${fbToken || localToken}` }
                 });
                 const data = await res.json();
@@ -190,12 +190,12 @@ const SelectPlayingXI = () => {
                     window.location.href = '/email-login';
                     return;
                 }
-                const tournamentId = payload.tournamentId;
-                if (!tournamentId) return;
+                const seasonId = payload.seasonId || payload.tournamentId;
+                if (!seasonId) return;
                 const fbToken = localStorage.getItem('token');
 
                 // Use the Public Endpoint for consistency
-                const res = await fetch(`${API_URL}/api/v2/auth/tournaments/${tournamentId}/teams/${selectedTeam}/squad`, {
+                const res = await fetch(`${API_URL}/api/v2/auth/seasons/${seasonId}/teams/${selectedTeam}/squad`, {
                     headers: { 'Authorization': `Bearer ${fbToken || localToken}` }
                 });
 
@@ -389,15 +389,15 @@ const SelectPlayingXI = () => {
                 window.location.href = '/email-login';
                 return;
             }
-            const tournamentId = payload.tournamentId;
-            if (!tournamentId) throw new Error("Missing Tournament ID");
+            const seasonId = payload.seasonId || payload.tournamentId;
+            if (!seasonId) throw new Error("Missing Season ID");
             const payloadData = {
                 players: Object.keys(slots).map(pos => ({ playerId: slots[pos]._id, battingPosition: parseInt(pos) })),
                 captainId: forcedC,
                 viceCaptainId: forcedVC
             };
 
-            const res = await fetch(`${API_URL}/api/v2/auth/tournaments/${tournamentId}/playing11`, {
+            const res = await fetch(`${API_URL}/api/v2/auth/seasons/${seasonId}/playing11`, {
                 method: 'POST',
                 headers: { 'Authorization': `Bearer ${fbToken}`, 'Content-Type': 'application/json' },
                 body: JSON.stringify(payloadData)
@@ -447,15 +447,15 @@ const SelectPlayingXI = () => {
                 window.location.href = '/email-login';
                 return;
             }
-            const tournamentId = payload.tournamentId;
-            if (!tournamentId) throw new Error("Missing Tournament ID");
+            const seasonId = payload.seasonId || payload.tournamentId;
+            if (!seasonId) throw new Error("Missing Season ID");
             const payloadData = {
                 players: Object.keys(slots).map(pos => ({ playerId: slots[pos]._id, battingPosition: parseInt(pos) })),
                 captainId: tempCaptain,
                 viceCaptainId: tempViceCaptain
             };
 
-            const res = await fetch(`${API_URL}/api/v2/auth/tournaments/${tournamentId}/playing11`, {
+            const res = await fetch(`${API_URL}/api/v2/auth/seasons/${seasonId}/playing11`, {
                 method: 'POST',
                 headers: { 'Authorization': `Bearer ${fbToken}`, 'Content-Type': 'application/json' },
                 body: JSON.stringify(payloadData)

@@ -136,7 +136,9 @@ Thumbs.db
 _deployment_excluded/
 _dev_archive/
 
-server/scripts/
+server/scripts/*
+!server/scripts/migrate_hierarchy_to_seasons.mjs
+!server/scripts/rollback_hierarchy_migration.mjs
 *.csv
 
 # Schedule data

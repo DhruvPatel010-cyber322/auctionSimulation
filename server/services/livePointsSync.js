@@ -20,6 +20,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import Player from '../models/Player.js';
 import SeasonPlayer from '../models/SeasonPlayer.js';
+import Season from '../models/Season.js';
 import Tournament from '../models/Tournament.js';
 import getFantasyPlayerModel from '../models/FantasyPlayer.js';
 import getFantasyMatchModel from '../models/FantasyMatch.js';
@@ -71,7 +72,7 @@ function buildMatchPointsEntry(matchIdNum, apiPlayer) {
 }
 
 export async function syncApiPlayersForSeason(apiPlayers, matchId, deps = {}) {
-    const TournamentModel = deps.Tournament || Tournament;
+    const SeasonModel = deps.Season || Season;
     const MasterPlayerModel = deps.Player || Player;
     const SeasonPlayerModel = deps.SeasonPlayer || SeasonPlayer;
     const matchIdNum = Number(matchId);
@@ -81,9 +82,9 @@ export async function syncApiPlayersForSeason(apiPlayers, matchId, deps = {}) {
     let ambiguous = 0;
     let notFound = 0;
 
-    // A. Season 1 (only if active/running, or legacy DB with no Season 1 Tournament doc)
-    const s1Tournament = await TournamentModel.findOne({ season: 1 }).sort({ isDefaultLegacy: -1, createdAt: 1 });
-    const s1Writable = !s1Tournament || s1Tournament.status === 'ACTIVE' || s1Tournament.status === 'RUNNING';
+    // A. Legacy Season 1 (only if active/running, or legacy DB with no default Season 1 doc)
+    const s1Season = await SeasonModel.findOne({ isDefaultLegacy: true }).lean();
+    const s1Writable = !s1Season || s1Season.status === 'ACTIVE' || s1Season.status === 'RUNNING';
 
     if (s1Writable) {
         const dbPlayers = await MasterPlayerModel.find({}).lean();
@@ -120,17 +121,18 @@ export async function syncApiPlayersForSeason(apiPlayers, matchId, deps = {}) {
             updated++;
         }
     } else {
-        console.log(`${tag} [S1] Skipped Season 1 update (status=${s1Tournament.status})`);
+        console.log(`${tag} [S1] Skipped Season 1 update (status=${s1Season.status})`);
     }
 
-    // B. Season 2+ (strictly ACTIVE / RUNNING tournaments, updating SeasonPlayer only)
-    const activeSeasonTwoPlus = await TournamentModel.find({
-        season: { $gte: 2 },
+    // B. Isolated Seasons across all parent tournaments (strictly ACTIVE / RUNNING, updating SeasonPlayer only by seasonId)
+    const activeIsolatedSeasons = await SeasonModel.find({
+        usesLegacyCollections: { $ne: true },
+        isDefaultLegacy: { $ne: true },
         status: { $in: ['ACTIVE', 'RUNNING'] }
     }).lean();
 
-    for (const tour of activeSeasonTwoPlus) {
-        const rawSeasonPlayers = await SeasonPlayerModel.find({ tournamentId: tour._id })
+    for (const seasonDoc of activeIsolatedSeasons) {
+        const rawSeasonPlayers = await SeasonPlayerModel.find({ seasonId: seasonDoc._id })
             .populate('masterPlayerId')
             .lean();
         const matchableSeasonPlayers = rawSeasonPlayers.map(sp => hydrateSeasonPlayer(sp));
@@ -140,7 +142,7 @@ export async function syncApiPlayersForSeason(apiPlayers, matchId, deps = {}) {
             const matchResult = findUniqueDbPlayer(matchableSeasonPlayers, apiPlayer);
 
             if (matchResult.ambiguous) {
-                console.warn(`${tag} [S${tour.season}:${tour._id}] Ambiguous match for "${normalizedName}" — skipping`);
+                console.warn(`${tag} [S${seasonDoc.seasonNumber}:${seasonDoc._id}] Ambiguous match for "${normalizedName}" — skipping`);
                 ambiguous++;
                 continue;
             }

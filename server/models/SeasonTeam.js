@@ -1,6 +1,12 @@
 import mongoose from 'mongoose';
 
 const seasonTeamSchema = new mongoose.Schema({
+    seasonId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'Season',
+        required: true,
+        index: true
+    },
     tournamentId: {
         type: mongoose.Schema.Types.ObjectId,
         ref: 'Tournament',
@@ -10,7 +16,7 @@ const seasonTeamSchema = new mongoose.Schema({
     season: {
         type: Number,
         required: true,
-        min: 2
+        min: 1
     },
     code: {
         type: String,
@@ -144,7 +150,8 @@ const seasonTeamSchema = new mongoose.Schema({
     timestamps: true
 });
 
-seasonTeamSchema.index({ tournamentId: 1, code: 1 }, { unique: true });
+seasonTeamSchema.index({ seasonId: 1, code: 1 }, { unique: true });
+seasonTeamSchema.index({ tournamentId: 1, season: 1, code: 1 });
 
 const SeasonTeam = mongoose.models.SeasonTeam || mongoose.model('SeasonTeam', seasonTeamSchema);
 export default SeasonTeam;

@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import mongoose from 'mongoose';
-import Tournament from '../models/Tournament.js';
+import Season from '../models/Season.js';
 import SeasonTeam from '../models/SeasonTeam.js';
 import SeasonPlayer from '../models/SeasonPlayer.js';
 import { getIO } from '../socketHandler.js';
@@ -88,48 +88,50 @@ export function calculateRetentionPrice(retentionConfig, order, playerDoc) {
 }
 
 function assertSeasonTwoPlusContext(ctx) {
-    if (ctx.isSeasonOne) {
-        throw new RetentionError('Retention & RTM are only supported on Season 2+ tournaments.', 400);
+    if (Number(ctx.seasonNumber ?? ctx.season ?? 1) < 2) {
+        throw new RetentionError('Retention & RTM are only supported on Season 2+ editions.', 400);
     }
 }
 
 /**
- * Admin: Get tournament retention configuration.
+ * Admin: Get season retention configuration.
  */
-export async function getRetentionConfig(tournamentId, deps = {}) {
-    const ctx = await getSeasonContext(tournamentId, deps);
+export async function getRetentionConfig(seasonId, deps = {}) {
+    const ctx = await getSeasonContext(seasonId, deps);
     assertSeasonTwoPlusContext(ctx);
     return {
-        tournamentId: ctx.tournament._id,
-        season: ctx.season,
-        status: ctx.tournament.status,
-        retentionLocked: Boolean(ctx.tournament.retentionLocked),
-        retentionConversionAppliedAt: ctx.tournament.retentionConversionAppliedAt || null,
-        retentionConfig: ctx.tournament.retentionConfig,
-        rtmLockSummaries: ctx.tournament.rtmLockSummaries || []
+        seasonId: ctx.seasonId,
+        tournamentId: ctx.seasonId,
+        parentTournamentId: ctx.parentTournamentId,
+        season: ctx.seasonNumber,
+        status: ctx.seasonDoc.status,
+        retentionLocked: Boolean(ctx.seasonDoc.retentionLocked),
+        retentionConversionAppliedAt: ctx.seasonDoc.retentionConversionAppliedAt || null,
+        retentionConfig: ctx.seasonDoc.retentionConfig,
+        rtmLockSummaries: ctx.seasonDoc.rtmLockSummaries || []
     };
 }
 
 /**
  * Admin: Update retention configuration before locking or retention selection starts.
  */
-export async function updateRetentionConfig(tournamentId, newConfig, adminUser, options = {}, deps = {}) {
+export async function updateRetentionConfig(seasonId, newConfig, adminUser, options = {}, deps = {}) {
     if (adminUser?.role !== 'admin') {
         throw new RetentionError('Only admins can update retention configuration.', 403);
     }
 
-    const TournamentModel = deps.Tournament || Tournament;
+    const SeasonModel = deps.Season || deps.Tournament || Season;
     const SeasonTeamModel = deps.SeasonTeam || SeasonTeam;
-    const ctx = await getSeasonContext(tournamentId, deps);
+    const ctx = await getSeasonContext(seasonId, deps);
     assertSeasonTwoPlusContext(ctx);
 
-    assertTournamentWritable(ctx.tournament, TOURNAMENT_OPERATIONS.RETENTION_CONFIG, {
+    assertTournamentWritable(ctx.seasonDoc, TOURNAMENT_OPERATIONS.RETENTION_CONFIG, {
         userRole: adminUser.role,
         adminId: adminUser.userId
     });
 
     const teamsWithRetentions = await SeasonTeamModel.countDocuments({
-        tournamentId: ctx.tournament._id,
+        seasonId: ctx.seasonId,
         'retainedPlayers.0': { $exists: true }
     });
     if (teamsWithRetentions > 0) {
@@ -140,26 +142,26 @@ export async function updateRetentionConfig(tournamentId, newConfig, adminUser, 
     }
 
     const validated = validateRetentionConfig(newConfig);
-    const beforeConfig = ctx.tournament.retentionConfig
-        ? (typeof ctx.tournament.retentionConfig.toObject === 'function'
-            ? ctx.tournament.retentionConfig.toObject()
-            : { ...ctx.tournament.retentionConfig })
+    const beforeConfig = ctx.seasonDoc.retentionConfig
+        ? (typeof ctx.seasonDoc.retentionConfig.toObject === 'function'
+            ? ctx.seasonDoc.retentionConfig.toObject()
+            : { ...ctx.seasonDoc.retentionConfig })
         : null;
 
-    ctx.tournament.retentionConfig = validated;
-    await ctx.tournament.save();
+    ctx.seasonDoc.retentionConfig = validated;
+    await ctx.seasonDoc.save();
 
-    await recordTournamentAudit(TournamentModel, ctx.tournament._id, {
+    await recordTournamentAudit(SeasonModel, ctx.seasonId, {
         adminId: adminUser.userId,
         operation: 'UPDATE_RETENTION_CONFIG',
         reason: options.reason || 'Admin updated retention configuration',
-        affectedCollection: 'Tournament',
-        affectedIds: [String(ctx.tournament._id)],
+        affectedCollection: 'Season',
+        affectedIds: [String(ctx.seasonId)],
         before: beforeConfig,
         after: validated
     });
 
-    const SeasonTeamDocs = await SeasonTeamModel.find({ tournamentId: ctx.tournament._id });
+    const SeasonTeamDocs = await SeasonTeamModel.find({ seasonId: ctx.seasonId });
     for (const team of SeasonTeamDocs) {
         team.baseRtmCards = validated.baseRtmCards;
         const rtmCalc = computeAvailableRtmCards(team, validated);
@@ -168,7 +170,8 @@ export async function updateRetentionConfig(tournamentId, newConfig, adminUser, 
     }
 
     return {
-        tournamentId: ctx.tournament._id,
+        seasonId: ctx.seasonId,
+        tournamentId: ctx.seasonId,
         retentionConfig: validated
     };
 }
@@ -176,29 +179,29 @@ export async function updateRetentionConfig(tournamentId, newConfig, adminUser, 
 /**
  * Team: View eligible former players, selected retained players, pricing & RTM summary.
  */
-export async function getTeamRetentionState(tournamentId, teamCode, deps = {}) {
+export async function getTeamRetentionState(seasonId, teamCode, deps = {}) {
     const SeasonTeamModel = deps.SeasonTeam || SeasonTeam;
     const SeasonPlayerModel = deps.SeasonPlayer || SeasonPlayer;
-    const ctx = await getSeasonContext(tournamentId, deps);
+    const ctx = await getSeasonContext(seasonId, deps);
     assertSeasonTwoPlusContext(ctx);
 
     const normalizedCode = String(teamCode || '').toUpperCase();
-    const team = await SeasonTeamModel.findOne({ tournamentId: ctx.tournament._id, code: normalizedCode });
+    const team = await SeasonTeamModel.findOne({ seasonId: ctx.seasonId, code: normalizedCode });
     if (!team) {
-        throw new RetentionError(`Team ${normalizedCode} not found in this tournament.`, 404);
+        throw new RetentionError(`Team ${normalizedCode} not found in this season.`, 404);
     }
 
     const eligibleRaw = await SeasonPlayerModel.find({
-        tournamentId: ctx.tournament._id,
+        seasonId: ctx.seasonId,
         formerTeamCode: normalizedCode
     }).populate('masterPlayerId');
 
     const retainedRaw = await SeasonPlayerModel.find({
-        tournamentId: ctx.tournament._id,
+        seasonId: ctx.seasonId,
         _id: { $in: (team.retainedPlayers || []).map(r => r.player) }
     }).populate('masterPlayerId');
 
-    const config = ctx.tournament.retentionConfig;
+    const config = ctx.seasonDoc.retentionConfig;
     const maxRetentions = Number(config?.maxRetentions || 0);
     const retainedCount = (team.retainedPlayers || []).length;
     const nextOrder = retainedCount + 1;
@@ -308,20 +311,20 @@ async function recalculateAndPersistRetentions(team, orderedEntries, config, Sea
 /**
  * Team: Select a former player for retention inside a MongoDB transaction.
  */
-export async function selectRetentionPlayer(tournamentId, teamCode, seasonPlayerId, actorUser, deps = {}) {
+export async function selectRetentionPlayer(seasonId, teamCode, seasonPlayerId, actorUser, deps = {}) {
     const mongooseLib = deps.mongoose || mongoose;
     const SeasonTeamModel = deps.SeasonTeam || SeasonTeam;
     const SeasonPlayerModel = deps.SeasonPlayer || SeasonPlayer;
 
-    const ctx = await getSeasonContext(tournamentId, deps);
+    const ctx = await getSeasonContext(seasonId, deps);
     assertSeasonTwoPlusContext(ctx);
-    assertTournamentWritable(ctx.tournament, TOURNAMENT_OPERATIONS.RETENTION_SELECT, {
+    assertTournamentWritable(ctx.seasonDoc, TOURNAMENT_OPERATIONS.RETENTION_SELECT, {
         userRole: actorUser?.role,
         adminId: actorUser?.userId
     });
 
     const normalizedCode = String(teamCode || '').toUpperCase();
-    const config = ctx.tournament.retentionConfig;
+    const config = ctx.seasonDoc.retentionConfig;
     const maxRetentions = Number(config?.maxRetentions || 0);
 
     const session = await mongooseLib.startSession();
@@ -330,14 +333,14 @@ export async function selectRetentionPlayer(tournamentId, teamCode, seasonPlayer
     try {
         await session.withTransaction(async () => {
             const team = await SeasonTeamModel.findOne({
-                tournamentId: ctx.tournament._id,
+                seasonId: ctx.seasonId,
                 code: normalizedCode
             }).session(session);
             if (!team) throw new RetentionError(`Team ${normalizedCode} not found.`, 404);
 
             const player = await SeasonPlayerModel.findOne({
                 _id: seasonPlayerId,
-                tournamentId: ctx.tournament._id
+                seasonId: ctx.seasonId
             }).populate('masterPlayerId').session(session);
             if (!player) throw new RetentionError('Season player not found.', 404);
 
@@ -364,7 +367,7 @@ export async function selectRetentionPlayer(tournamentId, teamCode, seasonPlayer
 
             const existingPlayerDocs = existingIds.length > 0
                 ? await SeasonPlayerModel.find({
-                    tournamentId: ctx.tournament._id,
+                    seasonId: ctx.seasonId,
                     _id: { $in: existingIds }
                 }).populate('masterPlayerId').session(session)
                 : [];
@@ -391,7 +394,8 @@ export async function selectRetentionPlayer(tournamentId, teamCode, seasonPlayer
     const io = deps.io !== undefined ? deps.io : getIO();
     if (io) {
         io.to(ctx.roomName).emit('retention:updated', {
-            tournamentId: String(ctx.tournament._id),
+            seasonId: String(ctx.seasonId),
+            tournamentId: String(ctx.seasonId),
             ...updatedState
         });
     }
@@ -402,20 +406,20 @@ export async function selectRetentionPlayer(tournamentId, teamCode, seasonPlayer
 /**
  * Team: Remove a retained player before locking and recalculate order + purse atomically.
  */
-export async function removeRetentionPlayer(tournamentId, teamCode, seasonPlayerId, actorUser, deps = {}) {
+export async function removeRetentionPlayer(seasonId, teamCode, seasonPlayerId, actorUser, deps = {}) {
     const mongooseLib = deps.mongoose || mongoose;
     const SeasonTeamModel = deps.SeasonTeam || SeasonTeam;
     const SeasonPlayerModel = deps.SeasonPlayer || SeasonPlayer;
 
-    const ctx = await getSeasonContext(tournamentId, deps);
+    const ctx = await getSeasonContext(seasonId, deps);
     assertSeasonTwoPlusContext(ctx);
-    assertTournamentWritable(ctx.tournament, TOURNAMENT_OPERATIONS.RETENTION_SELECT, {
+    assertTournamentWritable(ctx.seasonDoc, TOURNAMENT_OPERATIONS.RETENTION_SELECT, {
         userRole: actorUser?.role,
         adminId: actorUser?.userId
     });
 
     const normalizedCode = String(teamCode || '').toUpperCase();
-    const config = ctx.tournament.retentionConfig;
+    const config = ctx.seasonDoc.retentionConfig;
 
     const session = await mongooseLib.startSession();
     let updatedState = null;
@@ -423,7 +427,7 @@ export async function removeRetentionPlayer(tournamentId, teamCode, seasonPlayer
     try {
         await session.withTransaction(async () => {
             const team = await SeasonTeamModel.findOne({
-                tournamentId: ctx.tournament._id,
+                seasonId: ctx.seasonId,
                 code: normalizedCode
             }).session(session);
             if (!team) throw new RetentionError(`Team ${normalizedCode} not found.`, 404);
@@ -435,7 +439,7 @@ export async function removeRetentionPlayer(tournamentId, teamCode, seasonPlayer
 
             const playerToRemove = await SeasonPlayerModel.findOne({
                 _id: seasonPlayerId,
-                tournamentId: ctx.tournament._id
+                seasonId: ctx.seasonId
             }).session(session);
             if (playerToRemove) {
                 playerToRemove.status = 'AVAILABLE';
@@ -454,7 +458,7 @@ export async function removeRetentionPlayer(tournamentId, teamCode, seasonPlayer
 
             const remainingDocs = remainingIds.length > 0
                 ? await SeasonPlayerModel.find({
-                    tournamentId: ctx.tournament._id,
+                    seasonId: ctx.seasonId,
                     _id: { $in: remainingIds }
                 }).populate('masterPlayerId').session(session)
                 : [];
@@ -484,7 +488,8 @@ export async function removeRetentionPlayer(tournamentId, teamCode, seasonPlayer
     const io = deps.io !== undefined ? deps.io : getIO();
     if (io) {
         io.to(ctx.roomName).emit('retention:updated', {
-            tournamentId: String(ctx.tournament._id),
+            seasonId: String(ctx.seasonId),
+            tournamentId: String(ctx.seasonId),
             ...updatedState
         });
     }
@@ -496,36 +501,37 @@ export async function removeRetentionPlayer(tournamentId, teamCode, seasonPlayer
  * Admin: Idempotently locks retention and converts unused retention slots into RTM cards
  * for every SeasonTeam inside the same MongoDB transaction.
  */
-export async function lockRetentionAndAllocateRtm(tournamentId, adminUser, deps = {}) {
+export async function lockRetentionAndAllocateRtm(seasonId, adminUser, deps = {}) {
     if (adminUser?.role !== 'admin') {
         throw new RetentionError('Only admins can lock retention.', 403);
     }
 
     const mongooseLib = deps.mongoose || mongoose;
-    const TournamentModel = deps.Tournament || Tournament;
+    const SeasonModel = deps.Season || deps.Tournament || Season;
     const SeasonTeamModel = deps.SeasonTeam || SeasonTeam;
-    const ctx = await getSeasonContext(tournamentId, deps);
+    const ctx = await getSeasonContext(seasonId, deps);
     assertSeasonTwoPlusContext(ctx);
 
     // Idempotent fast-path if already locked
-    if (ctx.tournament.retentionLocked) {
+    if (ctx.seasonDoc.retentionLocked) {
         return {
             alreadyLocked: true,
-            tournamentId: ctx.tournament._id,
+            seasonId: ctx.seasonId,
+            tournamentId: ctx.seasonId,
             retentionLocked: true,
-            retentionConversionAppliedAt: ctx.tournament.retentionConversionAppliedAt,
-            rtmLockSummaries: ctx.tournament.rtmLockSummaries || []
+            retentionConversionAppliedAt: ctx.seasonDoc.retentionConversionAppliedAt,
+            rtmLockSummaries: ctx.seasonDoc.rtmLockSummaries || []
         };
     }
 
-    assertTournamentWritable(ctx.tournament, TOURNAMENT_OPERATIONS.RETENTION_CONFIG, {
+    assertTournamentWritable(ctx.seasonDoc, TOURNAMENT_OPERATIONS.RETENTION_CONFIG, {
         userRole: adminUser.role,
         adminId: adminUser.userId
     });
 
-    const lockKey = String(ctx.tournament._id);
+    const lockKey = String(ctx.seasonId);
     if (activeLockOperations.has(lockKey)) {
-        throw new RetentionError('Retention locking is already in progress for this tournament.', 409);
+        throw new RetentionError('Retention locking is already in progress for this season.', 409);
     }
     activeLockOperations.add(lockKey);
 
@@ -536,23 +542,22 @@ export async function lockRetentionAndAllocateRtm(tournamentId, adminUser, deps 
 
     try {
         await session.withTransaction(async () => {
-            const lockedTournament = await TournamentModel.findOneAndUpdate(
-                { _id: ctx.tournament._id, retentionLocked: false },
+            const lockedSeason = await SeasonModel.findOneAndUpdate(
+                { _id: ctx.seasonId, retentionLocked: false },
                 { $set: { retentionLocked: true, retentionConversionAppliedAt: new Date() } },
                 { session, new: true }
             );
 
-            if (!lockedTournament) {
-                // Concurrent caller already locked it
-                const current = await TournamentModel.findById(ctx.tournament._id).session(session);
+            if (!lockedSeason) {
+                const current = await SeasonModel.findById(ctx.seasonId).session(session);
                 summaries = current?.rtmLockSummaries || [];
                 lockedAt = current?.retentionConversionAppliedAt || new Date();
                 return;
             }
 
-            lockedAt = lockedTournament.retentionConversionAppliedAt;
-            const config = lockedTournament.retentionConfig;
-            const teams = await SeasonTeamModel.find({ tournamentId: ctx.tournament._id }).session(session);
+            lockedAt = lockedSeason.retentionConversionAppliedAt;
+            const config = lockedSeason.retentionConfig;
+            const teams = await SeasonTeamModel.find({ seasonId: ctx.seasonId }).session(session);
 
             summaries = [];
             for (const team of teams) {
@@ -587,10 +592,10 @@ export async function lockRetentionAndAllocateRtm(tournamentId, adminUser, deps 
                 });
             }
 
-            lockedTournament.rtmLockSummaries = summaries;
-            await lockedTournament.save({ session });
+            lockedSeason.rtmLockSummaries = summaries;
+            await lockedSeason.save({ session });
 
-            await recordTournamentAudit(TournamentModel, ctx.tournament._id, {
+            await recordTournamentAudit(SeasonModel, ctx.seasonId, {
                 adminId: adminUser.userId,
                 operation: 'LOCK_RETENTION_AND_CONVERT_RTM',
                 reason: 'Admin locked retention and allocated unused-slot RTM cards',
@@ -612,19 +617,22 @@ export async function lockRetentionAndAllocateRtm(tournamentId, adminUser, deps 
     const io = deps.io !== undefined ? deps.io : getIO();
     if (io) {
         io.to(ctx.roomName).emit('retention:locked', {
-            tournamentId: String(ctx.tournament._id),
+            seasonId: String(ctx.seasonId),
+            tournamentId: String(ctx.seasonId),
             retentionLocked: true,
             summaries
         });
         io.to(ctx.roomName).emit('rtm:cards_updated', {
-            tournamentId: String(ctx.tournament._id),
+            seasonId: String(ctx.seasonId),
+            tournamentId: String(ctx.seasonId),
             summaries
         });
     }
 
     return {
         alreadyLocked: false,
-        tournamentId: ctx.tournament._id,
+        seasonId: ctx.seasonId,
+        tournamentId: ctx.seasonId,
         retentionLocked: true,
         retentionConversionAppliedAt: lockedAt,
         rtmLockSummaries: summaries
@@ -634,7 +642,7 @@ export async function lockRetentionAndAllocateRtm(tournamentId, adminUser, deps 
 /**
  * Admin: Award additional bonus RTM cards to a specific team (audited + idempotent via txId).
  */
-export async function awardBonusRtmCards(tournamentId, teamCode, amount, reason, adminUser, txId = null, deps = {}) {
+export async function awardBonusRtmCards(seasonId, teamCode, amount, reason, adminUser, txId = null, deps = {}) {
     if (adminUser?.role !== 'admin') {
         throw new RetentionError('Only admins can award bonus RTM cards.', 403);
     }
@@ -646,15 +654,15 @@ export async function awardBonusRtmCards(tournamentId, teamCode, amount, reason,
     }
 
     const mongooseLib = deps.mongoose || mongoose;
-    const TournamentModel = deps.Tournament || Tournament;
+    const SeasonModel = deps.Season || deps.Tournament || Season;
     const SeasonTeamModel = deps.SeasonTeam || SeasonTeam;
-    const ctx = await getSeasonContext(tournamentId, deps);
+    const ctx = await getSeasonContext(seasonId, deps);
     assertSeasonTwoPlusContext(ctx);
 
-    const status = ctx.tournament.status;
+    const status = ctx.seasonDoc.status;
     if (!['OPEN', 'ACTIVE', 'RUNNING'].includes(status)) {
         throw new TournamentPolicyError(
-            `Cannot award bonus RTM cards when tournament status is "${status}".`,
+            `Cannot award bonus RTM cards when season status is "${status}".`,
             409
         );
     }
@@ -667,7 +675,7 @@ export async function awardBonusRtmCards(tournamentId, teamCode, amount, reason,
     try {
         await session.withTransaction(async () => {
             const team = await SeasonTeamModel.findOne({
-                tournamentId: ctx.tournament._id,
+                seasonId: ctx.seasonId,
                 code: normalizedCode
             }).session(session);
             if (!team) throw new RetentionError(`Team ${normalizedCode} not found.`, 404);
@@ -689,11 +697,11 @@ export async function awardBonusRtmCards(tournamentId, teamCode, amount, reason,
             team.adminBonusRtmCards = beforeBonus + amount;
             team.awardedBonusTxIds = [...(team.awardedBonusTxIds || []), effectiveTxId];
 
-            const calc = computeAvailableRtmCards(team, ctx.tournament.retentionConfig);
+            const calc = computeAvailableRtmCards(team, ctx.seasonDoc.retentionConfig);
             team.remainingRtmCards = calc.availableRtm;
             await team.save({ session });
 
-            await recordTournamentAudit(TournamentModel, ctx.tournament._id, {
+            await recordTournamentAudit(SeasonModel, ctx.seasonId, {
                 adminId: adminUser.userId,
                 operation: 'AWARD_BONUS_RTM_CARDS',
                 reason: reason.trim(),
@@ -724,7 +732,8 @@ export async function awardBonusRtmCards(tournamentId, teamCode, amount, reason,
     const io = deps.io !== undefined ? deps.io : getIO();
     if (io && !result.alreadyApplied) {
         io.to(ctx.roomName).emit('rtm:cards_updated', {
-            tournamentId: String(ctx.tournament._id),
+            seasonId: String(ctx.seasonId),
+            tournamentId: String(ctx.seasonId),
             teamCode: result.teamCode,
             remainingRtmCards: result.remainingRtmCards
         });

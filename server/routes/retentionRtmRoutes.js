@@ -37,15 +37,25 @@ function handleError(res, err, fallback) {
     return res.status(500).json({ message: err.message || fallback });
 }
 
-async function resolveTeamCodeForUser(tournamentId, user) {
-    if (user?.teamCode) return String(user.teamCode).toUpperCase();
-    const assignment = await TournamentUser.findOne({ tournament: tournamentId, user: user?.userId });
+async function resolveTeamCodeForUser(seasonId, user) {
+    if (user?.teamCode && (!user.seasonId || String(user.seasonId) === String(seasonId))) {
+        return String(user.teamCode).toUpperCase();
+    }
+    let assignment = await TournamentUser.findOne({ seasonId, user: user?.userId });
+    if (!assignment) {
+        // Legacy fallback only when membership record predates seasonId backfill
+        assignment = await TournamentUser.findOne({
+            tournament: seasonId,
+            user: user?.userId,
+            $or: [{ seasonId: { $exists: false } }, { seasonId: null }]
+        });
+    }
     return assignment?.teamCode ? String(assignment.teamCode).toUpperCase() : null;
 }
 
 // ── Admin Retention Endpoints ─────────────────────────────────────────────────
 
-router.get('/tournaments/:id/retention/config', protect, async (req, res) => {
+router.get(['/seasons/:id/retention/config', '/tournaments/:id/retention/config'], protect, async (req, res) => {
     try {
         const data = await getRetentionConfig(req.params.id);
         res.json({ success: true, ...data });
@@ -54,7 +64,7 @@ router.get('/tournaments/:id/retention/config', protect, async (req, res) => {
     }
 });
 
-router.put('/tournaments/:id/retention/config', protect, async (req, res) => {
+router.put(['/seasons/:id/retention/config', '/tournaments/:id/retention/config'], protect, async (req, res) => {
     try {
         const result = await updateRetentionConfig(
             req.params.id,
@@ -68,7 +78,7 @@ router.put('/tournaments/:id/retention/config', protect, async (req, res) => {
     }
 });
 
-router.post('/tournaments/:id/retention/lock', protect, async (req, res) => {
+router.post(['/seasons/:id/retention/lock', '/tournaments/:id/retention/lock'], protect, async (req, res) => {
     try {
         const result = await lockRetentionAndAllocateRtm(req.params.id, req.user);
         res.json({ success: true, ...result });
@@ -77,7 +87,7 @@ router.post('/tournaments/:id/retention/lock', protect, async (req, res) => {
     }
 });
 
-router.post('/tournaments/:id/rtm/bonus', protect, async (req, res) => {
+router.post(['/seasons/:id/rtm/bonus', '/tournaments/:id/rtm/bonus'], protect, async (req, res) => {
     try {
         const { teamCode, amount, reason, txId } = req.body;
         const result = await awardBonusRtmCards(
@@ -94,16 +104,18 @@ router.post('/tournaments/:id/rtm/bonus', protect, async (req, res) => {
     }
 });
 
-router.get('/tournaments/:id/retention/summary', protect, async (req, res) => {
+router.get(['/seasons/:id/retention/summary', '/tournaments/:id/retention/summary'], protect, async (req, res) => {
     if (req.user?.role !== 'admin') {
         return res.status(403).json({ message: 'Admin access required.' });
     }
     try {
         const ctx = await getSeasonContext(req.params.id);
-        if (ctx.isSeasonOne) {
+        const seasonDoc = ctx.seasonDoc || ctx.tournament;
+        const seasonNumber = Number(ctx.seasonNumber ?? ctx.season ?? 1);
+        if (seasonNumber < 2) {
             return res.status(400).json({ message: 'Retention summary is only available for Season 2+.' });
         }
-        const teams = await SeasonTeam.find({ tournamentId: ctx.tournament._id })
+        const teams = await SeasonTeam.find({ seasonId: ctx.seasonId })
             .select('code name logo totalPurse remainingPurse retentionCost retainedPlayers baseRtmCards unusedRetentionRtmBonus adminBonusRtmCards usedRtmCards remainingRtmCards rtmHistory')
             .populate({
                 path: 'retainedPlayers.player',
@@ -119,17 +131,19 @@ router.get('/tournaments/:id/retention/summary', protect, async (req, res) => {
             }))
         }));
 
-        const bonusAuditLog = (ctx.tournament.auditLog || [])
+        const bonusAuditLog = (seasonDoc.auditLog || [])
             .filter(a => a.operation === 'AWARD_BONUS_RTM_CARDS' || a.operation === 'LOCK_RETENTION_AND_CONVERT_RTM')
             .slice()
             .reverse();
 
         res.json({
             success: true,
-            retentionLocked: Boolean(ctx.tournament.retentionLocked),
-            retentionConversionAppliedAt: ctx.tournament.retentionConversionAppliedAt || null,
-            retentionConfig: ctx.tournament.retentionConfig,
-            rtmLockSummaries: ctx.tournament.rtmLockSummaries || [],
+            seasonId: String(ctx.seasonId),
+            tournamentId: ctx.parentTournamentId ? String(ctx.parentTournamentId) : null,
+            retentionLocked: Boolean(seasonDoc.retentionLocked),
+            retentionConversionAppliedAt: seasonDoc.retentionConversionAppliedAt || null,
+            retentionConfig: seasonDoc.retentionConfig,
+            rtmLockSummaries: seasonDoc.rtmLockSummaries || [],
             bonusAuditLog,
             teams: hydratedTeams
         });
@@ -140,10 +154,10 @@ router.get('/tournaments/:id/retention/summary', protect, async (req, res) => {
 
 // ── Team Retention Endpoints ──────────────────────────────────────────────────
 
-router.get('/tournaments/:id/retention/my-team', protect, async (req, res) => {
+router.get(['/seasons/:id/retention/my-team', '/tournaments/:id/retention/my-team'], protect, async (req, res) => {
     try {
         const teamCode = await resolveTeamCodeForUser(req.params.id, req.user);
-        if (!teamCode) return res.status(403).json({ message: 'No team assigned in this tournament.' });
+        if (!teamCode) return res.status(403).json({ message: 'No team assigned in this season.' });
         const data = await getTeamRetentionState(req.params.id, teamCode);
         res.json({ success: true, ...data });
     } catch (err) {
@@ -151,10 +165,10 @@ router.get('/tournaments/:id/retention/my-team', protect, async (req, res) => {
     }
 });
 
-router.post('/tournaments/:id/retention/select', protect, async (req, res) => {
+router.post(['/seasons/:id/retention/select', '/tournaments/:id/retention/select'], protect, async (req, res) => {
     try {
         const teamCode = await resolveTeamCodeForUser(req.params.id, req.user);
-        if (!teamCode) return res.status(403).json({ message: 'No team assigned in this tournament.' });
+        if (!teamCode) return res.status(403).json({ message: 'No team assigned in this season.' });
         const { seasonPlayerId } = req.body;
         if (!seasonPlayerId) return res.status(400).json({ message: 'seasonPlayerId is required.' });
         const result = await selectRetentionPlayer(req.params.id, teamCode, seasonPlayerId, req.user);
@@ -164,10 +178,10 @@ router.post('/tournaments/:id/retention/select', protect, async (req, res) => {
     }
 });
 
-router.delete('/tournaments/:id/retention/select/:seasonPlayerId', protect, async (req, res) => {
+router.delete(['/seasons/:id/retention/select/:seasonPlayerId', '/tournaments/:id/retention/select/:seasonPlayerId'], protect, async (req, res) => {
     try {
         const teamCode = await resolveTeamCodeForUser(req.params.id, req.user);
-        if (!teamCode) return res.status(403).json({ message: 'No team assigned in this tournament.' });
+        if (!teamCode) return res.status(403).json({ message: 'No team assigned in this season.' });
         const result = await removeRetentionPlayer(
             req.params.id,
             teamCode,
@@ -182,7 +196,7 @@ router.delete('/tournaments/:id/retention/select/:seasonPlayerId', protect, asyn
 
 // ── RTM Bidding Endpoints ─────────────────────────────────────────────────────
 
-router.get('/tournaments/:id/rtm/state', protect, async (req, res) => {
+router.get(['/seasons/:id/rtm/state', '/tournaments/:id/rtm/state'], protect, async (req, res) => {
     try {
         const rtmState = await getActiveRtmState(req.params.id);
         res.json({ success: true, rtmState });
@@ -191,7 +205,7 @@ router.get('/tournaments/:id/rtm/state', protect, async (req, res) => {
     }
 });
 
-router.post('/tournaments/:id/rtm/former-decision-1', protect, async (req, res) => {
+router.post(['/seasons/:id/rtm/former-decision-1', '/tournaments/:id/rtm/former-decision-1'], protect, async (req, res) => {
     try {
         const teamCode = await resolveTeamCodeForUser(req.params.id, req.user);
         if (!teamCode) return res.status(403).json({ message: 'Team assignment required for RTM decision.' });
@@ -202,7 +216,7 @@ router.post('/tournaments/:id/rtm/former-decision-1', protect, async (req, res) 
     }
 });
 
-router.post('/tournaments/:id/rtm/counter', protect, async (req, res) => {
+router.post(['/seasons/:id/rtm/counter', '/tournaments/:id/rtm/counter'], protect, async (req, res) => {
     try {
         const teamCode = await resolveTeamCodeForUser(req.params.id, req.user);
         if (!teamCode) return res.status(403).json({ message: 'Team assignment required for counter bid.' });
@@ -219,7 +233,7 @@ router.post('/tournaments/:id/rtm/counter', protect, async (req, res) => {
     }
 });
 
-router.post('/tournaments/:id/rtm/former-final-decision', protect, async (req, res) => {
+router.post(['/seasons/:id/rtm/former-final-decision', '/tournaments/:id/rtm/former-final-decision'], protect, async (req, res) => {
     try {
         const teamCode = await resolveTeamCodeForUser(req.params.id, req.user);
         if (!teamCode) return res.status(403).json({ message: 'Team assignment required for final RTM decision.' });

@@ -24,12 +24,12 @@ const TeamsPage = () => {
         const fetchTeams = async () => {
             try {
                 let data = [];
-                // V2: Check if user is in a tournament
-                const tournamentId = user?.tournamentId;
+                // V2: Check if user is in a season session
+                const seasonId = user?.seasonId || user?.tournamentId;
                 const token = localStorage.getItem('token');
 
-                if (tournamentId && token) {
-                    const res = await fetch(`${API_URL}/api/v2/auth/tournaments/${tournamentId}/teams`, {
+                if (seasonId && token) {
+                    const res = await fetch(`${API_URL}/api/v2/auth/seasons/${seasonId}/teams`, {
                         headers: { 'Authorization': `Bearer ${token}` }
                     });
                     const resData = await res.json();
@@ -152,9 +152,9 @@ const TeamsPage = () => {
     // this separate fetch loads them on demand per selected team.
     useEffect(() => {
         if (!selectedTeam) return;
-        const tournamentId = user?.tournamentId;
+        const seasonId = user?.seasonId || user?.tournamentId;
         const token = localStorage.getItem('token');
-        if (!tournamentId || !token) return;
+        if (!seasonId || !token) return;
 
         const teamCode = selectedTeam.id || selectedTeam.code;
         if (!teamCode) return;
@@ -165,7 +165,7 @@ const TeamsPage = () => {
         const fetchSquad = async () => {
             try {
                 const res = await fetch(
-                    `${API_URL}/api/v2/auth/tournaments/${tournamentId}/teams/${teamCode}/squad`,
+                    `${API_URL}/api/v2/auth/seasons/${seasonId}/teams/${teamCode}/squad`,
                     { headers: { 'Authorization': `Bearer ${token}` } }
                 );
                 if (!res.ok) return;
@@ -182,7 +182,7 @@ const TeamsPage = () => {
             }
         };
         fetchSquad();
-    }, [selectedTeam?.id, selectedTeam?.code, user?.tournamentId]);
+    }, [selectedTeam?.id, selectedTeam?.code, user?.seasonId, user?.tournamentId]);
 
     // Group Players Logic
     const getGroupedPlayers = (players) => {

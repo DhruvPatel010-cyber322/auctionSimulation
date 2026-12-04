@@ -4,12 +4,20 @@ const tournamentUserSchema = new mongoose.Schema({
     tournament: {
         type: mongoose.Schema.Types.ObjectId,
         ref: 'Tournament',
-        required: true
+        required: true,
+        index: true
+    },
+    seasonId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'Season',
+        required: true,
+        index: true
     },
     user: {
         type: mongoose.Schema.Types.ObjectId,
         ref: 'User',
-        required: true
+        required: true,
+        index: true
     },
     teamCode: {
         type: String,
@@ -21,16 +29,14 @@ const tournamentUserSchema = new mongoose.Schema({
     timestamps: true
 });
 
-// Prevent user from joining multiple teams in same tournament (Optional, but good requirement)
-// The user request said "Prevent multiple users selecting same team".
-// So (tournament, teamCode) must be unique ONLY if teamCode is set.
-tournamentUserSchema.index({ tournament: 1, teamCode: 1 }, {
+// Prevent multiple users selecting the same team inside the same child season
+tournamentUserSchema.index({ seasonId: 1, teamCode: 1 }, {
     unique: true,
-    partialFilterExpression: { teamCode: { $type: "string" } }
+    partialFilterExpression: { teamCode: { $type: 'string' } }
 });
 
-// Prevent user from joining multiple teams? Usually yes.
-tournamentUserSchema.index({ tournament: 1, user: 1 }, { unique: true });
+// One membership/team selection per user per child season
+tournamentUserSchema.index({ seasonId: 1, user: 1 }, { unique: true });
 
-const TournamentUser = mongoose.model('TournamentUser', tournamentUserSchema);
+const TournamentUser = mongoose.models.TournamentUser || mongoose.model('TournamentUser', tournamentUserSchema);
 export default TournamentUser;

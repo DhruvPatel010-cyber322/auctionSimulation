@@ -3,6 +3,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import Team from '../models/Team.js';
 import Tournament from '../models/Tournament.js';
+import Season from '../models/Season.js';
 import Player from '../models/Player.js';
 import { fetchLivePointsApi, computeSeasonRawPoints } from '../config/livePointsApi.js';
 import { findUniqueDbPlayer, normalizeApiName } from './playerMatcher.js';
@@ -274,11 +275,11 @@ export const startNewWeek = async (tournamentId = null, options = {}) => {
     await tournament.save();
 
     if (policyRes.overrideUsed) {
-        await recordTournamentAudit(Tournament, tournament._id, {
+        await recordTournamentAudit(Season, tournament._id, {
             adminId: options.adminId,
             operation: 'START_WEEK',
             reason: options.reason,
-            affectedCollection: 'Tournament',
+            affectedCollection: 'Season',
             affectedIds: [String(tournament._id)],
             after: { week: currentWeek, weekStartTime: tournament.weekStartTime }
         });
@@ -304,23 +305,25 @@ export const finalizeWeek = async (tournamentId = null, options = {}) => {
 
     if (options.deps) {
         // Isolated test path with injected mocks
-        TournamentModel = options.deps.Tournament || Tournament;
+        TournamentModel = options.deps.Season || options.deps.Tournament || Season;
         TeamModel = options.deps.Team || Team;
         PlayerModel = options.deps.Player || Player;
         auditFn = options.deps.syncMatchPointsForAudit || syncMatchPointsForAudit;
         const query = tournamentId ? { _id: tournamentId } : {};
         const tournament = await TournamentModel.findOne(query).sort({ createdAt: -1 });
+        const seasonNum = Number(tournament?.seasonNumber ?? tournament?.season ?? 1);
+        const usesLegacy = Boolean(tournament?.isDefaultLegacy || tournament?.usesLegacyCollections || (!tournament?.tournamentId && seasonNum === 1));
         ctx = {
             tournament,
             tournamentId: tournament?._id,
-            season: Number(tournament?.season || 1),
-            isSeasonOne: Number(tournament?.season || 1) === 1,
-            scopeFilter: Number(tournament?.season || 1) >= 2 ? { tournamentId: tournament?._id } : {}
+            season: seasonNum,
+            isSeasonOne: usesLegacy,
+            scopeFilter: usesLegacy ? {} : { seasonId: tournament?._id }
         };
     } else {
         const targetId = tournamentId || (await resolveLegacySeasonOneTournament())._id;
         ctx = await getSeasonContext(targetId);
-        TournamentModel = Tournament;
+        TournamentModel = Season;
         TeamModel = ctx.models.Team;
         PlayerModel = ctx.models.Player;
         auditFn = (matchId) => syncMatchPointsForAudit(matchId, ctx);

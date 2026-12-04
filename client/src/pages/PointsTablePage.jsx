@@ -18,10 +18,10 @@ const PointsTablePage = () => {
 
             try {
                 const payload = JSON.parse(atob(localToken.split('.')[1]));
-                const tournamentId = payload.tournamentId;
+                const seasonId = payload.seasonId || payload.tournamentId;
                 const fbToken = localStorage.getItem('token');
 
-                const res = await fetch(`${API_URL}/api/v2/auth/tournaments/${tournamentId}/points-table`, {
+                const res = await fetch(`${API_URL}/api/v2/auth/seasons/${seasonId}/points-table`, {
                     headers: { 'Authorization': `Bearer ${fbToken}` }
                 });
 

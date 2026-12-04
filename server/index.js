@@ -36,7 +36,7 @@ const restoreAuctionTimer = async () => {
 // -------------------------------------
 import firebaseAdmin from './config/firebaseAdmin.js';
 import authRoutes from './routes/authRoutes.js';
-import Tournament from './models/Tournament.js';
+import Season from './models/Season.js';
 import TournamentUser from './models/TournamentUser.js';
 import tradeRoutes from './routes/tradeRoutes.js';
 import scheduleRoutes from './routes/scheduleRoutes.js';
@@ -271,9 +271,14 @@ app.get('/api/teams', protect, async (req, res) => {
 
     let ownerMap = new Map();
     try {
-      const targetTournament = ctx.tournament || await Tournament.findOne({ season: 1, status: { $in: ['ACTIVE', 'RUNNING', 'OPEN'] } }).sort({ createdAt: -1 });
-      if (targetTournament) {
-        const assignments = await TournamentUser.find({ tournament: targetTournament._id, teamCode: { $ne: null } }).populate('user', 'username');
+      const targetSeason = ctx.seasonDoc || ctx.tournament || await Season.findOne({ isDefaultLegacy: true, status: { $in: ['ACTIVE', 'RUNNING', 'OPEN'] } }).sort({ createdAt: -1 });
+      if (targetSeason) {
+        const assignments = await TournamentUser.find({
+          $or: [
+            { seasonId: targetSeason._id, teamCode: { $ne: null } },
+            { tournament: targetSeason._id, teamCode: { $ne: null }, $or: [{ seasonId: { $exists: false } }, { seasonId: null }] }
+          ]
+        }).populate('user', 'username');
         assignments.forEach(a => {
           if (a.teamCode && a.user) {
             ownerMap.set(a.teamCode.toUpperCase(), a.user.username);
@@ -281,7 +286,7 @@ app.get('/api/teams', protect, async (req, res) => {
         });
       }
     } catch (e) {
-      console.warn("Failed to fetch tournament owners for public view", e);
+      console.warn("Failed to fetch season owners for public view", e);
     }
 
     const response = teams.map(t => {
@@ -344,8 +349,8 @@ app.post('/api/auction/requeue', protect, adminOnly, auctionController.requeueUn
 // --- ADMIN WEEK MANAGEMENT ---
 app.post('/api/admin/start-week', protect, adminOnly, async (req, res) => {
     try {
-        const { tournamentId, adminOverride, reason } = req.body;
-        const result = await startNewWeek(tournamentId, {
+        const { tournamentId, seasonId, adminOverride, reason } = req.body;
+        const result = await startNewWeek(seasonId || tournamentId, {
             userRole: req.user?.role,
             adminId: req.user?.userId,
             adminOverride: Boolean(adminOverride),
@@ -363,8 +368,8 @@ app.post('/api/admin/start-week', protect, adminOnly, async (req, res) => {
 
 app.post('/api/admin/finalize-week', protect, adminOnly, async (req, res) => {
     try {
-        const { tournamentId, skipAudit, adminOverride, reason } = req.body;
-        const result = await finalizeWeek(tournamentId, {
+        const { tournamentId, seasonId, skipAudit, adminOverride, reason } = req.body;
+        const result = await finalizeWeek(seasonId || tournamentId, {
             skipAudit: Boolean(skipAudit),
             userRole: req.user?.role,
             adminId: req.user?.userId,

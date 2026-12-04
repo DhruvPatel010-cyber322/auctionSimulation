@@ -3,99 +3,60 @@ import mongoose from 'mongoose';
 const tournamentSchema = new mongoose.Schema({
     name: {
         type: String,
-        required: true
+        required: true,
+        trim: true
     },
-    accessCode: {
+    slug: {
         type: String,
-        required: true
+        trim: true,
+        lowercase: true,
+        unique: true,
+        sparse: true
+    },
+    description: {
+        type: String,
+        trim: true,
+        default: ''
+    },
+    logo: {
+        type: String,
+        default: null
+    },
+    config: {
+        leagueType: { type: String, trim: true, default: 'IPL' },
+        defaultSelectionMode: {
+            type: String,
+            enum: ['USER_CHOICE', 'ADMIN_ASSIGN'],
+            default: 'USER_CHOICE'
+        },
+        defaultPurse: { type: Number, default: 120 },
+        maxSquadSize: { type: Number, default: 25 },
+        maxOverseas: { type: Number, default: 8 }
     },
     status: {
         type: String,
-        enum: ['OPEN', 'ACTIVE', 'RUNNING', 'CLOSED', 'ARCHIVED'],
-        default: 'OPEN'
+        enum: ['ACTIVE', 'INACTIVE', 'ARCHIVED'],
+        default: 'ACTIVE'
     },
-    selectionMode: {
-        type: String,
-        enum: ['USER_CHOICE', 'ADMIN_ASSIGN'],
-        default: 'USER_CHOICE'
+    isActive: {
+        type: Boolean,
+        default: true
+    },
+    isParentTournament: {
+        type: Boolean,
+        default: true
     },
     createdBy: {
         type: mongoose.Schema.Types.ObjectId,
-        ref: 'User'
-    },
-    isPlayingXILocked: {
-        type: Boolean,
-        default: false
-    },
-    isCaptaincyLocked: {
-        type: Boolean,
-        default: false
-    },
-    currentWeek: {
-        type: Number,
-        default: 1
-    },
-    weekStartTime: {
-        type: Date,
+        ref: 'User',
         default: null
     },
-    weekData: [{
-        week: Number,
-        startTime: Date,
-        endTime: Date,
-        isFinalized: { type: Boolean, default: false }
-    }],
-    // --- MULTI-SEASON & RETENTION/RTM ---
-    season: {
-        type: Number,
-        default: 1,
-        min: 1,
-        index: true
-    },
-    isDefaultLegacy: {
-        type: Boolean,
-        default: false
-    },
-    previousTournamentId: {
+    allowedUserIds: [{
         type: mongoose.Schema.Types.ObjectId,
-        ref: 'Tournament',
-        default: null
-    },
-    retentionLocked: {
-        type: Boolean,
-        default: false
-    },
-    retentionConversionAppliedAt: {
-        type: Date,
-        default: null
-    },
-    rtmLockSummaries: [{
-        teamCode: String,
-        maxRetentions: Number,
-        actualRetentions: Number,
-        unusedRetentionSlots: Number,
-        baseRtmCards: Number,
-        adminBonusRtmCards: Number,
-        totalAllocatedRtmCards: Number,
-        lockingAdminId: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
-        txId: String,
-        timestamp: { type: Date, default: Date.now }
+        ref: 'User'
     }],
-    retentionConfig: {
-        maxRetentions: { type: Number, default: null },
-        baseRtmCards: { type: Number, default: null },
-        pricingMode: {
-            type: String,
-            enum: ['PREDEFINED_SLOTS', 'PREVIOUS_PRICE'],
-            default: null
-        },
-        predefinedSlotPrices: {
-            type: [Number],
-            default: []
-        }
-    },
     auditLog: [{
-        adminId: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+        adminId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
         operation: { type: String, required: true },
         reason: { type: String, required: true },
         affectedCollection: { type: String, default: null },
@@ -108,10 +69,17 @@ const tournamentSchema = new mongoose.Schema({
     timestamps: true
 });
 
-tournamentSchema.index(
-    { isDefaultLegacy: 1 },
-    { unique: true, partialFilterExpression: { isDefaultLegacy: true } }
-);
+tournamentSchema.pre('validate', function normalizeSlug() {
+    if (!this.slug && this.name) {
+        const base = String(this.name)
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-+|-+$/g, '');
+        if (base) {
+            this.slug = `${base}-${String(this._id).slice(-6)}`;
+        }
+    }
+});
 
-const Tournament = mongoose.model('Tournament', tournamentSchema);
+const Tournament = mongoose.models.Tournament || mongoose.model('Tournament', tournamentSchema);
 export default Tournament;

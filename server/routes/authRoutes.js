@@ -14,6 +14,7 @@ const authLimiter = rateLimit({
     legacyHeaders: false,
 });
 import Tournament from '../models/Tournament.js';
+import Season from '../models/Season.js';
 import TournamentUser from '../models/TournamentUser.js';
 import Player from '../models/Player.js';
 import Team from '../models/Team.js'; // Singleton Team Model
@@ -23,10 +24,18 @@ import { protect } from '../middleware/auth.js';
 import { getTeamScoringSummary } from '../controllers/teamController.js';
 import * as teamController from '../controllers/teamController.js';
 import AuctionState from '../models/AuctionState.js';
-import { createSeasonTwoPlusTournament, deleteSeasonTournamentSafely, SeasonSeederError } from '../services/seasonSeeder.js';
+import {
+    createParentTournament,
+    createSeasonUnderTournament,
+    deleteSeasonSafely,
+    createSeasonTwoPlusTournament,
+    deleteSeasonTournamentSafely,
+    SeasonSeederError
+} from '../services/seasonSeeder.js';
 import { assertTournamentWritable, TOURNAMENT_OPERATIONS, TournamentPolicyError } from '../utils/tournamentPolicy.js';
 import { getSeasonContext, hydrateSeasonPlayer, SeasonContextError } from '../utils/seasonContext.js';
 import retentionRtmRoutes from './retentionRtmRoutes.js';
+import seasonManagementRoutes from './seasonManagementRoutes.js';
 
 const router = express.Router();
 
@@ -49,6 +58,7 @@ router.post('/login', firebaseAuth, (req, res) => {
         role: req.user.role,
         teamCode: req.user.teamCode || null,
         tournamentId: null,
+        seasonId: null,
         sessionId: null
     }, process.env.JWT_SECRET, { expiresIn: '24h' });
 
@@ -177,6 +187,7 @@ router.post('/login-local', async (req, res) => {
             role: user.role,
             teamCode: user.teamCode || null,
             tournamentId: null,
+            seasonId: null,
             sessionId: null
         }, process.env.JWT_SECRET, { expiresIn: '24h' });
 
@@ -198,126 +209,246 @@ router.post('/login-local', async (req, res) => {
     }
 });
 
-// 2. List Tournaments
+// 2. List Active Child Seasons (or Parent Tournaments with Seasons)
 router.get('/tournaments', protect, async (req, res) => {
     try {
-        const tournaments = await Tournament.find({ status: { $in: ['OPEN', 'ACTIVE', 'RUNNING'] } }).lean();
+        const seasons = await Season.find({ status: { $in: ['OPEN', 'ACTIVE', 'RUNNING'] } })
+            .populate('tournamentId', 'name slug logo status')
+            .sort({ seasonNumber: 1, createdAt: 1 })
+            .lean();
 
-        // Find user assignments
         const assignments = await TournamentUser.find({ user: req.user.userId }).lean();
-        const assignedTournamentIds = new Map(assignments.map(a => [a.tournament.toString(), a.teamCode]));
+        const assignedBySeason = new Map();
+        for (const a of assignments) {
+            const key = a.seasonId ? a.seasonId.toString() : a.tournament?.toString();
+            if (key) assignedBySeason.set(key, a.teamCode);
+        }
 
-        const enrichedTournaments = tournaments.map(t => {
-            const teamCode = assignedTournamentIds.get(t._id.toString());
+        const enrichedSeasons = seasons.map(s => {
+            const teamCode = assignedBySeason.get(s._id.toString());
+            const parent = s.tournamentId && typeof s.tournamentId === 'object' ? s.tournamentId : null;
             return {
-                ...t,
-                isJoined: assignedTournamentIds.has(t._id.toString()) && teamCode !== null && teamCode !== undefined,
+                ...s,
+                seasonId: s._id,
+                tournamentId: parent?._id || s.tournamentId || null,
+                parentTournamentName: parent?.name || null,
+                name: parent?.name ? `${parent.name} — ${s.seasonName || `Season ${s.seasonNumber || 1}`}` : (s.seasonName || `Season ${s.seasonNumber || 1}`),
+                season: s.seasonNumber ?? s.season ?? 1,
+                isJoined: assignedBySeason.has(s._id.toString()) && teamCode !== null && teamCode !== undefined,
                 assignedTeamCode: teamCode || null
             };
         });
 
-        res.json(enrichedTournaments);
+        res.json(enrichedSeasons);
     } catch (err) {
-        res.status(500).json({ message: 'Error fetching tournaments' });
+        res.status(500).json({ message: 'Error fetching seasons' });
     }
 });
 
-// 2.2 Delete Tournament (Season 2+ scoped safe deletion; Season 1 / CLOSED / ARCHIVED blocked)
-router.delete('/tournaments/:id', protect, async (req, res) => {
+// 2.2 Delete Child Season (Scoped safe deletion; Legacy Season 1 / CLOSED / ARCHIVED blocked)
+router.delete(['/seasons/:id', '/tournaments/:id'], protect, async (req, res) => {
     if (req.user.role !== 'admin') {
-        return res.status(403).json({ message: 'Access Denied: Only admins can delete tournaments.' });
+        return res.status(403).json({ message: 'Access Denied: Only admins can delete seasons.' });
     }
 
     try {
-        const result = await deleteSeasonTournamentSafely(req.params.id, req.user);
-        console.log(`[System] Season ${result.season} Tournament ${result.deletedTournamentId} deleted safely (scoped).`);
-        res.json({ success: true, message: 'Tournament deleted safely without affecting other seasons.', ...result });
+        const result = await deleteSeasonSafely(req.params.id, req.user);
+        console.log(`[System] Season ${result.seasonNumber} (${result.deletedSeasonId}) deleted safely (scoped).`);
+        res.json({
+            success: true,
+            message: 'Season deleted safely without affecting sibling seasons or parent tournament.',
+            ...result
+        });
     } catch (err) {
         if (err instanceof TournamentPolicyError || err instanceof SeasonSeederError) {
             return res.status(err.statusCode).json({ message: err.message });
         }
-        console.error('Delete Tournament Error:', err);
-        res.status(500).json({ message: 'Failed to delete tournament' });
+        console.error('Delete Season Error:', err);
+        res.status(500).json({ message: 'Failed to delete season' });
     }
 });
 
-// 2.5 Create Tournament
-router.post('/create-tournament', protect, async (req, res) => {
-    const { name, accessCode, selectionMode, season, previousTournamentId, retentionConfig } = req.body;
-
-    if (!name || !accessCode) {
-        return res.status(400).json({ message: 'Name and Access Code are required' });
+// 2.5 Create Parent Tournament
+router.post('/parent-tournaments/create', protect, async (req, res) => {
+    if (req.user.role !== 'admin') {
+        return res.status(403).json({ message: 'Access Denied: Only admins can create tournaments.' });
     }
+    try {
+        const tournament = await createParentTournament(req.body, req.user.userId);
+        return res.status(201).json({
+            success: true,
+            message: `Parent tournament "${tournament.name}" created successfully.`,
+            tournament
+        });
+    } catch (err) {
+        if (err instanceof SeasonSeederError) {
+            return res.status(err.statusCode).json({ message: err.message });
+        }
+        console.error('Create Parent Tournament Error:', err);
+        return res.status(500).json({ message: 'Failed to create parent tournament' });
+    }
+});
+
+// 2.6 Create Child Season inside a Parent Tournament
+router.post('/parent-tournaments/:id/seasons/create', protect, async (req, res) => {
+    if (req.user.role !== 'admin') {
+        return res.status(403).json({ message: 'Access Denied: Only admins can create seasons.' });
+    }
+    try {
+        const seasonDoc = await createSeasonUnderTournament(req.params.id, req.body, req.user.userId);
+        return res.status(201).json({
+            success: true,
+            message: `Season ${seasonDoc.seasonNumber} created and seeded successfully.`,
+            season: seasonDoc,
+            tournament: seasonDoc
+        });
+    } catch (err) {
+        if (err instanceof SeasonSeederError) {
+            return res.status(err.statusCode).json({ message: err.message });
+        }
+        console.error('Create Child Season Error:', err);
+        return res.status(500).json({ message: 'Failed to create season' });
+    }
+});
+
+// 2.7 Legacy-compatible Create Route (creates Parent if isParentOnly, Child Season if parentTournamentId passed, or Parent+Child)
+router.post('/create-tournament', protect, async (req, res) => {
+    const {
+        name,
+        seasonName,
+        seasonYear,
+        description,
+        schedules,
+        accessCode,
+        selectionMode,
+        season,
+        seasonNumber,
+        parentTournamentId,
+        previousSeasonId,
+        previousTournamentId,
+        retentionConfig,
+        auctionConfig,
+        isParentOnly
+    } = req.body;
 
     if (req.user.role !== 'admin') {
         return res.status(403).json({ message: 'Access Denied: Only admins can create tournaments.' });
     }
 
     try {
-        if (Number(season || 1) >= 2) {
-            const tournament = await createSeasonTwoPlusTournament(
-                { name, accessCode, selectionMode, season, previousTournamentId, retentionConfig },
-                req.user.userId
-            );
+        if (isParentOnly) {
+            const tournament = await createParentTournament(req.body, req.user.userId);
             return res.status(201).json({ success: true, tournament });
         }
 
-        const tournament = await Tournament.create({
-            name,
-            accessCode,
-            selectionMode: selectionMode || 'USER_CHOICE',
-            createdBy: req.user.userId
-        });
-        res.json({ success: true, tournament });
+        if (parentTournamentId) {
+            const seasonDoc = await createSeasonUnderTournament(
+                parentTournamentId,
+                {
+                    seasonNumber: seasonNumber ?? season ?? 1,
+                    seasonName,
+                    seasonYear,
+                    description,
+                    schedules,
+                    accessCode,
+                    selectionMode,
+                    previousSeasonId: previousSeasonId || previousTournamentId,
+                    retentionConfig,
+                    auctionConfig
+                },
+                req.user.userId
+            );
+            return res.status(201).json({ success: true, season: seasonDoc, tournament: seasonDoc });
+        }
+
+        if (!name) {
+            return res.status(400).json({ message: 'Name is required' });
+        }
+
+        const seasonDoc = await createSeasonTwoPlusTournament(
+            {
+                name,
+                seasonNumber: seasonNumber ?? season ?? 1,
+                seasonName,
+                seasonYear,
+                description,
+                schedules,
+                accessCode,
+                selectionMode,
+                previousSeasonId: previousSeasonId || previousTournamentId,
+                retentionConfig,
+                auctionConfig
+            },
+            req.user.userId
+        );
+        res.status(201).json({ success: true, season: seasonDoc, tournament: seasonDoc });
     } catch (err) {
         if (err instanceof SeasonSeederError) {
             return res.status(err.statusCode).json({ message: err.message });
         }
         console.error(err);
-        res.status(500).json({ message: 'Failed to create tournament' });
+        res.status(500).json({ message: 'Failed to create tournament/season' });
     }
 });
 
-// 3. Join Tournament (Check Code)
-router.post('/tournaments/:id/join', protect, async (req, res) => {
+// Helper: find season membership supporting migrated and legacy flat records
+async function findUserSeasonAssignment(seasonId, userId) {
+    let assignment = await TournamentUser.findOne({ seasonId, user: userId });
+    if (!assignment) {
+        assignment = await TournamentUser.findOne({
+            tournament: seasonId,
+            user: userId,
+            $or: [{ seasonId: { $exists: false } }, { seasonId: null }]
+        });
+    }
+    return assignment;
+}
+
+// 3. Join Season (Check Access Code)
+router.post(['/seasons/:id/join', '/tournaments/:id/join'], protect, async (req, res) => {
     const { accessCode } = req.body;
     try {
-        const tournament = await Tournament.findById(req.params.id);
-        if (!tournament) return res.status(404).json({ message: 'Tournament not found' });
-
+        const ctx = await getSeasonContext(req.params.id);
+        const seasonDoc = ctx.seasonDoc || ctx.tournament;
+        const parentTournamentId = ctx.parentTournamentId || seasonDoc.tournamentId || seasonDoc._id;
         const userId = req.user.userId;
 
-        // Check if user is ALREADY assigned to this tournament/team
-        const existingAssignment = await TournamentUser.findOne({
-            tournament: req.params.id,
-            user: userId
-        });
+        const existingAssignment = await findUserSeasonAssignment(ctx.seasonId, userId);
 
-        // Only enforce access code if the user hasn't joined before
+        const isClosedOrArchived =
+            seasonDoc.status === 'CLOSED' ||
+            seasonDoc.status === 'ARCHIVED' ||
+            seasonDoc.seasonPhase === 'SEASON_ENDED';
+
         if (!existingAssignment) {
-            if (tournament.accessCode !== accessCode) {
+            assertTournamentWritable(seasonDoc, TOURNAMENT_OPERATIONS.TEAM_ASSIGNMENT, {
+                userRole: req.user?.role,
+                adminId: req.user?.userId
+            });
+
+            if (seasonDoc.accessCode !== accessCode) {
                 return res.status(403).json({ message: 'Invalid Access Code' });
             }
 
-            // Register user in tournament lobby
             await TournamentUser.create({
-                tournament: req.params.id,
+                tournament: parentTournamentId,
+                seasonId: ctx.seasonId,
                 user: userId,
-                teamCode: null // Lobby
+                teamCode: null
             });
+        } else if (!existingAssignment.seasonId) {
+            existingAssignment.seasonId = ctx.seasonId;
+            existingAssignment.tournament = parentTournamentId;
+            await existingAssignment.save();
         }
 
         if (existingAssignment && existingAssignment.teamCode) {
-            // GENERATE TOKEN (Same as select-team logic)
             const teamCode = existingAssignment.teamCode;
-            const dbTeam = await Team.findOne({ code: teamCode.toUpperCase() });
+            const dbTeam = await ctx.models.Team.findOne({ ...ctx.scopeFilter, code: teamCode.toUpperCase() });
 
             if (dbTeam) {
-                // Check if they already have an active session, otherwise we should create one.
-                // However, since they are routing to dashboard, we must provide a matching sessionId.
-                let sessionId = dbTeam.activeSessionId;
-                if (!sessionId) {
-                    sessionId = crypto.randomUUID();
+                let sessionId = dbTeam.activeSessionId || crypto.randomUUID();
+                if (!isClosedOrArchived && !dbTeam.activeSessionId) {
                     dbTeam.activeSessionId = sessionId;
                     dbTeam.isLoggedIn = true;
                     dbTeam.lastLoginAt = new Date();
@@ -328,20 +459,22 @@ router.post('/tournaments/:id/join', protect, async (req, res) => {
                 const token = jwt.sign({
                     teamCode: dbTeam.code,
                     role: userRole,
-                    tournamentId: tournament._id,
+                    tournamentId: parentTournamentId,
+                    seasonId: ctx.seasonId,
+                    seasonNumber: ctx.seasonNumber,
                     userId: userId,
-                    sessionId: sessionId
+                    sessionId: sessionId,
+                    readOnly: isClosedOrArchived
                 }, process.env.JWT_SECRET, { expiresIn: '24h' });
 
                 const teamConfig = TEAMS.find(t => t.id === dbTeam.code.toLowerCase()) || {};
-
-                // Fetch username since it's not in the token payload anymore
                 const userDoc = await User.findById(userId);
 
                 return res.json({
                     success: true,
-                    message: 'Access Granted (Auto-Login)',
-                    autoLogin: true,
+                    message: isClosedOrArchived ? 'Read-Only Historical Access Granted' : 'Access Granted (Auto-Login)',
+                    autoLogin: !isClosedOrArchived,
+                    isReadOnly: isClosedOrArchived,
                     token,
                     team: {
                         ...teamConfig,
@@ -350,43 +483,59 @@ router.post('/tournaments/:id/join', protect, async (req, res) => {
                         overseasCount: dbTeam.overseasCount,
                         role: userRole,
                         code: dbTeam.code,
+                        tournamentId: parentTournamentId,
+                        seasonId: ctx.seasonId,
+                        seasonNumber: ctx.seasonNumber,
+                        seasonName: seasonDoc.seasonName || `Season ${ctx.seasonNumber}`,
+                        parentTournamentName: ctx.parentTournament?.name || null,
                         logo: dbTeam.logo,
+                        readOnly: isClosedOrArchived,
                         username: userDoc ? userDoc.username : null
                     }
                 });
             }
         }
 
-        res.json({ success: true, message: 'Access Granted' });
+        res.json({ success: true, message: 'Access Granted', isReadOnly: isClosedOrArchived });
     } catch (err) {
+        if (err instanceof SeasonContextError || err instanceof TournamentPolicyError) {
+            return res.status(err.statusCode).json({ message: err.message });
+        }
         console.error(err);
-        res.status(500).json({ message: 'Error joining tournament' });
+        res.status(500).json({ message: 'Error joining season' });
     }
 });
 
 // 3.5 Admin Assign Team
-router.post('/tournaments/:id/assign-team', protect, async (req, res) => {
+router.post(['/seasons/:id/assign-team', '/tournaments/:id/assign-team'], protect, async (req, res) => {
     const { userId, teamCode } = req.body;
-    const tournamentId = req.params.id;
+    const targetSeasonId = req.params.id;
 
     if (req.user.role !== 'admin') {
         return res.status(403).json({ message: 'Only admins can assign teams' });
     }
 
     try {
-        const ctx = await getSeasonContext(tournamentId);
-        assertTournamentWritable(ctx.tournament, TOURNAMENT_OPERATIONS.TEAM_ASSIGNMENT, {
+        const ctx = await getSeasonContext(targetSeasonId);
+        const seasonDoc = ctx.seasonDoc || ctx.tournament;
+        const parentTournamentId = ctx.parentTournamentId || seasonDoc.tournamentId || ctx.seasonId;
+
+        assertTournamentWritable(seasonDoc, TOURNAMENT_OPERATIONS.TEAM_ASSIGNMENT, {
             userRole: req.user?.role,
             adminId: req.user?.userId,
             adminOverride: req.body?.adminOverride,
             reason: req.body?.reason
         });
 
-        // Update or Create assignment with specific team
-        // We use findOneAndUpdate with upsert to handle both "lobby -> team" and "new -> team"
         await TournamentUser.findOneAndUpdate(
-            { tournament: tournamentId, user: userId },
-            { teamCode: teamCode.toUpperCase() },
+            { seasonId: ctx.seasonId, user: userId },
+            {
+                $set: {
+                    teamCode: teamCode.toUpperCase(),
+                    tournament: parentTournamentId,
+                    seasonId: ctx.seasonId
+                }
+            },
             { upsert: true, new: true, setDefaultsOnInsert: true }
         );
 
@@ -403,45 +552,92 @@ router.post('/tournaments/:id/assign-team', protect, async (req, res) => {
     }
 });
 
-// 3.8 Admin Create Tournament
+// 3.8 Admin Create Tournament / Season (Backward compatible + hierarchical aware)
 router.post('/tournaments/create', protect, async (req, res) => {
     if (req.user.role !== 'admin') {
         return res.status(403).json({ message: 'Only admins can create tournaments' });
     }
 
-    const { name, season, previousTournamentId, retentionConfig, selectionMode } = req.body;
-    if (!name) return res.status(400).json({ message: 'Tournament name is required' });
+    const {
+        name,
+        seasonName,
+        seasonYear,
+        description,
+        schedules,
+        season,
+        seasonNumber,
+        parentTournamentId,
+        previousSeasonId,
+        previousTournamentId,
+        retentionConfig,
+        auctionConfig,
+        selectionMode,
+        accessCode,
+        isParentOnly
+    } = req.body;
 
     try {
-        const generatedAccessCode = Math.random().toString(36).substring(2, 8).toUpperCase();
+        if (isParentOnly) {
+            if (!name) return res.status(400).json({ message: 'Tournament name is required' });
+            const parent = await createParentTournament(req.body, req.user.userId);
+            return res.status(201).json({
+                success: true,
+                message: `Parent tournament "${parent.name}" created successfully`,
+                tournament: parent
+            });
+        }
 
-        if (Number(season || 1) >= 2) {
-            const newTournament = await createSeasonTwoPlusTournament(
+        const resolvedAccessCode = accessCode || Math.random().toString(36).substring(2, 8).toUpperCase();
+
+        if (parentTournamentId) {
+            const seasonDoc = await createSeasonUnderTournament(
+                parentTournamentId,
                 {
-                    name,
-                    accessCode: generatedAccessCode,
+                    seasonNumber: seasonNumber ?? season ?? 1,
+                    seasonName,
+                    seasonYear,
+                    description,
+                    schedules,
+                    accessCode: resolvedAccessCode,
                     selectionMode,
-                    season,
-                    previousTournamentId,
-                    retentionConfig
+                    previousSeasonId: previousSeasonId || previousTournamentId,
+                    retentionConfig,
+                    auctionConfig
                 },
                 req.user.userId
             );
             return res.status(201).json({
                 success: true,
-                message: `Season ${newTournament.season} tournament created and seeded successfully`,
-                tournament: newTournament
+                message: `Season ${seasonDoc.seasonNumber} created and seeded successfully`,
+                season: seasonDoc,
+                tournament: seasonDoc
             });
         }
 
-        const newTournament = new Tournament({
-            name,
-            accessCode: generatedAccessCode,
-            createdBy: req.user.userId,
-            status: 'OPEN'
+        if (!name) return res.status(400).json({ message: 'Tournament name is required' });
+
+        const seasonDoc = await createSeasonTwoPlusTournament(
+            {
+                name,
+                seasonNumber: seasonNumber ?? season ?? 1,
+                seasonName,
+                seasonYear,
+                description,
+                schedules,
+                accessCode: resolvedAccessCode,
+                selectionMode,
+                previousSeasonId: previousSeasonId || previousTournamentId,
+                retentionConfig,
+                auctionConfig
+            },
+            req.user.userId
+        );
+        return res.status(201).json({
+            success: true,
+            message: `Season ${seasonDoc.seasonNumber} tournament created and seeded successfully`,
+            season: seasonDoc,
+            tournament: seasonDoc
         });
-        await newTournament.save();
-        res.status(201).json({ success: true, message: 'Tournament created successfully', tournament: newTournament });
     } catch (err) {
         if (err instanceof SeasonSeederError) {
             return res.status(err.statusCode).json({ message: err.message });
@@ -452,62 +648,84 @@ router.post('/tournaments/create', protect, async (req, res) => {
 });
 
 // 3.9 Admin Toggle Playing XI Lock
-router.put('/tournaments/:id/lock-playing-xi', protect, async (req, res) => {
-    const tournamentId = req.params.id;
+router.put(['/seasons/:id/lock-playing-xi', '/tournaments/:id/lock-playing-xi'], protect, async (req, res) => {
+    const targetSeasonId = req.params.id;
     if (req.user.role !== 'admin') {
         return res.status(403).json({ message: 'Only admins can toggle the Playing XI lock' });
     }
 
-    const { isPlayingXILocked } = req.body;
+    const { isPlayingXILocked, adminOverride, reason } = req.body;
 
     try {
-        const tournament = await Tournament.findByIdAndUpdate(
-            tournamentId,
+        const ctx = await getSeasonContext(targetSeasonId);
+        const seasonDoc = ctx.seasonDoc || ctx.tournament;
+        assertTournamentWritable(seasonDoc, TOURNAMENT_OPERATIONS.PLAYING_XI, {
+            userRole: req.user?.role,
+            adminId: req.user?.userId,
+            adminOverride: Boolean(adminOverride),
+            reason
+        });
+
+        const updatedSeason = await Season.findByIdAndUpdate(
+            ctx.seasonId,
             { isPlayingXILocked },
             { new: true }
         );
-        if (!tournament) return res.status(404).json({ message: 'Tournament not found' });
 
-        res.json({ success: true, message: `Playing XI is now ${isPlayingXILocked ? 'Locked' : 'Unlocked'}`, isPlayingXILocked: tournament.isPlayingXILocked });
+        res.json({ success: true, message: `Playing XI is now ${isPlayingXILocked ? 'Locked' : 'Unlocked'}`, isPlayingXILocked: updatedSeason.isPlayingXILocked });
     } catch (err) {
+        if (err instanceof SeasonContextError || err instanceof TournamentPolicyError) {
+            return res.status(err.statusCode).json({ message: err.message });
+        }
         console.error(err);
         res.status(500).json({ message: 'Failed to toggle lock status' });
     }
 });
 
 // 3.10 Admin Toggle Captaincy Lock
-router.put('/tournaments/:id/lock-captaincy', protect, async (req, res) => {
-    const tournamentId = req.params.id;
+router.put(['/seasons/:id/lock-captaincy', '/tournaments/:id/lock-captaincy'], protect, async (req, res) => {
+    const targetSeasonId = req.params.id;
     if (req.user.role !== 'admin') {
         return res.status(403).json({ message: 'Only admins can toggle the Captaincy lock' });
     }
 
-    const { isCaptaincyLocked } = req.body;
+    const { isCaptaincyLocked, adminOverride, reason } = req.body;
 
     try {
-        const tournament = await Tournament.findByIdAndUpdate(
-            tournamentId,
+        const ctx = await getSeasonContext(targetSeasonId);
+        const seasonDoc = ctx.seasonDoc || ctx.tournament;
+        assertTournamentWritable(seasonDoc, TOURNAMENT_OPERATIONS.PLAYING_XI, {
+            userRole: req.user?.role,
+            adminId: req.user?.userId,
+            adminOverride: Boolean(adminOverride),
+            reason
+        });
+
+        const updatedSeason = await Season.findByIdAndUpdate(
+            ctx.seasonId,
             { isCaptaincyLocked },
             { new: true }
         );
-        if (!tournament) return res.status(404).json({ message: 'Tournament not found' });
 
-        res.json({ success: true, message: `Captaincy Selection is now ${isCaptaincyLocked ? 'Locked' : 'Unlocked'}`, isCaptaincyLocked: tournament.isCaptaincyLocked });
+        res.json({ success: true, message: `Captaincy Selection is now ${isCaptaincyLocked ? 'Locked' : 'Unlocked'}`, isCaptaincyLocked: updatedSeason.isCaptaincyLocked });
     } catch (err) {
+        if (err instanceof SeasonContextError || err instanceof TournamentPolicyError) {
+            return res.status(err.statusCode).json({ message: err.message });
+        }
         console.error(err);
         res.status(500).json({ message: 'Failed to toggle captaincy lock status' });
     }
 });
 
 // 3.11 Admin Clear All Playing 11
-router.post('/tournaments/:id/clear-all-playing11', protect, async (req, res) => {
+router.post(['/seasons/:id/clear-all-playing11', '/tournaments/:id/clear-all-playing11'], protect, async (req, res) => {
     if (req.user.role !== 'admin') {
         return res.status(403).json({ message: 'Only admins can clear all playing 11' });
     }
 
     try {
         const ctx = await getSeasonContext(req.params.id);
-        assertTournamentWritable(ctx.tournament, TOURNAMENT_OPERATIONS.PLAYING_XI, {
+        assertTournamentWritable(ctx.seasonDoc || ctx.tournament, TOURNAMENT_OPERATIONS.PLAYING_XI, {
             userRole: req.user?.role,
             adminId: req.user?.userId,
             adminOverride: req.body?.adminOverride,
@@ -530,39 +748,46 @@ router.post('/tournaments/:id/clear-all-playing11', protect, async (req, res) =>
     }
 });
 
-// 4. Get Teams Availability for a Tournament
-router.get('/tournaments/:id/teams', protect, async (req, res) => {
-    console.log(`[API] Fetching teams for tournament: ${req.params.id}`);
+// 4. Get Teams Availability for a Season
+router.get(['/seasons/:id/teams', '/tournaments/:id/teams'], protect, async (req, res) => {
+    console.log(`[API] Fetching teams for season: ${req.params.id}`);
     try {
         const ctx = await getSeasonContext(req.params.id);
-        const tournament = ctx.tournament;
-        const tournamentId = ctx.tournamentId;
+        const seasonDoc = ctx.seasonDoc || ctx.tournament;
+        const seasonId = ctx.seasonId;
+        const parentTournamentId = ctx.parentTournamentId || seasonDoc.tournamentId || null;
+
+        const seasonFilter = {
+            $or: [
+                { seasonId },
+                { tournament: seasonId, $or: [{ seasonId: { $exists: false } }, { seasonId: null }] }
+            ]
+        };
 
         const [takenAssignments, dbTeams, userAssignment] = await Promise.all([
             TournamentUser.find({
-                tournament: tournamentId,
+                ...seasonFilter,
                 teamCode: { $ne: null }
             }).populate('user', 'username').lean(),
             ctx.models.Team.find(ctx.scopeFilter).lean(),
-            TournamentUser.findOne({
-                tournament: tournamentId,
-                user: req.user.userId
-            }).lean()
+            findUserSeasonAssignment(seasonId, req.user.userId)
         ]);
 
         const takenTeamMap = new Map(takenAssignments.map(a => [a.teamCode, a.user?.username]));
         const takenTeamCodes = new Set(takenAssignments.map(a => a.teamCode));
-        const dbTeamsMap = new Map(dbTeams.map(t => [t.code, t]));
+        const dbTeamsMap = new Map(dbTeams.map(t => [String(t.code || '').toUpperCase(), t]));
+        const knownCodes = new Set();
 
         const teamsWithStatus = TEAMS.map(team => {
-            const dbTeam = dbTeamsMap.get(team.id.toUpperCase());
+            const upperCode = team.id.toUpperCase();
+            knownCodes.add(upperCode);
+            const dbTeam = dbTeamsMap.get(upperCode);
             return {
                 ...team,
-                isTaken: takenTeamCodes.has(team.id.toUpperCase()),
-                ownerUsername: takenTeamMap.get(team.id.toUpperCase()) || null,
-                isMyTeam: userAssignment?.teamCode === team.id.toUpperCase(),
+                isTaken: takenTeamCodes.has(upperCode),
+                ownerUsername: takenTeamMap.get(upperCode) || null,
+                isMyTeam: userAssignment?.teamCode === upperCode,
                 logo: dbTeam?.logo || null,
-                // Live DB values — override static config defaults
                 budget: dbTeam?.remainingPurse ?? team.budget,
                 remainingPurse: dbTeam?.remainingPurse ?? null,
                 squadSize: dbTeam?.squadSize ?? 0,
@@ -571,12 +796,34 @@ router.get('/tournaments/:id/teams', protect, async (req, res) => {
             };
         });
 
-        // If Admin, also return list of all joined users (for management)
+        for (const dbTeam of dbTeams) {
+            const upperCode = String(dbTeam.code || '').toUpperCase();
+            if (!upperCode || knownCodes.has(upperCode)) continue;
+            teamsWithStatus.push({
+                id: upperCode.toLowerCase(),
+                code: upperCode,
+                name: dbTeam.name || upperCode,
+                primaryColor: '#1e293b',
+                secondaryColor: '#0f172a',
+                textColor: '#ffffff',
+                isTaken: takenTeamCodes.has(upperCode),
+                ownerUsername: takenTeamMap.get(upperCode) || null,
+                isMyTeam: userAssignment?.teamCode === upperCode,
+                logo: dbTeam.logo || null,
+                budget: dbTeam.remainingPurse ?? 120,
+                remainingPurse: dbTeam.remainingPurse ?? null,
+                squadSize: dbTeam.squadSize ?? 0,
+                overseasCount: dbTeam.overseasCount ?? 0,
+                totalSpent: dbTeam.totalSpent ?? 0
+            });
+        }
+
+        // If Admin, also return list of all joined users in this season
         let joinedUsers = [];
         if (req.user.role === 'admin') {
-            const allParticipants = await TournamentUser.find({ tournament: tournamentId }).populate('user', 'username');
+            const allParticipants = await TournamentUser.find(seasonFilter).populate('user', 'username');
             joinedUsers = allParticipants
-                .filter(p => p.user) // Prevent 500 crash if user was deleted
+                .filter(p => p.user)
                 .map(p => ({
                     assignmentId: p._id,
                     userId: p.user._id,
@@ -587,9 +834,14 @@ router.get('/tournaments/:id/teams', protect, async (req, res) => {
 
         res.json({
             teams: teamsWithStatus,
-            selectionMode: tournament?.selectionMode || 'USER_CHOICE',
+            seasonId: String(seasonId),
+            tournamentId: parentTournamentId ? String(parentTournamentId) : null,
+            seasonNumber: ctx.seasonNumber,
+            seasonName: seasonDoc.seasonName || `Season ${ctx.seasonNumber}`,
+            parentTournamentName: ctx.parentTournament?.name || null,
+            selectionMode: seasonDoc?.selectionMode || 'USER_CHOICE',
             joinedUsers,
-            startDashboard: !!(userAssignment && userAssignment.teamCode), // Only auto-start if team is selected
+            startDashboard: !!(userAssignment && userAssignment.teamCode),
             myTeamCode: userAssignment?.teamCode,
             isAdmin: req.user.role === 'admin'
         });
@@ -597,27 +849,30 @@ router.get('/tournaments/:id/teams', protect, async (req, res) => {
         if (err instanceof SeasonContextError || err instanceof TournamentPolicyError) {
             return res.status(err.statusCode).json({ message: err.message });
         }
-        console.error("[API] Error fetching tournament teams:", err);
-        res.status(500).json({ message: 'Error fetching tournament teams' });
+        console.error("[API] Error fetching season teams:", err);
+        res.status(500).json({ message: 'Error fetching season teams' });
     }
 });
 
-// 5. Select Team (The Core Logic)
-router.post('/tournaments/:id/select-team', protect, async (req, res) => {
+// 5. Select Team (Scoped strictly by seasonId)
+router.post(['/seasons/:id/select-team', '/tournaments/:id/select-team'], protect, async (req, res) => {
     const { teamCode } = req.body;
-    const tournamentId = req.params.id;
+    const targetSeasonId = req.params.id;
     const userId = req.user.userId;
 
     if (!teamCode) return res.status(400).json({ message: 'Team Code Required' });
 
     try {
-        const ctx = await getSeasonContext(tournamentId);
-        const tournament = ctx.tournament;
-        const myExistingAssignment = await TournamentUser.findOne({ tournament: tournamentId, user: userId });
-        const isReturningToOwnTeam = myExistingAssignment?.teamCode === teamCode.toUpperCase();
+        const ctx = await getSeasonContext(targetSeasonId);
+        const seasonDoc = ctx.seasonDoc || ctx.tournament;
+        const parentTournamentId = ctx.parentTournamentId || seasonDoc.tournamentId || ctx.seasonId;
+        const upperCode = teamCode.toUpperCase();
+
+        const myExistingAssignment = await findUserSeasonAssignment(ctx.seasonId, userId);
+        const isReturningToOwnTeam = myExistingAssignment?.teamCode === upperCode;
 
         if (!isReturningToOwnTeam) {
-            assertTournamentWritable(tournament, TOURNAMENT_OPERATIONS.TEAM_ASSIGNMENT, {
+            assertTournamentWritable(seasonDoc, TOURNAMENT_OPERATIONS.TEAM_ASSIGNMENT, {
                 userRole: req.user?.role,
                 adminId: req.user?.userId,
                 adminOverride: req.body?.adminOverride,
@@ -626,91 +881,84 @@ router.post('/tournaments/:id/select-team', protect, async (req, res) => {
         }
 
         // Check Selection Mode
-        if (tournament.selectionMode === 'ADMIN_ASSIGN' && req.user.role !== 'admin') {
-            // If User Choice is disabled, user can only "login" if already assigned
-            const myAssignment = await TournamentUser.findOne({ tournament: tournamentId, user: userId });
-            if (!myAssignment || !myAssignment.teamCode) {
+        if (seasonDoc.selectionMode === 'ADMIN_ASSIGN' && req.user.role !== 'admin') {
+            if (!myExistingAssignment || !myExistingAssignment.teamCode) {
                 return res.status(403).json({ message: 'Team selection is locked. Please wait for Admin assignment.' });
             }
-            if (myAssignment.teamCode !== teamCode.toUpperCase()) {
+            if (myExistingAssignment.teamCode !== upperCode) {
                 return res.status(403).json({ message: 'You are assigned to a different team.' });
             }
-            // If matches, allow flow to proceed (it will fall through to logic below which handles re-login)
         }
 
-        // A. Check if Team is Taken in this Tournament
+        // A. Check if Team is Taken in THIS Season
         const existingAssignment = await TournamentUser.findOne({
-            tournament: tournamentId,
-            teamCode: teamCode.toUpperCase()
+            $or: [
+                { seasonId: ctx.seasonId, teamCode: upperCode },
+                { tournament: ctx.seasonId, teamCode: upperCode, $or: [{ seasonId: { $exists: false } }, { seasonId: null }] }
+            ]
         });
 
         if (existingAssignment) {
-            // Check if it's the SAME user (Re-login)
             if (existingAssignment.user.toString() === userId.toString()) {
-                // Same user returning to same team -> Allow login
+                if (!existingAssignment.seasonId) {
+                    existingAssignment.seasonId = ctx.seasonId;
+                    existingAssignment.tournament = parentTournamentId;
+                    await existingAssignment.save();
+                }
             } else {
-                return res.status(409).json({ message: `Team ${teamCode} is already taken by another user.` });
+                return res.status(409).json({ message: `Team ${upperCode} is already taken by another user in this season.` });
             }
         } else {
-            // B. Check if User already has a team in this tournament
-            const userAssignment = await TournamentUser.findOne({
-                tournament: tournamentId,
-                user: userId
-            });
-
-            if (userAssignment && userAssignment.teamCode !== null) {
-                // If user tries to pick a differnt team
-                return res.status(400).json({ message: 'You have already selected a team in this tournament.' });
+            // B. Check if User already has a different team in THIS Season
+            if (myExistingAssignment && myExistingAssignment.teamCode !== null) {
+                return res.status(400).json({ message: 'You have already selected a team in this season.' });
             }
 
-            // C. Create Assignment
+            // C. Create or update Assignment
             await TournamentUser.findOneAndUpdate(
-                { tournament: tournamentId, user: userId },
-                { teamCode: teamCode.toUpperCase() },
+                { seasonId: ctx.seasonId, user: userId },
+                {
+                    $set: {
+                        teamCode: upperCode,
+                        tournament: parentTournamentId,
+                        seasonId: ctx.seasonId
+                    }
+                },
                 { upsert: true, new: true, setDefaultsOnInsert: true }
             );
         }
 
-        // --- STATELESS LOGIN (Multi-Tournament) ---
-
-        // 1. Fetch Scoped Team (Team for Season 1, SeasonTeam for Season 2+)
-        const dbTeam = await ctx.models.Team.findOne({ ...ctx.scopeFilter, code: teamCode.toUpperCase() });
+        // 1. Fetch Scoped Team (Team for legacy IPL Season 1, SeasonTeam for isolated Seasons)
+        const dbTeam = await ctx.models.Team.findOne({ ...ctx.scopeFilter, code: upperCode });
         if (!dbTeam) return res.status(500).json({ message: 'System Error: Team config missing.' });
 
-        // --- NEW SESSION LOGIC ---
         const sessionId = crypto.randomUUID();
         dbTeam.activeSessionId = sessionId;
         dbTeam.isLoggedIn = true;
         dbTeam.lastLoginAt = new Date();
         await dbTeam.save();
-        // -------------------------
 
-        // 2. Issue Token with Tournament Scope
-        // If the user has 'admin' role in DB, preserve it in the JWT
         const userRole = req.user.role === 'admin' ? 'admin' : 'team';
-
-        // Fetch user for username + firebaseUid
         const userDoc = await User.findById(userId);
 
         const token = jwt.sign({
             teamCode: dbTeam.code,
             role: userRole,
-            tournamentId: tournament._id, // Scope token to tournament
+            tournamentId: parentTournamentId,
+            seasonId: ctx.seasonId,
+            seasonNumber: ctx.seasonNumber,
             userId: userId,
-            sessionId: sessionId, // EMBED SESSION ID
-            firebaseUid: userDoc?.firebaseUid || null // Include for downstream context
+            sessionId: sessionId,
+            firebaseUid: userDoc?.firebaseUid || null
         }, process.env.JWT_SECRET, { expiresIn: '24h' });
 
-        // 4. Return Data expected by Frontend
-        // We find static config for colors etc.
         const teamConfig = TEAMS.find(t => t.id === dbTeam.code.toLowerCase()) || {};
 
-        // userDoc already fetched above
-
-        // 5. Emit Real-time Event
+        // Emit Real-time Event strictly scoped to this season room
         if (req.io) {
-            req.io.emit('tournament:team_taken', {
-                tournamentId,
+            req.io.to(ctx.roomName).emit('tournament:team_taken', {
+                seasonId: String(ctx.seasonId),
+                tournamentId: parentTournamentId ? String(parentTournamentId) : null,
                 teamCode: dbTeam.code,
                 ownerUsername: userDoc ? userDoc.username : null,
                 userId: userId
@@ -719,7 +967,7 @@ router.post('/tournaments/:id/select-team', protect, async (req, res) => {
 
         res.json({
             success: true,
-            token, // The Critical Piece
+            token,
             team: {
                 ...teamConfig,
                 remainingPurse: dbTeam.remainingPurse,
@@ -727,6 +975,11 @@ router.post('/tournaments/:id/select-team', protect, async (req, res) => {
                 overseasCount: dbTeam.overseasCount,
                 role: userRole,
                 code: dbTeam.code,
+                tournamentId: parentTournamentId,
+                seasonId: ctx.seasonId,
+                seasonNumber: ctx.seasonNumber,
+                seasonName: seasonDoc.seasonName || `Season ${ctx.seasonNumber}`,
+                parentTournamentName: ctx.parentTournament?.name || null,
                 logo: dbTeam.logo,
                 username: userDoc ? userDoc.username : null
             }
@@ -739,33 +992,40 @@ router.post('/tournaments/:id/select-team', protect, async (req, res) => {
         console.error("Select Team Error:", err);
         res.status(500).json({
             message: 'Failed to select team',
-            error: err.message, // expose msg
+            error: err.message,
             stack: process.env.NODE_ENV === 'development' ? err.stack : undefined
         });
     }
 });
 
-// 5.5 Unassign Team (Admin Only)
-router.post('/tournaments/:id/unassign-team', firebaseAuth, adminOnly, async (req, res) => {
-    const tournamentId = req.params.id;
+// 5.5 Unassign Team (Admin Only — supports standard app JWT via protect)
+router.post(['/seasons/:id/unassign-team', '/tournaments/:id/unassign-team'], protect, adminOnly, async (req, res) => {
+    const targetSeasonId = req.params.id;
     const { assignmentId, userId } = req.body;
 
     if (!userId && !assignmentId) return res.status(400).json({ message: 'User ID or Assignment ID is required' });
 
     try {
-        const ctx = await getSeasonContext(tournamentId);
-        assertTournamentWritable(ctx.tournament, TOURNAMENT_OPERATIONS.TEAM_ASSIGNMENT, {
+        const ctx = await getSeasonContext(targetSeasonId);
+        const seasonDoc = ctx.seasonDoc || ctx.tournament;
+        assertTournamentWritable(seasonDoc, TOURNAMENT_OPERATIONS.TEAM_ASSIGNMENT, {
             userRole: req.user?.role,
             adminId: req.user?.userId,
             adminOverride: req.body?.adminOverride,
             reason: req.body?.reason
         });
 
-        console.log(`[API] Unassigning team. Tournament: ${tournamentId}, AssignmentId: ${assignmentId}, UserId: ${userId}`);
+        console.log(`[API] Unassigning team. Season: ${ctx.seasonId}, AssignmentId: ${assignmentId}, UserId: ${userId}`);
 
         const query = assignmentId
             ? { _id: assignmentId }
-            : { tournament: tournamentId, user: userId };
+            : {
+                user: userId,
+                $or: [
+                    { seasonId: ctx.seasonId },
+                    { tournament: ctx.seasonId, $or: [{ seasonId: { $exists: false } }, { seasonId: null }] }
+                ]
+            };
 
         const assignment = await TournamentUser.findOneAndUpdate(
             query,
@@ -775,13 +1035,13 @@ router.post('/tournaments/:id/unassign-team', firebaseAuth, adminOnly, async (re
 
         if (!assignment) {
             console.error(`[API] Unassign Failed: Document not found for query`, query);
-            return res.status(404).json({ message: 'User assignment not found in this tournament.' });
+            return res.status(404).json({ message: 'User assignment not found in this season.' });
         }
 
-        // Emit Socket event so active clients in this tournament room drop the user from the team slot
         if (req.io) {
-            req.io.to(`tournament:${tournamentId}`).emit('tournament:team_freed', {
-                tournamentId,
+            req.io.to(ctx.roomName).emit('tournament:team_freed', {
+                seasonId: String(ctx.seasonId),
+                tournamentId: ctx.parentTournamentId ? String(ctx.parentTournamentId) : null,
                 userId: userId
             });
         }
@@ -797,28 +1057,29 @@ router.post('/tournaments/:id/unassign-team', firebaseAuth, adminOnly, async (re
 });
 
 // 5.5 Watch Auction (Spectator Mode)
-router.post('/tournaments/:id/watch', protect, async (req, res) => {
-    const tournamentId = req.params.id;
+router.post(['/seasons/:id/watch', '/tournaments/:id/watch'], protect, async (req, res) => {
+    const targetSeasonId = req.params.id;
     const userId = req.user.userId || null;
 
     try {
-        const ctx = await getSeasonContext(tournamentId);
-        const tournament = ctx.tournament;
+        const ctx = await getSeasonContext(targetSeasonId);
+        const seasonDoc = ctx.seasonDoc || ctx.tournament;
+        const parentTournamentId = ctx.parentTournamentId || seasonDoc.tournamentId || ctx.seasonId;
 
-        // Spectator mode is read-only; validate tournament readability without requiring a team assignment
-        assertTournamentWritable(tournament, TOURNAMENT_OPERATIONS.READ, {
+        assertTournamentWritable(seasonDoc, TOURNAMENT_OPERATIONS.READ, {
             userRole: req.user?.role,
             adminId: req.user?.userId,
             adminOverride: req.body?.adminOverride,
             reason: req.body?.reason
         });
 
-        // Issue Spectator Token scoped to this tournament
         const sessionId = crypto.randomUUID();
         const token = jwt.sign({
             teamCode: 'spectator',
             role: 'spectator',
-            tournamentId: tournament._id,
+            tournamentId: parentTournamentId,
+            seasonId: ctx.seasonId,
+            seasonNumber: ctx.seasonNumber,
             userId: userId,
             sessionId: sessionId
         }, process.env.JWT_SECRET, { expiresIn: '24h' });
@@ -832,7 +1093,11 @@ router.post('/tournaments/:id/watch', protect, async (req, res) => {
                 name: 'Spectator',
                 role: 'spectator',
                 code: 'spectator',
-                tournamentId: tournament._id,
+                tournamentId: parentTournamentId,
+                seasonId: ctx.seasonId,
+                seasonNumber: ctx.seasonNumber,
+                seasonName: seasonDoc.seasonName || `Season ${ctx.seasonNumber}`,
+                parentTournamentName: ctx.parentTournament?.name || null,
                 remainingPurse: 0,
                 squadSize: 0,
                 overseasCount: 0,
@@ -861,6 +1126,7 @@ router.post('/admin/login', protect, async (req, res) => {
             teamCode: 'admin',
             role: 'admin',
             tournamentId: null,
+            seasonId: null,
             sessionId,
             userId: req.user.userId,
             firebaseUid: req.user.firebaseUid || null
@@ -911,33 +1177,33 @@ const validateBattingPositionRules = (player, position) => {
 };
 
 // 7. Save Playing XI
-router.post('/tournaments/:id/playing11', protect, async (req, res) => {
-    const { playerIds, captainId, viceCaptainId } = req.body; // updated payload structure: either Array from legacy or Object { players, captainId, viceCaptainId }
+router.post(['/seasons/:id/playing11', '/tournaments/:id/playing11'], protect, async (req, res) => {
+    const { playerIds, captainId, viceCaptainId } = req.body;
     let itemsToProcess = [];
     let selectedCaptain = null;
     let selectedViceCaptain = null;
 
-    const tournamentId = req.params.id;
+    const targetSeasonId = req.params.id;
     const userId = req.user.userId;
 
     try {
-        const ctx = await getSeasonContext(tournamentId);
-        const tournament = ctx.tournament;
-        assertTournamentWritable(tournament, TOURNAMENT_OPERATIONS.PLAYING_XI, {
+        const ctx = await getSeasonContext(targetSeasonId);
+        const seasonDoc = ctx.seasonDoc || ctx.tournament;
+        assertTournamentWritable(seasonDoc, TOURNAMENT_OPERATIONS.PLAYING_XI, {
             userRole: req.user?.role,
             adminId: req.user?.userId,
             adminOverride: req.body?.adminOverride,
             reason: req.body?.reason
         });
 
-        if (tournament.isPlayingXILocked) {
+        if (seasonDoc.isPlayingXILocked) {
             return res.status(403).json({ message: 'Playing XI submissions are locked by the Admin.' });
         }
 
-        // 1. Get User's Team in this Tournament
-        const userAssignment = await TournamentUser.findOne({ tournament: tournamentId, user: userId });
+        // 1. Get User's Team in this Season
+        const userAssignment = await findUserSeasonAssignment(ctx.seasonId, userId);
         if (!userAssignment || !userAssignment.teamCode) {
-            return res.status(403).json({ message: 'You do not have a team in this tournament.' });
+            return res.status(403).json({ message: 'You do not have a team in this season.' });
         }
 
         // 2. Fetch Scoped Team PRIOR to validation
@@ -1018,7 +1284,7 @@ router.post('/tournaments/:id/playing11', protect, async (req, res) => {
         // 5. Check Captain and Vice-Captain if provided
 
         // Captaincy Lock Logic: If Captaincy is locked, Force Overwrite payload values with Team DB values
-        if (tournament.isCaptaincyLocked) {
+        if ((ctx.seasonDoc || ctx.tournament)?.isCaptaincyLocked) {
             selectedCaptain = team.captain;
             selectedViceCaptain = team.viceCaptain;
         }
@@ -1080,13 +1346,13 @@ router.post('/tournaments/:id/playing11', protect, async (req, res) => {
 });
 
 // 8. Get Playing XI (or Squad with status)
-router.get('/tournaments/:id/my-squad', protect, async (req, res) => {
-    const tournamentId = req.params.id;
+router.get(['/seasons/:id/my-squad', '/tournaments/:id/my-squad'], protect, async (req, res) => {
+    const targetSeasonId = req.params.id;
     const userId = req.user.userId;
 
     try {
-        const ctx = await getSeasonContext(tournamentId);
-        const userAssignment = await TournamentUser.findOne({ tournament: tournamentId, user: userId });
+        const ctx = await getSeasonContext(targetSeasonId);
+        const userAssignment = await findUserSeasonAssignment(ctx.seasonId, userId);
         if (!userAssignment || !userAssignment.teamCode) {
             return res.status(403).json({ message: 'No team assigned.' });
         }
@@ -1102,10 +1368,12 @@ router.get('/tournaments/:id/my-squad', protect, async (req, res) => {
 
         const hydratedPlayers = (team.playersBought || []).map(hydrateSeasonPlayer);
         const hydratedPlaying11 = (team.playing11 || []).map(hydrateSeasonPlayer);
-        const scoringSummary = await getTeamScoringSummary(team, ctx.tournament, ctx);
+        const scoringSummary = await getTeamScoringSummary(team, ctx.seasonDoc || ctx.tournament, ctx);
 
         res.json({
             success: true,
+            seasonId: String(ctx.seasonId),
+            tournamentId: ctx.parentTournamentId ? String(ctx.parentTournamentId) : null,
             season: ctx.season,
             players: hydratedPlayers,
             playing11: hydratedPlaying11,
@@ -1125,11 +1393,12 @@ router.get('/tournaments/:id/my-squad', protect, async (req, res) => {
 });
 
 // 9. Public Squad View (For "View Other Team")
-router.get('/tournaments/:id/teams/:teamCode/squad', protect, async (req, res) => {
-    const { teamCode, id: tournamentId } = req.params;
+router.get(['/seasons/:id/teams/:teamCode/squad', '/tournaments/:id/teams/:teamCode/squad'], protect, async (req, res) => {
+    const { teamCode, id: targetSeasonId } = req.params;
 
     try {
-        const ctx = await getSeasonContext(tournamentId);
+        const ctx = await getSeasonContext(targetSeasonId);
+        const seasonDoc = ctx.seasonDoc || ctx.tournament;
         const teamQuery = ctx.models.Team.findOne({ ...ctx.scopeFilter, code: teamCode.toUpperCase() });
         const team = ctx.isSeasonOne
             ? await teamQuery.populate('playersBought').populate('playing11')
@@ -1141,18 +1410,20 @@ router.get('/tournaments/:id/teams/:teamCode/squad', protect, async (req, res) =
 
         const hydratedPlayers = (team.playersBought || []).map(hydrateSeasonPlayer);
         const hydratedPlaying11 = (team.playing11 || []).map(hydrateSeasonPlayer);
-        const scoringSummary = await getTeamScoringSummary(team, ctx.tournament, ctx);
+        const scoringSummary = await getTeamScoringSummary(team, seasonDoc, ctx);
 
         res.json({
             success: true,
+            seasonId: String(ctx.seasonId),
+            tournamentId: ctx.parentTournamentId ? String(ctx.parentTournamentId) : null,
             season: ctx.season,
             players: hydratedPlayers,
             playing11: hydratedPlaying11,
             captain: team.captain,
             viceCaptain: team.viceCaptain,
             teamCode: team.code,
-            isPlayingXILocked: ctx.tournament?.isPlayingXILocked || false,
-            isCaptaincyLocked: ctx.tournament?.isCaptaincyLocked || false,
+            isPlayingXILocked: seasonDoc?.isPlayingXILocked || false,
+            isCaptaincyLocked: seasonDoc?.isCaptaincyLocked || false,
             scoring: scoringSummary
         });
     } catch (err) {
@@ -1165,9 +1436,12 @@ router.get('/tournaments/:id/teams/:teamCode/squad', protect, async (req, res) =
 });
 
 // 10. Points Table
-router.get('/tournaments/:id/points-table', protect, teamController.getPointsTable);
+router.get(['/seasons/:id/points-table', '/tournaments/:id/points-table'], protect, teamController.getPointsTable);
 
 // 11. Season 2+ Retention & RTM Routes
 router.use('/', retentionRtmRoutes);
+
+// 12. Multi-Season Lifecycle, Match Status & User Season Management Routes
+router.use('/', seasonManagementRoutes);
 
 export default router;

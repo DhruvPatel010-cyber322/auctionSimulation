@@ -7,12 +7,12 @@ import {
     removeRetentionPlayer
 } from '../services/api';
 
-function decodeTournamentId() {
+function decodeSeasonId() {
     try {
         const token = localStorage.getItem('token');
         if (!token) return null;
         const payload = JSON.parse(atob(token.split('.')[1]));
-        return payload.tournamentId || null;
+        return payload.seasonId || payload.tournamentId || null;
     } catch {
         return null;
     }
@@ -20,7 +20,7 @@ function decodeTournamentId() {
 
 const RetentionPage = () => {
     const { socket } = useSocket();
-    const tournamentId = decodeTournamentId();
+    const seasonId = decodeSeasonId();
 
     const [loading, setLoading] = useState(true);
     const [busyId, setBusyId] = useState(null);
@@ -29,29 +29,29 @@ const RetentionPage = () => {
     const [state, setState] = useState(null);
 
     const loadRetention = useCallback(async () => {
-        if (!tournamentId) {
+        if (!seasonId) {
             setLoading(false);
-            setError('Retention is only available inside a Season 2+ tournament session.');
+            setError('Retention is only available inside a Season 2+ session.');
             return;
         }
         setLoading(true);
         setError('');
         try {
-            const data = await getMyTeamRetention(tournamentId);
+            const data = await getMyTeamRetention(seasonId);
             setState(data);
         } catch (err) {
             setError(err.response?.data?.message || err.message || 'Failed to load retention state.');
         } finally {
             setLoading(false);
         }
-    }, [tournamentId]);
+    }, [seasonId]);
 
     useEffect(() => {
         loadRetention();
     }, [loadRetention]);
 
     useEffect(() => {
-        if (!socket || !tournamentId) return;
+        if (!socket || !seasonId) return;
 
         const handleRefresh = () => loadRetention();
         socket.on('retention:updated', handleRefresh);
@@ -65,14 +65,14 @@ const RetentionPage = () => {
             socket.off('rtm:cards_updated', handleRefresh);
             socket.off('connect', handleRefresh);
         };
-    }, [socket, tournamentId, loadRetention]);
+    }, [socket, seasonId, loadRetention]);
 
     const handleSelect = async (seasonPlayerId) => {
         setBusyId(seasonPlayerId);
         setError('');
         setSuccessMsg('');
         try {
-            await selectRetentionPlayer(tournamentId, seasonPlayerId);
+            await selectRetentionPlayer(seasonId, seasonPlayerId);
             setSuccessMsg('Player retained successfully.');
             await loadRetention();
         } catch (err) {
@@ -87,7 +87,7 @@ const RetentionPage = () => {
         setError('');
         setSuccessMsg('');
         try {
-            await removeRetentionPlayer(tournamentId, seasonPlayerId);
+            await removeRetentionPlayer(seasonId, seasonPlayerId);
             setSuccessMsg('Player removed from retention list.');
             await loadRetention();
         } catch (err) {

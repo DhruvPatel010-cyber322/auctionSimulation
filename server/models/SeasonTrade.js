@@ -1,6 +1,12 @@
 import mongoose from 'mongoose';
 
 const seasonTradeSchema = new mongoose.Schema({
+    seasonId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'Season',
+        required: true,
+        index: true
+    },
     tournamentId: {
         type: mongoose.Schema.Types.ObjectId,
         ref: 'Tournament',
@@ -10,7 +16,7 @@ const seasonTradeSchema = new mongoose.Schema({
     season: {
         type: Number,
         required: true,
-        min: 2
+        min: 1
     },
     senderTeam: {
         type: mongoose.Schema.Types.ObjectId,
@@ -39,7 +45,8 @@ const seasonTradeSchema = new mongoose.Schema({
     timestamps: true
 });
 
-seasonTradeSchema.index({ tournamentId: 1, status: 1 });
+seasonTradeSchema.index({ seasonId: 1, status: 1 });
+seasonTradeSchema.index({ tournamentId: 1, seasonId: 1 });
 
 const SeasonTrade = mongoose.models.SeasonTrade || mongoose.model('SeasonTrade', seasonTradeSchema);
 export default SeasonTrade;

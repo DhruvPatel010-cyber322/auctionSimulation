@@ -11,6 +11,30 @@ export const TOURNAMENT_STATUSES = {
     ARCHIVED: 'ARCHIVED'
 };
 
+export const SEASON_PHASES = {
+    NOT_STARTED: 'NOT_STARTED',
+    RETENTION_STARTED: 'RETENTION_STARTED',
+    RETENTION_ENDED: 'RETENTION_ENDED',
+    AUCTION_STARTED: 'AUCTION_STARTED',
+    AUCTION_ENDED: 'AUCTION_ENDED',
+    TOURNAMENT_UPCOMING: 'TOURNAMENT_UPCOMING',
+    TOURNAMENT_IN_PROGRESS: 'TOURNAMENT_IN_PROGRESS',
+    TOURNAMENT_COMPLETED: 'TOURNAMENT_COMPLETED',
+    SEASON_ENDED: 'SEASON_ENDED'
+};
+
+export const SEASON_PHASE_TO_LIFECYCLE = {
+    [SEASON_PHASES.NOT_STARTED]: TOURNAMENT_STATUSES.OPEN,
+    [SEASON_PHASES.RETENTION_STARTED]: TOURNAMENT_STATUSES.OPEN,
+    [SEASON_PHASES.RETENTION_ENDED]: TOURNAMENT_STATUSES.OPEN,
+    [SEASON_PHASES.AUCTION_STARTED]: TOURNAMENT_STATUSES.ACTIVE,
+    [SEASON_PHASES.AUCTION_ENDED]: TOURNAMENT_STATUSES.ACTIVE,
+    [SEASON_PHASES.TOURNAMENT_UPCOMING]: TOURNAMENT_STATUSES.RUNNING,
+    [SEASON_PHASES.TOURNAMENT_IN_PROGRESS]: TOURNAMENT_STATUSES.RUNNING,
+    [SEASON_PHASES.TOURNAMENT_COMPLETED]: TOURNAMENT_STATUSES.RUNNING,
+    [SEASON_PHASES.SEASON_ENDED]: TOURNAMENT_STATUSES.CLOSED
+};
+
 export const TOURNAMENT_OPERATIONS = {
     READ: 'READ',
     TEAM_ASSIGNMENT: 'TEAM_ASSIGNMENT',
@@ -22,12 +46,13 @@ export const TOURNAMENT_OPERATIONS = {
     PLAYING_XI: 'PLAYING_XI',
     WEEK_MANAGE: 'WEEK_MANAGE',
     LIVE_SYNC: 'LIVE_SYNC',
+    SEASON_METADATA: 'SEASON_METADATA',
     DELETE_TOURNAMENT: 'DELETE_TOURNAMENT'
 };
 
 const ALLOWED_STATUS_BY_OPERATION = {
     [TOURNAMENT_OPERATIONS.READ]: new Set(['OPEN', 'ACTIVE', 'RUNNING', 'CLOSED', 'ARCHIVED']),
-    [TOURNAMENT_OPERATIONS.TEAM_ASSIGNMENT]: new Set(['OPEN']),
+    [TOURNAMENT_OPERATIONS.TEAM_ASSIGNMENT]: new Set(['OPEN', 'ACTIVE']),
     [TOURNAMENT_OPERATIONS.RETENTION_CONFIG]: new Set(['OPEN']),
     [TOURNAMENT_OPERATIONS.RETENTION_SELECT]: new Set(['OPEN']),
     [TOURNAMENT_OPERATIONS.AUCTION_BID]: new Set(['ACTIVE', 'RUNNING']),
@@ -36,6 +61,7 @@ const ALLOWED_STATUS_BY_OPERATION = {
     [TOURNAMENT_OPERATIONS.PLAYING_XI]: new Set(['ACTIVE', 'RUNNING']),
     [TOURNAMENT_OPERATIONS.WEEK_MANAGE]: new Set(['ACTIVE', 'RUNNING']),
     [TOURNAMENT_OPERATIONS.LIVE_SYNC]: new Set(['ACTIVE', 'RUNNING']),
+    [TOURNAMENT_OPERATIONS.SEASON_METADATA]: new Set(['OPEN', 'ACTIVE', 'RUNNING']),
     [TOURNAMENT_OPERATIONS.DELETE_TOURNAMENT]: new Set(['OPEN', 'ACTIVE'])
 };
 
@@ -52,17 +78,20 @@ export class TournamentPolicyError extends Error {
  * Supports controlled admin overrides ONLY on CLOSED/ARCHIVED tournaments
  * when `userRole === 'admin'`, `adminOverride === true`, and a non-empty `reason` is provided.
  */
-export function assertTournamentWritable(tournament, operation, options = {}) {
-    if (!tournament) {
-        throw new TournamentPolicyError('Tournament not found.', 404);
+export function assertTournamentWritable(seasonOrTournament, operation, options = {}) {
+    if (!seasonOrTournament) {
+        throw new TournamentPolicyError('Season or tournament not found.', 404);
     }
 
-    const season = Number(tournament.season || 1);
-    const status = tournament.status || TOURNAMENT_STATUSES.OPEN;
+    const seasonNum = Number(seasonOrTournament.seasonNumber ?? seasonOrTournament.season ?? 1);
+    const status = seasonOrTournament.status || TOURNAMENT_STATUSES.OPEN;
 
-    if (operation === TOURNAMENT_OPERATIONS.DELETE_TOURNAMENT && season < 2) {
+    if (
+        operation === TOURNAMENT_OPERATIONS.DELETE_TOURNAMENT &&
+        (seasonOrTournament.isDefaultLegacy || seasonOrTournament.usesLegacyCollections)
+    ) {
         throw new TournamentPolicyError(
-            'Season 1 tournaments cannot be deleted. Historical Season 1 data must be preserved.',
+            'Legacy Season 1 cannot be deleted. Historical Season 1 data must be preserved.',
             403
         );
     }
@@ -70,7 +99,7 @@ export function assertTournamentWritable(tournament, operation, options = {}) {
     if (
         (operation === TOURNAMENT_OPERATIONS.RETENTION_CONFIG ||
             operation === TOURNAMENT_OPERATIONS.RETENTION_SELECT) &&
-        tournament.retentionLocked
+        seasonOrTournament.retentionLocked
     ) {
         throw new TournamentPolicyError(
             'Retention configuration and selections are locked and immutable.',

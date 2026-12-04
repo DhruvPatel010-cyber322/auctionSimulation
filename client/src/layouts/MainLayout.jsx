@@ -1,18 +1,52 @@
-import React, { useState, useEffect } from 'react';
-import { Outlet, NavLink, Link } from 'react-router-dom';
-import { LayoutDashboard, Gavel, Users, UserCircle, Menu, X, BookOpen, LogOut, Wallet, Shield, Trophy, Check, ArrowLeftRight, ArrowLeft, Zap, Activity, ListOrdered } from 'lucide-react';
+import React, { useState, useEffect, useCallback } from 'react';
+import { Outlet, NavLink, Link, useNavigate } from 'react-router-dom';
+import { LayoutDashboard, Gavel, Users, UserCircle, Menu, X, BookOpen, LogOut, Wallet, Shield, Trophy, Check, ArrowLeftRight, ArrowLeft, Zap, Activity, ListOrdered, Lock } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
-import { getTeams } from '../services/api';
+import { getTeams, getSeasonEntryStatus } from '../services/api';
+import SeasonEndedModal from '../components/SeasonEndedModal';
 
 const MainLayout = () => {
+    const navigate = useNavigate();
     const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
-    const { user: team, logout } = useAuth(); // Map user to team for compatibility
+    const { user: team, logout, refreshUser } = useAuth(); // Map user to team for compatibility
     const { socket } = useSocket();
     const [teamDetails, setTeamDetails] = useState(team);
     const [budget, setBudget] = useState(team?.remainingPurse || team?.budget || 0);
     const [activeUsers, setActiveUsers] = useState([]);
+    const [seasonEntryStatus, setSeasonEntryStatus] = useState(null);
+    const [showEndedModal, setShowEndedModal] = useState(false);
+
+    const activeSeasonId = team?.seasonId || team?.tournamentId || null;
+
+    const checkCurrentSeasonStatus = useCallback(async () => {
+        if (!activeSeasonId) return;
+        try {
+            const res = await getSeasonEntryStatus(activeSeasonId);
+            setSeasonEntryStatus(res);
+            if (res?.shouldShowEndedPopup) {
+                setShowEndedModal(true);
+            }
+        } catch {
+            // Silently ignore if season status check is unavailable
+        }
+    }, [activeSeasonId]);
+
+    useEffect(() => {
+        if (!activeSeasonId) return;
+        let cancelled = false;
+        getSeasonEntryStatus(activeSeasonId)
+            .then((res) => {
+                if (cancelled) return;
+                setSeasonEntryStatus(res);
+                if (res?.shouldShowEndedPopup) {
+                    setShowEndedModal(true);
+                }
+            })
+            .catch(() => {});
+        return () => { cancelled = true; };
+    }, [activeSeasonId]);
 
     // Sync Budget & Fetch Team Details
     useEffect(() => {
@@ -65,10 +99,19 @@ const MainLayout = () => {
                 }
             };
 
+            const handleSeasonEvent = (payload) => {
+                const incomingSeasonId = payload?.seasonId || payload?.tournamentId;
+                if (activeSeasonId && String(incomingSeasonId) === String(activeSeasonId)) {
+                    checkCurrentSeasonStatus();
+                }
+            };
+
             socket.on('auction:state', handleUpdate);
             socket.on('auction:sync', handleUpdate);
             socket.on('team:update', handleTeamUpdate);
             socket.on('users:active_list', handleUserList);
+            socket.on('season:phase_changed', handleSeasonEvent);
+            socket.on('season:ended', handleSeasonEvent);
             // Also Request sync on mount to ensure freshness
             socket.emit('auction:request_sync');
 
@@ -77,9 +120,11 @@ const MainLayout = () => {
                 socket.off('auction:sync', handleUpdate);
                 socket.off('team:update', handleTeamUpdate);
                 socket.off('users:active_list', handleUserList);
+                socket.off('season:phase_changed', handleSeasonEvent);
+                socket.off('season:ended', handleSeasonEvent);
             };
         }
-    }, [socket, team]);
+    }, [socket, team, checkCurrentSeasonStatus]);
 
     // Navigation Items
     const navItems = [
@@ -91,7 +136,7 @@ const MainLayout = () => {
         { name: 'Match Centre', path: '/match-centre', icon: Activity },
         { name: 'Rules', path: '/rules', icon: BookOpen },
         { name: 'Playing XI', path: '/select-playing-xi', icon: Check },
-        ...(team?.tournamentId ? [{ name: 'Retention', path: '/retention', icon: Shield }] : []),
+        ...(activeSeasonId ? [{ name: 'Retention', path: '/retention', icon: Shield }] : []),
         { name: 'Points Table', path: '/points-table', icon: ListOrdered },
         { name: 'Player Points', path: '/player-points', icon: Zap },
         { name: 'Main Menu', path: '/main-menu', icon: ArrowLeft },
@@ -106,8 +151,10 @@ const MainLayout = () => {
         return now < expirationDate;
     };
 
-    // Add Switch Tournament as a utility item
-    navItems.push({ name: 'Switch Tournament', path: '/tournaments', icon: Trophy, hidden: true });
+    // Always allow users to revisit the permanent Season Selection page
+    navItems.push({ name: 'Seasons', path: '/tournaments', icon: Trophy });
+
+    const isReadOnlySeason = Boolean(seasonEntryStatus?.isReadOnly || team?.readOnly);
 
     return (
         <div className="min-h-screen bg-gray-50 flex flex-col md:flex-row font-sans text-gray-900">
@@ -211,9 +258,55 @@ const MainLayout = () => {
                 </header>
 
                 <div className="flex-1 overflow-y-auto p-4 md:p-8 pb-24">
+                    {isReadOnlySeason && (
+                        <div className="mb-4 px-4 py-3 rounded-2xl bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-3 text-amber-900 text-xs">
+                            <div className="flex items-center gap-2 font-bold">
+                                <Lock size={15} className="text-amber-600 shrink-0" />
+                                <span>
+                                    Read-Only Historical Season — {seasonEntryStatus?.parentTournament?.name || seasonEntryStatus?.tournament?.parentTournamentName || seasonEntryStatus?.tournament?.name || 'Tournament'} ({seasonEntryStatus?.tournament?.seasonName || `Season ${seasonEntryStatus?.tournament?.seasonNumber || seasonEntryStatus?.tournament?.season || 1}`}) has officially ended. Historical squads, points, auction results, and leaderboards remain preserved.
+                                </span>
+                            </div>
+                            <Link
+                                to={seasonEntryStatus?.parentTournament?._id ? `/tournaments/${seasonEntryStatus.parentTournament._id}/seasons` : '/tournaments'}
+                                className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold transition-colors"
+                            >
+                                Switch Season
+                            </Link>
+                        </div>
+                    )}
                     <Outlet />
                 </div>
             </main>
+
+            {showEndedModal && seasonEntryStatus?.tournament && (
+                <SeasonEndedModal
+                    tournament={seasonEntryStatus.tournament}
+                    parentTournament={seasonEntryStatus.parentTournament}
+                    nextSeason={seasonEntryStatus.nextSeason}
+                    onEnterNewSeason={(res) => {
+                        setShowEndedModal(false);
+                        const nextSeason = res?.nextSeason;
+                        if (!nextSeason) return;
+                        if (res.nextSeasonJoined) {
+                            navigate(`/seasons/${nextSeason._id}/teams`);
+                        } else if (nextSeason.tournamentId || seasonEntryStatus?.parentTournament?._id) {
+                            const parentId = nextSeason.tournamentId || seasonEntryStatus.parentTournament._id;
+                            navigate(`/tournaments/${parentId}/seasons?select=${nextSeason._id}`);
+                        } else {
+                            navigate(`/tournaments?select=${nextSeason._id}`);
+                        }
+                    }}
+                    onViewPreviousSeason={(promptRes, histRes) => {
+                        setShowEndedModal(false);
+                        if (histRes?.token && histRes?.team) {
+                            localStorage.setItem('token', histRes.token);
+                            localStorage.setItem('user', JSON.stringify(histRes.team));
+                            refreshUser?.();
+                        }
+                        checkCurrentSeasonStatus();
+                    }}
+                />
+            )}
 
             {/* Mobile Bottom Navigation */}
             {(() => {

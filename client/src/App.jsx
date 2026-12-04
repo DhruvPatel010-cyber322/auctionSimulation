@@ -19,6 +19,8 @@ import TradePage from './pages/TradePage';
 import MatchCentrePage from './pages/MatchCentrePage';
 import ProfilePage from './pages/ProfilePage';
 import AdminPage from './pages/AdminPage';
+import AdminTournamentSeasonsPage from './pages/AdminTournamentSeasonsPage';
+import ManageSeasonPage from './pages/ManageSeasonPage';
 import ErrorBoundary from './components/ErrorBoundary';
 import RequireAuth from './components/RequireAuth';
 import RequireAdmin from './components/RequireAdmin';
@@ -44,10 +46,15 @@ function App() {
               <Route path="/email-login" element={<EmailLoginPage />} />
               <Route path="/main-menu" element={<MainMenuPage />} />
               <Route path="/tournaments" element={<TournamentSelectPage />} />
+              <Route path="/tournaments/:tournamentId/seasons" element={<TournamentSelectPage />} />
               <Route path="/tournaments/:id/teams" element={<TournamentTeamSelector />} />
+              <Route path="/seasons/:id/teams" element={<TournamentTeamSelector />} />
               <Route path="/login" element={<LoginPage />} />
 
               <Route path="/admin" element={<RequireAdmin><AdminPage /></RequireAdmin>} />
+              <Route path="/admin/tournaments/:id/seasons" element={<RequireAdmin><AdminTournamentSeasonsPage /></RequireAdmin>} />
+              <Route path="/admin/seasons/:id" element={<RequireAdmin><ManageSeasonPage /></RequireAdmin>} />
+              <Route path="/admin/tournaments/:id/season" element={<RequireAdmin><ManageSeasonPage /></RequireAdmin>} />
 
               {/* Protected Routes */}
               <Route element={<RequireAuth />}>

@@ -33,6 +33,8 @@ export const AuthProvider = ({ children }) => {
                     ...parsedUser,
                     teamCode: payload.teamCode || parsedUser.teamCode || null,
                     tournamentId: payload.tournamentId || parsedUser.tournamentId || null,
+                    seasonId: payload.seasonId || parsedUser.seasonId || null,
+                    seasonNumber: payload.seasonNumber ?? parsedUser.seasonNumber ?? null,
                     sessionId: payload.sessionId || parsedUser.sessionId || null,
                     role: payload.role || parsedUser.role || 'user',
                     firebaseUid: payload.firebaseUid || parsedUser.firebaseUid || null
@@ -70,6 +72,8 @@ export const AuthProvider = ({ children }) => {
                             ...parsedUser,
                             teamCode: payload.teamCode || parsedUser.teamCode || null,
                             tournamentId: payload.tournamentId || parsedUser.tournamentId || null,
+                            seasonId: payload.seasonId || parsedUser.seasonId || null,
+                            seasonNumber: payload.seasonNumber ?? parsedUser.seasonNumber ?? null,
                             sessionId: payload.sessionId || parsedUser.sessionId || null,
                             role: payload.role || parsedUser.role || 'user',
                             firebaseUid: payload.firebaseUid || parsedUser.firebaseUid || null

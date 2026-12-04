@@ -16,6 +16,8 @@ export const protect = async (req, res, next) => {
           role: decoded.role,
           teamCode: decoded.teamCode || null,
           tournamentId: decoded.tournamentId || null,
+          seasonId: decoded.seasonId || null,
+          seasonNumber: decoded.seasonNumber ?? null,
           sessionId: decoded.sessionId || null,
           firebaseUid: decoded.firebaseUid || null
         };
@@ -33,6 +35,8 @@ export const protect = async (req, res, next) => {
           role: decoded.role,
           teamCode: null,
           tournamentId: decoded.tournamentId || null,
+          seasonId: decoded.seasonId || null,
+          seasonNumber: decoded.seasonNumber ?? null,
           sessionId: decoded.sessionId || null,
           firebaseUid: decoded.firebaseUid || null
         };
@@ -41,25 +45,28 @@ export const protect = async (req, res, next) => {
       }
 
       const normalizedCode = teamCode.toUpperCase();
+
+      // Multi-Tournament / Multi-Season flow: seasonId or tournamentId in JWT means session is scoped — skip legacy sessionId & legacy IPL Team lookup
+      if (decoded.seasonId || decoded.tournamentId) {
+        req.user = {
+          userId: decoded.userId || null,
+          role: decoded.role,
+          teamCode: normalizedCode,
+          tournamentId: decoded.tournamentId || null,
+          seasonId: decoded.seasonId || null,
+          seasonNumber: decoded.seasonNumber ?? null,
+          sessionId: decoded.sessionId || null,
+          firebaseUid: decoded.firebaseUid || null
+        };
+        console.log('[Protect] REQ.USER (season/tournament):', req.user);
+        return next();
+      }
+
       const team = await Team.findOne({ code: normalizedCode });
 
       if (!team) {
         console.error(`[Protect] Team not found for code: ${normalizedCode}`);
         return res.status(401).json({ message: 'Team not found', forceLogout: true });
-      }
-
-      // Multi-Tournament flow: tournamentId in JWT means session is scoped — skip legacy sessionId check
-      if (decoded.tournamentId) {
-        req.user = {
-          userId: decoded.userId || null,
-          role: decoded.role,
-          teamCode: normalizedCode,
-          tournamentId: decoded.tournamentId,
-          sessionId: decoded.sessionId || null,
-          firebaseUid: decoded.firebaseUid || null
-        };
-        console.log('[Protect] REQ.USER (tournament):', req.user);
-        return next();
       }
 
       // Legacy: validate sessionId against DB
@@ -75,6 +82,8 @@ export const protect = async (req, res, next) => {
         role: decoded.role,
         teamCode: normalizedCode,
         tournamentId: decoded.tournamentId || null,
+        seasonId: decoded.seasonId || null,
+        seasonNumber: decoded.seasonNumber ?? null,
         sessionId: decoded.sessionId || null,
         firebaseUid: decoded.firebaseUid || null
       };

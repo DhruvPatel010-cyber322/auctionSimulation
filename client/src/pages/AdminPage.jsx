@@ -1,18 +1,21 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useSocket } from '../context/SocketContext';
 import { useAuth } from '../context/AuthContext';
-import { Shield, Play, RotateCcw, Lock, AlertTriangle, Users, Trophy, Edit2, Check, X as XIcon, ChevronDown, ChevronUp } from 'lucide-react';
-import { controlTimer, endTurn, nextPlayer, getPlayers, requeuePlayer, toggleTradingWindow, adminStartWeek, adminFinalizeWeek } from '../services/api';
+import { Shield, Play, RotateCcw, Lock, AlertTriangle, Users, Trophy, Edit2, Check, X as XIcon, ChevronDown, ChevronUp, Eye, Settings, Radio } from 'lucide-react';
+import { controlTimer, endTurn, nextPlayer, getPlayers, requeuePlayer, toggleTradingWindow, adminStartWeek, adminFinalizeWeek, getAdminParentTournamentsOverview, createAdminParentTournament } from '../services/api';
 import { toCr } from '../utils/formatCurrency';
 import TeamSelector from '../components/TeamSelector';
 import { cn } from '../lib/utils';
 
 import { API_BASE_URL as API_URL } from '../config';
 import AdminRetentionPanel from '../components/AdminRetentionPanel';
+import EditParentTournamentModal from '../components/EditParentTournamentModal';
+import { getSeasonPhaseMeta, LIFECYCLE_BADGE_CLASSES, formatDisplayDate } from '../utils/seasonStatus';
 
-import { Navigate } from 'react-router-dom';
+import { Navigate, useNavigate } from 'react-router-dom';
 
 const AdminPage = () => {
+    const navigate = useNavigate();
     const { socket } = useSocket();
     const { logout, user } = useAuth();
 
@@ -34,23 +37,25 @@ const AdminPage = () => {
     const [sellTeamId, setSellTeamId] = useState('');
     const [sellAmount, setSellAmount] = useState('');
 
-    // --- NEW: TOURNAMENT MANAGEMENT STATE ---
-    const [tournaments, setTournaments] = useState([]);
+    // --- NEW: HIERARCHICAL PARENT TOURNAMENT & CHILD SEASON STATE ---
+    const [parentTournaments, setParentTournaments] = useState([]);
+    const [tournaments, setTournaments] = useState([]); // Flattened child seasons for operational controls
     const [selectedTournamentId, setSelectedTournamentId] = useState('');
     const selectedTournament = tournaments.find(t => t._id === selectedTournamentId) || null;
     const [tournamentUsers, setTournamentUsers] = useState([]);
-    const [isManagingTournament, setIsManagingTournament] = useState(false); // Toggle visibility
+    const [isManagingTournament, setIsManagingTournament] = useState(false);
 
-    // Create Tournament State
+    // Create Parent Tournament State
     const [newTournamentName, setNewTournamentName] = useState('');
-    const [newTournamentSeason, setNewTournamentSeason] = useState('1');
-    const [previousTournamentId, setPreviousTournamentId] = useState('');
-    const [createMaxRetentions, setCreateMaxRetentions] = useState('');
-    const [createBaseRtmCards, setCreateBaseRtmCards] = useState('');
-    const [createPricingMode, setCreatePricingMode] = useState('');
-    const [createSlotPrices, setCreateSlotPrices] = useState([]);
+    const [newTournamentDescription, setNewTournamentDescription] = useState('');
+    const [newDefaultPurse, setNewDefaultPurse] = useState('120');
+    const [newDefaultSelectionMode, setNewDefaultSelectionMode] = useState('USER_CHOICE');
     const [createTournamentError, setCreateTournamentError] = useState('');
     const [isCreatingTournament, setIsCreatingTournament] = useState(false);
+
+    // Parent Tournament Modals
+    const [editingParentTournament, setEditingParentTournament] = useState(null);
+    const [viewingParentTournament, setViewingParentTournament] = useState(null);
 
     // Sync State
     const [isSyncing, setIsSyncing] = useState(false);
@@ -66,74 +71,29 @@ const AdminPage = () => {
         e.preventDefault();
         if (!newTournamentName.trim()) return;
         setCreateTournamentError('');
-
-        const seasonNum = Number(newTournamentSeason);
-        const payload = { name: newTournamentName.trim(), season: seasonNum };
-
-        if (seasonNum >= 2) {
-            const maxRet = Number(createMaxRetentions);
-            const baseRtm = Number(createBaseRtmCards);
-            if (!Number.isInteger(maxRet) || maxRet < 0) {
-                return setCreateTournamentError('Max retentions must be a non-negative integer.');
-            }
-            if (!Number.isInteger(baseRtm) || baseRtm < 0) {
-                return setCreateTournamentError('Base RTM cards must be a non-negative integer.');
-            }
-            if (createPricingMode !== 'PREDEFINED_SLOTS' && createPricingMode !== 'PREVIOUS_PRICE') {
-                return setCreateTournamentError('Please select a retention pricing mode.');
-            }
-            let parsedPrices = [];
-            if (createPricingMode === 'PREDEFINED_SLOTS' && maxRet > 0) {
-                if (createSlotPrices.length < maxRet) {
-                    return setCreateTournamentError(`Please enter positive prices for all ${maxRet} retention slots.`);
-                }
-                for (let i = 0; i < maxRet; i++) {
-                    const p = Number(createSlotPrices[i]);
-                    if (!Number.isFinite(p) || p <= 0) {
-                        return setCreateTournamentError(`Slot ${i + 1} price must be greater than 0.`);
-                    }
-                    parsedPrices.push(p);
-                }
-            }
-            if (previousTournamentId) {
-                payload.previousTournamentId = previousTournamentId;
-            }
-            payload.retentionConfig = {
-                maxRetentions: maxRet,
-                baseRtmCards: baseRtm,
-                pricingMode: createPricingMode,
-                predefinedSlotPrices: parsedPrices
-            };
-        }
-
         setIsCreatingTournament(true);
-        const firebaseToken = localStorage.getItem('token');
+
         try {
-            const res = await fetch(`${API_URL}/api/v2/auth/tournaments/create`, {
-                method: 'POST',
-                headers: {
-                    'Authorization': `Bearer ${firebaseToken}`,
-                    'Content-Type': 'application/json'
-                },
-                body: JSON.stringify(payload)
+            const res = await createAdminParentTournament({
+                name: newTournamentName.trim(),
+                description: newTournamentDescription.trim(),
+                config: {
+                    defaultPurse: Number(newDefaultPurse) || 120,
+                    defaultSelectionMode: newDefaultSelectionMode
+                }
             });
-            const data = await res.json();
-            if (res.ok) {
-                setNewTournamentName('');
-                setNewTournamentSeason('1');
-                setPreviousTournamentId('');
-                setCreateMaxRetentions('');
-                setCreateBaseRtmCards('');
-                setCreatePricingMode('');
-                setCreateSlotPrices([]);
-                alert(data.message || 'Tournament created successfully!');
-                fetchTournaments();
-            } else {
-                setCreateTournamentError(data.message || 'Failed to create tournament');
+            setNewTournamentName('');
+            setNewTournamentDescription('');
+            setNewDefaultPurse('120');
+            setNewDefaultSelectionMode('USER_CHOICE');
+            await fetchTournaments();
+            const createdParent = res.tournament;
+            if (createdParent?._id && window.confirm(`"${createdParent.name}" created! Open its Seasons workspace now to create Season 1?`)) {
+                navigate(`/admin/tournaments/${createdParent._id}/seasons`);
             }
         } catch (err) {
             console.error(err);
-            setCreateTournamentError('Network Error');
+            setCreateTournamentError(err.response?.data?.message || err.message || 'Failed to create parent tournament');
         } finally {
             setIsCreatingTournament(false);
         }
@@ -171,23 +131,34 @@ const AdminPage = () => {
         }
     };
 
-    // Fetch Tournaments
+    // Fetch Parent Tournaments + flatten Child Seasons for operational controls
     const fetchTournaments = async () => {
         const firebaseToken = localStorage.getItem('token');
         if (!firebaseToken) return;
 
         try {
-            const res = await fetch(`${API_URL}/api/v2/auth/tournaments`, {
-                headers: { 'Authorization': `Bearer ${firebaseToken}` }
-            });
-            const data = await res.json();
-            setTournaments(data);
-            if (data.length > 0) {
-                // Auto-select first active or just first
-                setSelectedTournamentId(data[0]._id);
+            const overview = await getAdminParentTournamentsOverview(true);
+            const parents = overview?.tournaments || [];
+            setParentTournaments(parents);
+
+            const flatSeasons = [];
+            for (const p of parents) {
+                for (const s of (p.seasons || [])) {
+                    const sNum = s.seasonNumber ?? s.season ?? 1;
+                    flatSeasons.push({
+                        ...s,
+                        parentTournamentName: p.name,
+                        name: `${p.name} — ${s.seasonName || `Season ${sNum}`}`,
+                        season: sNum
+                    });
+                }
+            }
+            setTournaments(flatSeasons);
+            if (flatSeasons.length > 0 && !selectedTournamentId) {
+                setSelectedTournamentId(flatSeasons[0]._id);
             }
         } catch (err) {
-            console.error("Failed to fetch tournaments:", err);
+            console.error("Failed to fetch admin tournament overview:", err);
         }
     };
 
@@ -202,7 +173,7 @@ const AdminPage = () => {
             try {
                 // We use the same endpoint as the selector: /tournaments/:id/teams
                 // It returns { teams: [...], joinedUsers: [...] } if admin
-                const res = await fetch(`${API_URL}/api/v2/auth/tournaments/${selectedTournamentId}/teams`, {
+                const res = await fetch(`${API_URL}/api/v2/auth/seasons/${selectedTournamentId}/teams`, {
                     headers: { 'Authorization': `Bearer ${firebaseToken}` }
                 });
                 const data = await res.json();
@@ -303,7 +274,7 @@ const AdminPage = () => {
 
         const firebaseToken = localStorage.getItem('token');
         try {
-            const res = await fetch(`${API_URL}/api/v2/auth/tournaments/${selectedTournamentId}/assign-team`, {
+            const res = await fetch(`${API_URL}/api/v2/auth/seasons/${selectedTournamentId}/assign-team`, {
                 method: 'POST',
                 headers: {
                     'Authorization': `Bearer ${firebaseToken}`,
@@ -332,7 +303,7 @@ const AdminPage = () => {
 
         const firebaseToken = localStorage.getItem('token');
         try {
-            const res = await fetch(`${API_URL}/api/v2/auth/tournaments/${selectedTournamentId}/unassign-team`, {
+            const res = await fetch(`${API_URL}/api/v2/auth/seasons/${selectedTournamentId}/unassign-team`, {
                 method: 'POST',
                 headers: {
                     'Authorization': `Bearer ${firebaseToken}`,
@@ -362,7 +333,7 @@ const AdminPage = () => {
 
         const firebaseToken = localStorage.getItem('token');
         try {
-            const res = await fetch(`${API_URL}/api/v2/auth/tournaments/${selectedTournamentId}/lock-playing-xi`, {
+            const res = await fetch(`${API_URL}/api/v2/auth/seasons/${selectedTournamentId}/lock-playing-xi`, {
                 method: 'PUT',
                 headers: {
                     'Authorization': `Bearer ${firebaseToken}`,
@@ -394,7 +365,7 @@ const AdminPage = () => {
 
         const firebaseToken = localStorage.getItem('token');
         try {
-            const res = await fetch(`${API_URL}/api/v2/auth/tournaments/${selectedTournamentId}/lock-captaincy`, {
+            const res = await fetch(`${API_URL}/api/v2/auth/seasons/${selectedTournamentId}/lock-captaincy`, {
                 method: 'PUT',
                 headers: {
                     'Authorization': `Bearer ${firebaseToken}`,
@@ -444,7 +415,7 @@ const AdminPage = () => {
 
         const firebaseToken = localStorage.getItem('token');
         try {
-            const res = await fetch(`${API_URL}/api/v2/auth/tournaments/${selectedTournamentId}/clear-all-playing11`, {
+            const res = await fetch(`${API_URL}/api/v2/auth/seasons/${selectedTournamentId}/clear-all-playing11`, {
                 method: 'POST',
                 headers: {
                     'Authorization': `Bearer ${firebaseToken}`,
@@ -663,13 +634,15 @@ const AdminPage = () => {
                 {/* COL 1 & 2: Main Controls & Setup */}
                 <div className="lg:col-span-2 space-y-6">
 
-                    {/* NEW: Create Tournament Card */}
+                    {/* NEW: Create Parent Tournament Card */}
                     <div className="bg-auction-surface rounded-3xl border border-white/5 overflow-hidden p-6 animate-in slide-in-from-top-2">
                         <div className="flex items-center gap-4 mb-4">
                             <div className="p-3 bg-green-500/10 text-green-400 rounded-xl"><Trophy size={20} /></div>
                             <div>
-                                <h3 className="font-bold text-white text-lg">Create New Tournament</h3>
-                                <p className="text-xs text-gray-500 font-medium mt-0.5">Spawn a new event for players to join.</p>
+                                <h3 className="font-bold text-white text-lg">Create Parent Tournament</h3>
+                                <p className="text-xs text-gray-500 font-medium mt-0.5">
+                                    Create a fantasy league (e.g. IPL Fantasy League, World Cup Fantasy), then add Season 1, 2, 3+ inside it.
+                                </p>
                             </div>
                         </div>
                         <form onSubmit={handleCreateTournament} className="space-y-4">
@@ -678,108 +651,151 @@ const AdminPage = () => {
                                     type="text"
                                     value={newTournamentName}
                                     onChange={(e) => setNewTournamentName(e.target.value)}
-                                    placeholder="Enter Tournament Name (e.g. IPL Season 2)"
+                                    placeholder="Tournament Name (e.g. World Cup Fantasy)"
                                     className="flex-1 min-w-[220px] bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-white placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-green-500/50 transition-all font-bold"
                                 />
+                                <input
+                                    type="number"
+                                    min="1"
+                                    step="1"
+                                    value={newDefaultPurse}
+                                    onChange={(e) => setNewDefaultPurse(e.target.value)}
+                                    placeholder="Purse (Cr)"
+                                    className="w-32 bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-white font-bold"
+                                    title="Default franchise purse (Cr)"
+                                />
                                 <select
-                                    value={newTournamentSeason}
-                                    onChange={(e) => setNewTournamentSeason(e.target.value)}
+                                    value={newDefaultSelectionMode}
+                                    onChange={(e) => setNewDefaultSelectionMode(e.target.value)}
                                     className="bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-white font-bold"
                                 >
-                                    <option value="1" className="text-black">Season 1 (Legacy)</option>
-                                    <option value="2" className="text-black">Season 2 (Isolated)</option>
-                                    <option value="3" className="text-black">Season 3 (Isolated)</option>
+                                    <option value="USER_CHOICE" className="text-black">USER_CHOICE</option>
+                                    <option value="ADMIN_ASSIGN" className="text-black">ADMIN_ASSIGN</option>
                                 </select>
                                 <button
                                     type="submit"
                                     disabled={isCreatingTournament || !newTournamentName.trim()}
                                     className="px-6 py-3 bg-gradient-to-r from-green-600 to-green-700 hover:from-green-500 hover:to-green-600 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold rounded-xl shadow-lg border border-white/10 transition-all active:scale-95"
                                 >
-                                    {isCreatingTournament ? 'Creating...' : 'Create'}
+                                    {isCreatingTournament ? 'Creating...' : 'Create Tournament'}
                                 </button>
                             </div>
 
-                            {Number(newTournamentSeason) >= 2 && (
-                                <div className="p-4 rounded-2xl bg-black/25 border border-white/10 space-y-3">
-                                    <p className="text-xs font-bold text-amber-300 uppercase tracking-wider">
-                                        Season {newTournamentSeason} Retention Configuration (Required)
-                                    </p>
-                                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                                        <input
-                                            type="number"
-                                            min="0"
-                                            step="1"
-                                            value={createMaxRetentions}
-                                            onChange={(e) => {
-                                                setCreateMaxRetentions(e.target.value);
-                                                const c = Number.parseInt(e.target.value, 10);
-                                                if (Number.isInteger(c) && c >= 0 && c <= 15) {
-                                                    setCreateSlotPrices(prev => Array.from({ length: c }, (_, i) => prev[i] ?? ''));
-                                                }
-                                            }}
-                                            placeholder="Max Retentions"
-                                            className="bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-white text-sm"
-                                        />
-                                        <input
-                                            type="number"
-                                            min="0"
-                                            step="1"
-                                            value={createBaseRtmCards}
-                                            onChange={(e) => setCreateBaseRtmCards(e.target.value)}
-                                            placeholder="Base RTM Cards"
-                                            className="bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-white text-sm"
-                                        />
-                                        <select
-                                            value={createPricingMode}
-                                            onChange={(e) => setCreatePricingMode(e.target.value)}
-                                            className="bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-white text-sm"
-                                        >
-                                            <option value="" className="text-black">Pricing Mode...</option>
-                                            <option value="PREDEFINED_SLOTS" className="text-black">PREDEFINED_SLOTS</option>
-                                            <option value="PREVIOUS_PRICE" className="text-black">PREVIOUS_PRICE</option>
-                                        </select>
-                                        <select
-                                            value={previousTournamentId}
-                                            onChange={(e) => setPreviousTournamentId(e.target.value)}
-                                            className="bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-white text-sm"
-                                        >
-                                            <option value="" className="text-black">Previous Tournament (Auto/None)</option>
-                                            {tournaments
-                                                .filter(t => Number(t.season || 1) < Number(newTournamentSeason))
-                                                .map(t => (
-                                                    <option key={t._id} value={t._id} className="text-black">
-                                                        {t.name} (S{t.season || 1})
-                                                    </option>
-                                                ))}
-                                        </select>
-                                    </div>
-                                    {createPricingMode === 'PREDEFINED_SLOTS' && Number(createMaxRetentions) > 0 && (
-                                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                                            {Array.from({ length: Number(createMaxRetentions) }, (_, idx) => (
-                                                <input
-                                                    key={idx}
-                                                    type="number"
-                                                    min="0.05"
-                                                    step="0.05"
-                                                    value={createSlotPrices[idx] ?? ''}
-                                                    onChange={(e) => {
-                                                        const next = [...createSlotPrices];
-                                                        next[idx] = e.target.value;
-                                                        setCreateSlotPrices(next);
-                                                    }}
-                                                    placeholder={`Slot ${idx + 1} (₹ Cr)`}
-                                                    className="bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-white text-sm"
-                                                />
-                                            ))}
-                                        </div>
-                                    )}
-                                </div>
-                            )}
+                            <input
+                                type="text"
+                                value={newTournamentDescription}
+                                onChange={(e) => setNewTournamentDescription(e.target.value)}
+                                placeholder="Competition description (optional)"
+                                className="w-full bg-white/5 border border-white/10 rounded-xl px-4 py-2.5 text-sm text-white placeholder-gray-500"
+                            />
 
                             {createTournamentError && (
                                 <p className="text-xs font-bold text-red-400">{createTournamentError}</p>
                             )}
                         </form>
+                    </div>
+
+                    {/* Parent Tournaments Overview Table */}
+                    <div className="bg-auction-surface rounded-3xl border border-white/5 overflow-hidden p-6">
+                        <div className="flex items-center justify-between gap-4 mb-4">
+                            <div className="flex items-center gap-3">
+                                <div className="p-3 bg-indigo-500/10 text-indigo-400 rounded-xl"><Settings size={20} /></div>
+                                <div>
+                                    <h3 className="font-bold text-white text-lg">Parent Tournaments</h3>
+                                    <p className="text-xs text-gray-500 font-medium mt-0.5">
+                                        Each tournament owns independent Child Seasons (Season 1, 2, 3...). Click Manage Seasons to create or run seasons.
+                                    </p>
+                                </div>
+                            </div>
+                            <span className="text-xs font-bold text-gray-400">{parentTournaments.length} tournament(s)</span>
+                        </div>
+
+                        {parentTournaments.length === 0 ? (
+                            <p className="text-xs text-gray-500 italic py-4">No parent tournaments found.</p>
+                        ) : (
+                            <div className="overflow-x-auto">
+                                <table className="w-full text-left border-collapse text-xs">
+                                    <thead>
+                                        <tr className="border-b border-white/10 text-[10px] uppercase tracking-wider text-gray-400">
+                                            <th className="py-2.5 pr-3">Tournament</th>
+                                            <th className="py-2.5 px-2">Status</th>
+                                            <th className="py-2.5 px-2">Seasons</th>
+                                            <th className="py-2.5 px-2">Latest Edition</th>
+                                            <th className="py-2.5 px-2">Created</th>
+                                            <th className="py-2.5 pl-2 text-right">Actions</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-white/5">
+                                        {parentTournaments.map(p => {
+                                            const latest = p.latestSeason;
+                                            const latestEff = latest?.effectiveStatus || {};
+                                            const latestMeta = latest ? getSeasonPhaseMeta(latestEff.displayKey || latest.seasonPhase || 'NOT_STARTED') : null;
+                                            return (
+                                                <tr key={p._id} className="hover:bg-white/[0.02]">
+                                                    <td className="py-3 pr-3 font-bold text-white">
+                                                        <div>{p.name}</div>
+                                                        {p.description && <div className="text-[11px] font-medium text-gray-400">{p.description}</div>}
+                                                    </td>
+                                                    <td className="py-3 px-2">
+                                                        <span className={cn('inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold border', LIFECYCLE_BADGE_CLASSES[p.status] || 'bg-white/10 text-gray-200 border-white/15')}>
+                                                            {p.status || 'ACTIVE'}
+                                                        </span>
+                                                    </td>
+                                                    <td className="py-3 px-2">
+                                                        <span className="font-bold text-indigo-300">{p.seasonsCount || 0} total</span>
+                                                        <span className="text-[11px] text-gray-500 ml-1.5">({p.activeSeasonsCount || 0} open/active)</span>
+                                                    </td>
+                                                    <td className="py-3 px-2">
+                                                        {latest ? (
+                                                            <div className="flex flex-wrap items-center gap-1.5">
+                                                                <span className="font-bold text-white">
+                                                                    S{latest.seasonNumber || latest.season || 1} ({latest.seasonName || `Season ${latest.seasonNumber || 1}`})
+                                                                </span>
+                                                                {latestMeta && (
+                                                                    <span className={cn('inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border', latestMeta.badgeClass)}>
+                                                                        {latestEff.isLive && <Radio size={10} className="animate-pulse text-red-400" />}
+                                                                        {latestMeta.label}
+                                                                    </span>
+                                                                )}
+                                                            </div>
+                                                        ) : (
+                                                            <span className="text-gray-500 italic">No seasons yet</span>
+                                                        )}
+                                                    </td>
+                                                    <td className="py-3 px-2 text-gray-400">{formatDisplayDate(p.createdAt)}</td>
+                                                    <td className="py-3 pl-2 text-right whitespace-nowrap space-x-1.5">
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setViewingParentTournament(p)}
+                                                            className="px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-gray-300 font-bold inline-flex items-center gap-1"
+                                                            title="View Tournament Summary"
+                                                        >
+                                                            <Eye size={12} /> View
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setEditingParentTournament(p)}
+                                                            className="px-2.5 py-1.5 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 font-bold inline-flex items-center gap-1"
+                                                            title="Edit Parent Tournament"
+                                                        >
+                                                            <Edit2 size={12} /> Edit
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => navigate(`/admin/tournaments/${p._id}/seasons`)}
+                                                            className="px-2.5 py-1.5 rounded-lg bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 font-bold inline-flex items-center gap-1"
+                                                            title="Manage Seasons Inside Tournament"
+                                                        >
+                                                            <Settings size={12} /> Manage Seasons
+                                                        </button>
+                                                    </td>
+                                                </tr>
+                                            );
+                                        })}
+                                    </tbody>
+                                </table>
+                            </div>
+                        )}
                     </div>
 
                     {/* Season 2+ Retention & RTM Management */}
@@ -1171,6 +1187,80 @@ const AdminPage = () => {
                         )}
                     </div>
                 </div>
+            )}
+
+            {/* View Parent Tournament Details Modal */}
+            {viewingParentTournament && (
+                <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+                    <div className="bg-auction-surface border border-white/10 rounded-3xl max-w-lg w-full p-6 space-y-4">
+                        <div className="flex items-center justify-between border-b border-white/10 pb-3">
+                            <h3 className="text-lg font-black text-white">Parent Tournament Details</h3>
+                            <button
+                                type="button"
+                                onClick={() => setViewingParentTournament(null)}
+                                className="p-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-gray-400 hover:text-white"
+                            >
+                                <XIcon size={16} />
+                            </button>
+                        </div>
+                        <div className="space-y-2 text-xs">
+                            <div className="flex justify-between"><span className="text-gray-400">Name</span><span className="font-bold text-white">{viewingParentTournament.name}</span></div>
+                            <div className="flex justify-between"><span className="text-gray-400">Slug</span><span className="font-mono text-gray-300">{viewingParentTournament.slug || '—'}</span></div>
+                            <div className="flex justify-between"><span className="text-gray-400">Status</span><span className="font-bold text-white">{viewingParentTournament.status}</span></div>
+                            <div className="flex justify-between"><span className="text-gray-400">Total Seasons</span><span className="font-bold text-indigo-300">{viewingParentTournament.seasonsCount || 0}</span></div>
+                            <div className="flex justify-between"><span className="text-gray-400">Default Purse</span><span className="font-bold text-green-300">₹{viewingParentTournament.config?.defaultPurse ?? 120} Cr</span></div>
+                            <div className="flex justify-between"><span className="text-gray-400">Created</span><span className="text-gray-300">{formatDisplayDate(viewingParentTournament.createdAt)}</span></div>
+                            {viewingParentTournament.description && (
+                                <div className="pt-2 border-t border-white/10">
+                                    <span className="text-gray-400 block mb-1">Description</span>
+                                    <p className="text-gray-200">{viewingParentTournament.description}</p>
+                                </div>
+                            )}
+                            {(viewingParentTournament.seasons || []).length > 0 && (
+                                <div className="pt-2 border-t border-white/10 space-y-1.5">
+                                    <span className="text-gray-400 block">Child Seasons</span>
+                                    <div className="flex flex-wrap gap-1.5">
+                                        {viewingParentTournament.seasons.map(s => (
+                                            <button
+                                                key={s._id}
+                                                type="button"
+                                                onClick={() => {
+                                                    setViewingParentTournament(null);
+                                                    navigate(`/admin/seasons/${s._id}`);
+                                                }}
+                                                className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-blue-600/30 border border-white/10 text-gray-200 font-bold"
+                                            >
+                                                S{s.seasonNumber ?? s.season ?? 1}: {s.seasonName || `Season ${s.seasonNumber ?? 1}`}
+                                            </button>
+                                        ))}
+                                    </div>
+                                </div>
+                            )}
+                        </div>
+                        <div className="flex justify-end gap-2 pt-3 border-t border-white/10">
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    const p = viewingParentTournament;
+                                    setViewingParentTournament(null);
+                                    navigate(`/admin/tournaments/${p._id}/seasons`);
+                                }}
+                                className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-xs font-bold text-white"
+                            >
+                                Manage Seasons
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* Edit Parent Tournament Modal */}
+            {editingParentTournament && (
+                <EditParentTournamentModal
+                    tournament={editingParentTournament}
+                    onClose={() => setEditingParentTournament(null)}
+                    onSaved={() => fetchTournaments()}
+                />
             )}
 
         </div>

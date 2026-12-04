@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import Tournament from '../models/Tournament.js';
+import Season from '../models/Season.js';
 import Team from '../models/Team.js';
 import Player from '../models/Player.js';
 import AuctionState from '../models/AuctionState.js';
@@ -19,16 +20,19 @@ export class SeasonContextError extends Error {
 }
 
 /**
- * Merges populated Master Player profile fields onto a SeasonPlayer object
- * without modifying or duplicating mutable Master Player data in SeasonPlayer.
+ * Hydrates a SeasonPlayer document (with populated masterPlayerId) into the flat
+ * player shape expected by frontend components and socket events, while preserving SeasonPlayer._id.
+ * Passes through legacy Season 1 Player documents unchanged.
  */
 export function hydrateSeasonPlayer(doc) {
     if (!doc) return null;
     const obj = typeof doc.toObject === 'function' ? doc.toObject() : { ...doc };
+
     if (obj.masterPlayerId && typeof obj.masterPlayerId === 'object' && obj.masterPlayerId.name) {
         const master = obj.masterPlayerId;
         return {
             ...obj,
+            _id: obj._id,
             masterPlayerId: master._id,
             srNo: master.srNo,
             name: master.name,
@@ -39,45 +43,35 @@ export function hydrateSeasonPlayer(doc) {
             isOverseas: master.isOverseas,
             image: master.image,
             set: master.set,
-            battingPositionGroup: master.battingPositionGroup
+            battingPositionGroup: master.battingPositionGroup,
+            position: master.position
         };
     }
+
     return obj;
 }
 
-/**
- * Resolves the exact Mongoose models and query scope for a given tournamentId.
- * Strictly rejects missing or invalid tournamentId (never falls back to Season 1).
- */
-export async function getSeasonContext(tournamentId, deps = {}) {
-    const TournamentModel = deps.Tournament || Tournament;
+function buildContextObject(seasonDoc, parentTournament, deps = {}) {
+    const seasonNumber = Number(seasonDoc.seasonNumber ?? seasonDoc.season ?? 1);
+    const usesLegacyCollections = Boolean(seasonDoc.usesLegacyCollections || seasonDoc.isDefaultLegacy);
+    const parentTournamentId = seasonDoc.tournamentId || parentTournament?._id || null;
 
-    if (!tournamentId) {
-        throw new SeasonContextError('tournamentId is required for this operation.', 400);
-    }
-
-    const isValidObjectId = deps.isValidObjectId
-        ? deps.isValidObjectId(tournamentId)
-        : mongoose.Types.ObjectId.isValid(tournamentId);
-
-    if (!isValidObjectId) {
-        throw new SeasonContextError('Invalid tournamentId format.', 400);
-    }
-
-    const tournament = await TournamentModel.findById(tournamentId);
-    if (!tournament) {
-        throw new SeasonContextError('Tournament not found.', 404);
-    }
-
-    const season = Number(tournament.season || 1);
-
-    if (season === 1) {
+    if (usesLegacyCollections) {
         return {
-            tournament,
-            tournamentId: tournament._id,
-            season: 1,
+            seasonDoc,
+            seasonId: seasonDoc._id,
+            parentTournament,
+            parentTournamentId,
+            // Policy/runtime metadata lives on the child Season doc
+            tournament: seasonDoc,
+            tournamentId: parentTournamentId,
+            season: seasonNumber,
+            seasonNumber,
             isSeasonOne: true,
-            roomName: `tournament:${tournament._id}`,
+            usesLegacyCollections: true,
+            retentionSupported: false,
+            roomName: `season:${seasonDoc._id}`,
+            legacyRoomName: `tournament:${seasonDoc._id}`,
             scopeFilter: {},
             models: {
                 Team: deps.Team || Team,
@@ -89,12 +83,20 @@ export async function getSeasonContext(tournamentId, deps = {}) {
     }
 
     return {
-        tournament,
-        tournamentId: tournament._id,
-        season,
+        seasonDoc,
+        seasonId: seasonDoc._id,
+        parentTournament,
+        parentTournamentId,
+        tournament: seasonDoc,
+        tournamentId: parentTournamentId,
+        season: seasonNumber,
+        seasonNumber,
         isSeasonOne: false,
-        roomName: `tournament:${tournament._id}`,
-        scopeFilter: { tournamentId: tournament._id },
+        usesLegacyCollections: false,
+        retentionSupported: seasonNumber >= 2,
+        roomName: `season:${seasonDoc._id}`,
+        legacyRoomName: `tournament:${seasonDoc._id}`,
+        scopeFilter: { seasonId: seasonDoc._id },
         models: {
             Team: deps.SeasonTeam || SeasonTeam,
             Player: deps.SeasonPlayer || SeasonPlayer,
@@ -105,10 +107,43 @@ export async function getSeasonContext(tournamentId, deps = {}) {
 }
 
 /**
- * Resolves season context from an Express request and optionally enforces tournament policy.
- * - V2 users (req.user.userId present) MUST provide tournamentId (never falls back to Season 1).
- * - Legacy Season 1 tokens (no userId and no tournamentId) resolve the single isDefaultLegacy Season 1 tournament
- *   when `allowLegacy` is true.
+ * Resolves the exact Mongoose models and query scope for a child `seasonId`.
+ * Strictly rejects missing, malformed, or unknown IDs (never silently falls back to Season 1).
+ */
+export async function getSeasonContext(seasonId, deps = {}) {
+    const SeasonModel = deps.Season || Season;
+    const TournamentModel = deps.Tournament || Tournament;
+
+    if (!seasonId) {
+        throw new SeasonContextError('seasonId is required for this operation.', 400);
+    }
+
+    const isValidObjectId = deps.isValidObjectId
+        ? deps.isValidObjectId(seasonId)
+        : mongoose.Types.ObjectId.isValid(seasonId);
+
+    if (!isValidObjectId) {
+        throw new SeasonContextError('Invalid seasonId format.', 400);
+    }
+
+    const seasonDoc = await SeasonModel.findById(seasonId);
+    if (!seasonDoc) {
+        throw new SeasonContextError('Season not found.', 404);
+    }
+
+    const parentTournament = seasonDoc.tournamentId
+        ? await TournamentModel.findById(seasonDoc.tournamentId).lean()
+        : null;
+
+    return buildContextObject(seasonDoc, parentTournament, deps);
+}
+
+/**
+ * Resolves season context from an Express request and optionally enforces write policy.
+ * - Prefers explicit `seasonId` from JWT / params / body / query (falls back to `tournamentId` JWT field ONLY
+ *   when migrating/compat and pointing to a Season ID; resolves Season by ID cleanly).
+ * - Legacy Season 1 tokens (no `userId`, no `seasonId`, no `tournamentId`) resolve the single
+ *   `isDefaultLegacy` Season when `allowLegacy` is true.
  */
 export async function resolveControllerContext(req, options = {}, deps = {}) {
     const {
@@ -117,18 +152,22 @@ export async function resolveControllerContext(req, options = {}, deps = {}) {
         allowLegacy = true
     } = options;
 
-    const explicitTournamentId =
-        req.user?.tournamentId ||
+    const explicitSeasonId =
+        req.user?.seasonId ||
+        req.params?.seasonId ||
+        req.body?.seasonId ||
+        req.query?.seasonId ||
+        (req.user?.tournamentId && !req.user?.seasonId ? req.user.tournamentId : null) ||
         req.params?.tournamentId ||
         req.params?.id ||
         req.body?.tournamentId ||
         req.query?.tournamentId ||
         null;
 
-    if (explicitTournamentId) {
-        const ctx = await getSeasonContext(explicitTournamentId, deps);
+    if (explicitSeasonId) {
+        const ctx = await getSeasonContext(explicitSeasonId, deps);
         if (operation) {
-            assertTournamentWritable(ctx.tournament, operation, {
+            assertTournamentWritable(ctx.seasonDoc, operation, {
                 userRole: req.user?.role,
                 adminId: req.user?.userId,
                 adminOverride: req.body?.adminOverride,
@@ -138,47 +177,45 @@ export async function resolveControllerContext(req, options = {}, deps = {}) {
         return ctx;
     }
 
-    // Never silently route V2/Season 2+ users to Season 1 when tournamentId is missing
     const isLegacySessionOnly = allowLegacy && !requireTournament && !req.user?.userId;
     if (!isLegacySessionOnly) {
-        throw new SeasonContextError('tournamentId is required for this operation.', 400);
+        throw new SeasonContextError('seasonId is required for this operation.', 400);
     }
 
+    const SeasonModel = deps.Season || Season;
     const TournamentModel = deps.Tournament || Tournament;
-    const legacyTournament = await TournamentModel.findOne({ season: 1, isDefaultLegacy: true });
+    const legacySeason = await SeasonModel.findOne({ isDefaultLegacy: true });
 
-    if (legacyTournament) {
+    if (legacySeason) {
         if (operation) {
-            assertTournamentWritable(legacyTournament, operation, {
+            assertTournamentWritable(legacySeason, operation, {
                 userRole: req.user?.role,
                 adminId: req.user?.userId,
                 adminOverride: req.body?.adminOverride,
                 reason: req.body?.reason
             });
         }
-        return {
-            tournament: legacyTournament,
-            tournamentId: legacyTournament._id,
-            season: 1,
-            isSeasonOne: true,
-            roomName: `tournament:${legacyTournament._id}`,
-            scopeFilter: {},
-            models: {
-                Team: deps.Team || Team,
-                Player: deps.Player || Player,
-                AuctionState: deps.AuctionState || AuctionState,
-                Trade: deps.Trade || Trade
-            }
-        };
+        const parentTournament = legacySeason.tournamentId
+            ? await TournamentModel.findById(legacySeason.tournamentId).lean()
+            : null;
+        return buildContextObject(legacySeason, parentTournament, deps);
     }
 
-    // Legacy fallback when no Tournament document has isDefaultLegacy set yet (Season 1 only)
+    // Legacy fallback when no Season document has isDefaultLegacy set yet (Season 1 only)
     return {
+        seasonDoc: null,
+        seasonId: null,
+        parentTournament: null,
+        parentTournamentId: null,
         tournament: null,
         tournamentId: null,
         season: 1,
+        seasonNumber: 1,
         isSeasonOne: true,
+        usesLegacyCollections: true,
+        retentionSupported: false,
         roomName: 'tournament:season1',
+        legacyRoomName: 'tournament:season1',
         scopeFilter: {},
         models: {
             Team: deps.Team || Team,
@@ -190,14 +227,15 @@ export async function resolveControllerContext(req, options = {}, deps = {}) {
 }
 
 /**
- * Resolves the single unambiguous Season 1 default tournament for legacy routes ONLY.
- * Never use this for V2 or Season 2+ routes.
+ * Resolves the single unambiguous legacy Season 1 edition for legacy routes ONLY.
  */
-export async function resolveLegacySeasonOneTournament(deps = {}) {
-    const TournamentModel = deps.Tournament || Tournament;
-    const tournament = await TournamentModel.findOne({ season: 1, isDefaultLegacy: true });
-    if (!tournament) {
-        throw new SeasonContextError('Default Season 1 legacy tournament is not configured.', 404);
+export async function resolveLegacySeasonOne(deps = {}) {
+    const SeasonModel = deps.Season || Season;
+    const seasonDoc = await SeasonModel.findOne({ isDefaultLegacy: true });
+    if (!seasonDoc) {
+        throw new SeasonContextError('Default Season 1 legacy edition is not configured.', 404);
     }
-    return tournament;
+    return seasonDoc;
 }
+
+export const resolveLegacySeasonOneTournament = resolveLegacySeasonOne;

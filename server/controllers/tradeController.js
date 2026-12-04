@@ -182,8 +182,9 @@ export const createProposal = async (req, res) => {
             requestPlayers: requestPlayerIds || []
         };
         if (!ctx.isSeasonOne) {
-            tradeData.tournamentId = ctx.tournamentId;
-            tradeData.season = ctx.season;
+            tradeData.seasonId = ctx.seasonId;
+            tradeData.tournamentId = ctx.parentTournamentId;
+            tradeData.season = ctx.seasonNumber ?? ctx.season;
         }
 
         const trade = new Trade(tradeData);

@@ -1,8 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, useParams, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { Shield, ArrowRight, Trophy, User, Check, X as XIcon, Edit2 } from 'lucide-react';
+import { Shield, ArrowRight, Trophy, User, Check, X as XIcon, Edit2, Eye, Lock } from 'lucide-react';
 import TeamSelector from '../components/TeamSelector';
+import SeasonEndedModal from '../components/SeasonEndedModal';
+import { getSeasonEntryStatus, enterHistoricalSeason } from '../services/api';
 
 import { API_BASE_URL as API_URL } from '../config';
 
@@ -10,11 +12,14 @@ import { API_BASE_URL as API_URL } from '../config';
 const TournamentTeamSelector = () => {
     const { id: tournamentId } = useParams();
     const navigate = useNavigate();
+    const { refreshUser } = useAuth();
     const bottomRef = React.useRef(null);
     const [teams, setTeams] = useState([]);
     const [selectedTeam, setSelectedTeam] = useState(null);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState('');
+    const [entryStatus, setEntryStatus] = useState(null);
+    const [endedPopupOpen, setEndedPopupOpen] = useState(false);
 
     // New State for Selection Mode
     const [selectionMode, setSelectionMode] = useState('USER_CHOICE');
@@ -36,7 +41,7 @@ const TournamentTeamSelector = () => {
                 const fetchUpdate = async () => {
                     const firebaseToken = localStorage.getItem('token');
                     try {
-                        const res = await fetch(`${API_URL}/api/v2/auth/tournaments/${tournamentId}/teams`, {
+                        const res = await fetch(`${API_URL}/api/v2/auth/seasons/${tournamentId}/teams`, {
                             headers: { 'Authorization': `Bearer ${firebaseToken}` }
                         });
                         if (res.ok) {
@@ -71,8 +76,8 @@ const TournamentTeamSelector = () => {
             }
 
             try {
-                // Fetch teams specific to this tournament with "isTaken" status
-                const res = await fetch(`${API_URL}/api/v2/auth/tournaments/${tournamentId}/teams`, {
+                // Fetch teams specific to this season with "isTaken" status
+                const res = await fetch(`${API_URL}/api/v2/auth/seasons/${tournamentId}/teams`, {
                     headers: { 'Authorization': `Bearer ${firebaseToken}` }
                 });
                 const data = await res.json().catch(() => null);
@@ -98,9 +103,22 @@ const TournamentTeamSelector = () => {
                 if (data.selectionMode === 'ADMIN_ASSIGN' && !data.myTeamCode && !data.isAdmin) {
                     setAssignmentPending(true);
                 }
+
+                // Check season lifecycle / first-time Season Ended popup state
+                try {
+                    const statusRes = await getSeasonEntryStatus(tournamentId);
+                    setEntryStatus(statusRes);
+                    if (statusRes?.shouldShowEndedPopup) {
+                        setEndedPopupOpen(true);
+                    }
+                } catch (statusErr) {
+                    if (statusErr.response?.status === 403) {
+                        setError(statusErr.response?.data?.message || 'Not authorized for this tournament.');
+                    }
+                }
             } catch (err) {
                 console.error(err);
-                setError('Failed to load team availability');
+                setError(err.message || 'Failed to load team availability');
             }
         };
         fetchTeams();
@@ -125,7 +143,7 @@ const TournamentTeamSelector = () => {
         }
 
         try {
-            const res = await fetch(`${API_URL}/api/v2/auth/tournaments/${tournamentId}/select-team`, {
+            const res = await fetch(`${API_URL}/api/v2/auth/seasons/${tournamentId}/select-team`, {
                 method: 'POST',
                 headers: {
                     'Authorization': `Bearer ${firebaseToken}`,
@@ -161,7 +179,7 @@ const TournamentTeamSelector = () => {
         }
 
         try {
-            const res = await fetch(`${API_URL}/api/v2/auth/tournaments/${tournamentId}/watch`, {
+            const res = await fetch(`${API_URL}/api/v2/auth/seasons/${tournamentId}/watch`, {
                 method: 'POST',
                 headers: { 'Authorization': `Bearer ${firebaseToken}` }
             });
@@ -219,7 +237,7 @@ const TournamentTeamSelector = () => {
         setAssignLoading(true);
         const firebaseToken = localStorage.getItem('token');
         try {
-            const res = await fetch(`${API_URL}/api/v2/auth/tournaments/${tournamentId}/assign-team`, {
+            const res = await fetch(`${API_URL}/api/v2/auth/seasons/${tournamentId}/assign-team`, {
                 method: 'POST',
                 headers: {
                     'Authorization': `Bearer ${firebaseToken}`,
@@ -316,6 +334,36 @@ const TournamentTeamSelector = () => {
                     <div className="w-full max-w-2xl mb-8 p-4 bg-red-500/20 border border-red-500/30 rounded-xl flex items-center gap-3 text-red-200 animate-in fade-in slide-in-from-top-4">
                         <Shield className="shrink-0" size={24} />
                         <span className="font-bold">{error}</span>
+                    </div>
+                )}
+
+                {/* --- READ-ONLY BANNER FOR ENDED TOURNAMENTS --- */}
+                {entryStatus?.isReadOnly && (
+                    <div className="w-full max-w-3xl mb-6 p-4 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex flex-col sm:flex-row items-center justify-between gap-4">
+                        <div className="flex items-center gap-3 text-amber-200">
+                            <Lock size={20} className="shrink-0" />
+                            <div className="text-left">
+                                <p className="font-bold text-sm">Season Ended — Read-Only Historical Mode</p>
+                                <p className="text-xs text-amber-300/80">
+                                    Team assignments are permanently locked. You can inspect historical squads, auction sales, and leaderboards.
+                                </p>
+                            </div>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={async () => {
+                                const histRes = await enterHistoricalSeason(tournamentId);
+                                if (histRes?.token && histRes?.team) {
+                                    localStorage.setItem('token', histRes.token);
+                                    localStorage.setItem('user', JSON.stringify(histRes.team));
+                                    refreshUser?.();
+                                    window.location.href = '/points-table';
+                                }
+                            }}
+                            className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-black font-bold text-xs flex items-center gap-1.5 shrink-0"
+                        >
+                            <Eye size={14} /> View Historical Board
+                        </button>
                     </div>
                 )}
 
@@ -546,10 +594,44 @@ const TournamentTeamSelector = () => {
                         </button>
                     )}
 
-                    <Link to="/tournaments" className="text-xs font-bold text-white/30 hover:text-white transition-colors flex items-center gap-1 uppercase tracking-widest mt-4">
-                        &larr; Back to Tournaments
+                    <Link
+                        to={entryStatus?.parentTournament?._id ? `/tournaments/${entryStatus.parentTournament._id}/seasons` : '/tournaments'}
+                        className="text-xs font-bold text-white/30 hover:text-white transition-colors flex items-center gap-1 uppercase tracking-widest mt-4"
+                    >
+                        &larr; Back to {entryStatus?.parentTournament?.name || 'Seasons'}
                     </Link>
                 </div>
+            )}
+
+            {endedPopupOpen && entryStatus?.tournament && (
+                <SeasonEndedModal
+                    tournament={entryStatus.tournament}
+                    parentTournament={entryStatus.parentTournament}
+                    nextSeason={entryStatus.nextSeason}
+                    onEnterNewSeason={(res) => {
+                        setEndedPopupOpen(false);
+                        const nextSeason = res?.nextSeason;
+                        if (!nextSeason) return;
+                        if (res.nextSeasonJoined) {
+                            navigate(`/seasons/${nextSeason._id}/teams`);
+                        } else if (nextSeason.tournamentId || entryStatus?.parentTournament?._id) {
+                            const parentId = nextSeason.tournamentId || entryStatus.parentTournament._id;
+                            navigate(`/tournaments/${parentId}/seasons?select=${nextSeason._id}`);
+                        } else {
+                            navigate(`/tournaments?select=${nextSeason._id}`);
+                        }
+                    }}
+                    onViewPreviousSeason={(promptRes, histRes) => {
+                        setEndedPopupOpen(false);
+                        if (histRes?.token && histRes?.team) {
+                            localStorage.setItem('token', histRes.token);
+                            localStorage.setItem('user', JSON.stringify(histRes.team));
+                            refreshUser?.();
+                            window.location.href = '/points-table';
+                        }
+                    }}
+                    onClose={() => navigate(entryStatus?.parentTournament?._id ? `/tournaments/${entryStatus.parentTournament._id}/seasons` : '/tournaments')}
+                />
             )}
         </div >
     );

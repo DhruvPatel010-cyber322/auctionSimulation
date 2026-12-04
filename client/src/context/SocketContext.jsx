@@ -26,7 +26,8 @@ export const SocketProvider = ({ children }) => {
         const hasAuctionContext = Boolean(
             token &&
             user &&
-            (user.tournamentId ||
+            (user.seasonId ||
+                user.tournamentId ||
                 user.role === 'team' ||
                 user.role === 'admin' ||
                 user.role === 'spectator')
@@ -34,7 +35,11 @@ export const SocketProvider = ({ children }) => {
 
         if (hasAuctionContext) {
             const newSocket = io(API_BASE_URL, {
-                auth: { token },
+                auth: {
+                    token,
+                    seasonId: user.seasonId || null,
+                    tournamentId: user.tournamentId || null
+                },
                 transports: ['websocket']
             });
 
@@ -42,7 +47,8 @@ export const SocketProvider = ({ children }) => {
                 console.error("Socket Connection Error:", err.message);
                 if (
                     err.message.includes("Authentication error") &&
-                    !err.message.includes("tournamentId is required")
+                    !err.message.includes("tournamentId is required") &&
+                    !err.message.includes("seasonId is required")
                 ) {
                     console.warn("Socket auth failed, logging out...");
                     localStorage.removeItem('token');
@@ -61,7 +67,7 @@ export const SocketProvider = ({ children }) => {
             };
         }
         setSocket(null);
-    }, [token, user?.tournamentId, user?.teamCode, user?.role]);
+    }, [token, user?.seasonId, user?.tournamentId, user?.teamCode, user?.role]);
 
     return (
         <SocketContext.Provider value={{ socket, isConnected: !!socket }}>

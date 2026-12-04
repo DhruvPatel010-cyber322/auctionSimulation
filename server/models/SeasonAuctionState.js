@@ -1,16 +1,22 @@
 import mongoose from 'mongoose';
 
 const seasonAuctionStateSchema = new mongoose.Schema({
+    seasonId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'Season',
+        required: true,
+        unique: true
+    },
     tournamentId: {
         type: mongoose.Schema.Types.ObjectId,
         ref: 'Tournament',
         required: true,
-        unique: true
+        index: true
     },
     season: {
         type: Number,
         required: true,
-        min: 2
+        min: 1
     },
     status: {
         type: String,

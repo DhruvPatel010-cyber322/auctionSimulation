@@ -1,8 +1,9 @@
 import Team from './models/Team.js';
 import AuctionState from './models/AuctionState.js';
-import Tournament from './models/Tournament.js';
+import Season from './models/Season.js';
 import TournamentUser from './models/TournamentUser.js';
 import jwt from 'jsonwebtoken';
+import mongoose from 'mongoose';
 import { getSeasonContext, hydrateSeasonPlayer, resolveLegacySeasonOneTournament } from './utils/seasonContext.js';
 
 let ioInstance;
@@ -64,11 +65,15 @@ function emitRoomUsersList(io, roomName) {
 
 async function loadSyncPayloadForSocket(socket) {
     let ctx;
-    if (socket.tournamentId) {
-        ctx = await getSeasonContext(socket.tournamentId);
+    const targetSeasonId = socket.seasonId || socket.tournamentId;
+    if (targetSeasonId) {
+        ctx = await getSeasonContext(targetSeasonId);
     } else {
         ctx = {
             isSeasonOne: true,
+            seasonDoc: null,
+            seasonId: null,
+            parentTournamentId: null,
             scopeFilter: {},
             models: { Team, AuctionState }
         };
@@ -106,8 +111,18 @@ async function loadSyncPayloadForSocket(socket) {
         stateObj.currentPlayer = hydrateSeasonPlayer(stateObj.currentPlayer);
     }
 
+    const activeSeasonDoc = ctx.seasonDoc || ctx.tournament;
+
     return {
         ...stateObj,
+        seasonId: ctx.seasonId ? String(ctx.seasonId) : null,
+        tournamentId: ctx.parentTournamentId ? String(ctx.parentTournamentId) : null,
+        tournamentStatus: activeSeasonDoc?.status || 'OPEN',
+        seasonPhase: activeSeasonDoc?.seasonPhase || 'NOT_STARTED',
+        isReadOnly:
+            activeSeasonDoc?.status === 'CLOSED' ||
+            activeSeasonDoc?.status === 'ARCHIVED' ||
+            activeSeasonDoc?.seasonPhase === 'SEASON_ENDED',
         highestBidder: highestBidderObj,
         teams: standardizedTeams,
         timer: timerVal,
@@ -118,7 +133,7 @@ async function loadSyncPayloadForSocket(socket) {
 export const setupSocket = (io) => {
     ioInstance = io;
 
-    // Middleware for Auth & Tournament Room Validation
+    // Middleware for Auth & Season Room Validation
     io.use((socket, next) => {
         const token = socket.handshake.auth?.token;
         if (!token) return next(new Error('Authentication error: No token provided'));
@@ -127,27 +142,43 @@ export const setupSocket = (io) => {
             if (err) return next(new Error('Authentication error: Invalid token'));
 
             try {
-                const requestedTournamentId = decoded.tournamentId || socket.handshake.auth?.tournamentId || null;
+                // Prefer explicit seasonId over tournamentId (tournamentId is the Parent Tournament in hierarchy)
+                const requestedSeasonId =
+                    decoded.seasonId ||
+                    socket.handshake.auth?.seasonId ||
+                    decoded.tournamentId ||
+                    socket.handshake.auth?.tournamentId ||
+                    null;
 
-                if (requestedTournamentId) {
-                    const tournament = await Tournament.findById(requestedTournamentId);
-                    if (!tournament) {
-                        return next(new Error('Authentication error: Tournament not found'));
+                if (requestedSeasonId) {
+                    const seasonDoc = await Season.findById(requestedSeasonId);
+                    if (!seasonDoc) {
+                        return next(new Error('Authentication error: Season not found'));
                     }
 
                     const role = decoded.role?.toLowerCase();
                     if (role !== 'admin' && role !== 'spectator' && decoded.userId) {
-                        const membership = await TournamentUser.findOne({
-                            tournament: tournament._id,
+                        let membership = await TournamentUser.findOne({
+                            seasonId: seasonDoc._id,
                             user: decoded.userId
                         });
                         if (!membership) {
-                            return next(new Error('Authentication error: Not a member of this tournament'));
+                            membership = await TournamentUser.findOne({
+                                tournament: seasonDoc._id,
+                                user: decoded.userId,
+                                $or: [{ seasonId: { $exists: false } }, { seasonId: null }]
+                            });
+                        }
+                        if (!membership) {
+                            return next(new Error('Authentication error: Not a member of this season'));
                         }
                     }
 
-                    socket.tournamentId = String(tournament._id);
-                    socket.tournamentRoom = `tournament:${tournament._id}`;
+                    socket.seasonId = String(seasonDoc._id);
+                    socket.tournamentId = String(seasonDoc._id);
+                    socket.parentTournamentId = seasonDoc.tournamentId ? String(seasonDoc.tournamentId) : null;
+                    socket.tournamentRoom = `season:${seasonDoc._id}`;
+                    socket.legacyRoom = `tournament:${seasonDoc._id}`;
                     socket.user = decoded;
                     return next();
                 }
@@ -162,38 +193,44 @@ export const setupSocket = (io) => {
                         return next(new Error('Authentication error: Session expired or invalid'));
                     }
 
-                    let legacyTournament = null;
+                    let legacySeason = null;
                     try {
-                        legacyTournament = await resolveLegacySeasonOneTournament();
+                        legacySeason = await resolveLegacySeasonOneTournament();
                     } catch {
-                        legacyTournament = null;
+                        legacySeason = null;
                     }
 
-                    socket.tournamentId = legacyTournament ? String(legacyTournament._id) : null;
-                    socket.tournamentRoom = legacyTournament
-                        ? `tournament:${legacyTournament._id}`
+                    socket.seasonId = legacySeason ? String(legacySeason._id) : null;
+                    socket.tournamentId = socket.seasonId;
+                    socket.parentTournamentId = legacySeason?.tournamentId ? String(legacySeason.tournamentId) : null;
+                    socket.tournamentRoom = legacySeason
+                        ? `season:${legacySeason._id}`
                         : 'tournament:season1';
+                    socket.legacyRoom = legacySeason ? `tournament:${legacySeason._id}` : null;
                     socket.user = decoded;
                     return next();
                 }
 
-                // Admin without explicit tournamentId defaults to admin-global or Season 1 legacy room
+                // Admin without explicit seasonId defaults to Season 1 legacy room
                 if (decoded.role?.toLowerCase() === 'admin') {
-                    let legacyTournament = null;
+                    let legacySeason = null;
                     try {
-                        legacyTournament = await resolveLegacySeasonOneTournament();
+                        legacySeason = await resolveLegacySeasonOneTournament();
                     } catch {
-                        legacyTournament = null;
+                        legacySeason = null;
                     }
-                    socket.tournamentId = legacyTournament ? String(legacyTournament._id) : null;
-                    socket.tournamentRoom = legacyTournament
-                        ? `tournament:${legacyTournament._id}`
+                    socket.seasonId = legacySeason ? String(legacySeason._id) : null;
+                    socket.tournamentId = socket.seasonId;
+                    socket.parentTournamentId = legacySeason?.tournamentId ? String(legacySeason.tournamentId) : null;
+                    socket.tournamentRoom = legacySeason
+                        ? `season:${legacySeason._id}`
                         : 'tournament:season1';
+                    socket.legacyRoom = legacySeason ? `tournament:${legacySeason._id}` : null;
                     socket.user = decoded;
                     return next();
                 }
 
-                return next(new Error('Authentication error: tournamentId is required'));
+                return next(new Error('Authentication error: seasonId is required'));
             } catch (dbErr) {
                 console.error('Socket Auth DB Error:', dbErr);
                 return next(new Error('Authentication error: Internal Server Error'));
@@ -206,6 +243,9 @@ export const setupSocket = (io) => {
         const roomName = socket.tournamentRoom || 'tournament:season1';
 
         socket.join(roomName);
+        if (socket.legacyRoom && socket.legacyRoom !== roomName) {
+            socket.join(socket.legacyRoom);
+        }
         console.log(`Socket connected: ${socket.id} (User: ${teamCode}, Room: ${roomName})`);
 
         if (!connectedUsersByRoom.has(roomName)) {
@@ -228,6 +268,13 @@ export const setupSocket = (io) => {
             } catch (err) {
                 console.error('Manual sync error', err);
             }
+        });
+
+        socket.on('season:join_admin_room', (targetSeasonId) => {
+            if (socket.user?.role?.toLowerCase() !== 'admin') return;
+            if (!targetSeasonId || !mongoose.Types.ObjectId.isValid(String(targetSeasonId))) return;
+            socket.join(`season:${targetSeasonId}`);
+            socket.join(`tournament:${targetSeasonId}`);
         });
 
         socket.on('disconnect', async () => {

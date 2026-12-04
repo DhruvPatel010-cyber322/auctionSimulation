@@ -10,11 +10,12 @@ import { toCr } from '../utils/formatCurrency';
 import { PLAYER_SETS } from '../constants/playerSets';
 import RtmAuctionPanel from '../components/RtmAuctionPanel';
 
-function decodeTournamentId() {
+function decodeSeasonId() {
     try {
         const token = localStorage.getItem('token');
         if (!token) return null;
-        return JSON.parse(atob(token.split('.')[1])).tournamentId || null;
+        const payload = JSON.parse(atob(token.split('.')[1]));
+        return payload.seasonId || payload.tournamentId || null;
     } catch {
         return null;
     }
@@ -40,7 +41,7 @@ const AuctionPage = () => {
     const [showSoldPopup, setShowSoldPopup] = useState(false);
     const [soldPopupData, setSoldPopupData] = useState(null);
     const [rtmState, setRtmState] = useState(null);
-    const tournamentId = decodeTournamentId();
+    const tournamentId = decodeSeasonId();
 
     const refreshRtmState = async () => {
         if (!tournamentId) return;
