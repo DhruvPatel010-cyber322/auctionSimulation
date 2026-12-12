@@ -139,6 +139,7 @@ _dev_archive/
 server/scripts/*
 !server/scripts/migrate_hierarchy_to_seasons.mjs
 !server/scripts/rollback_hierarchy_migration.mjs
+!server/scripts/migrate_players_to_global_master.mjs
 *.csv
 
 # Schedule data
@@ -160,3 +161,60 @@ server/pipeline/
 server/point\ system.zip
 
 server/api_docs.md
+
+# Newly created local unit and MongoDB integration tests (preserve previously tracked baseline tests)
+server/tests/*.integration.test.mjs
+server/tests/auctionRtmStabilization.test.mjs
+server/tests/authAndSessionReliability.test.mjs
+server/tests/automaticSetAuction.test.mjs
+server/tests/globalPlayerMaster.test.mjs
+server/tests/globalPlayerSafetyAudit.test.mjs
+server/tests/phase3AdminIsolation.test.mjs
+server/tests/phase4AdminModules.test.mjs
+server/tests/phase7dConfigAndSchedule.test.mjs
+server/tests/phase7e1MigrationStabilization.test.mjs
+server/tests/phase8PerformanceAndStability.test.mjs
+server/tests/playingXiAndSchedule.test.mjs
+server/tests/tradeSystem.test.mjs
+
+# Temporary QA scripts, test fixtures, reports, and coverage output
+qa_*.js
+qa_*.cjs
+qa_*.mjs
+*_qa.js
+*_qa.cjs
+*_qa.mjs
+server/tests/fixtures/
+test-fixtures/
+test-report*.json
+test-report*.xml
+junit.xml
+coverage/
+.nyc_output/
+
+# Temporary MongoDB data dirs, browser test artifacts, and temporary build dirs
+tmp-mongo*/
+mongod-data*/
+mongo-rs-*/
+.mongodb-temp/
+playwright-report/
+test-results/
+.playwright/
+screenshots/
+dist_*/
+client/dist_*/
+
+# Database backups and private credential files
+backups/
+dump/
+*.bson
+*.archive
+*.archive.gz
+*.mongodump
+*.pem
+*firebase-adminsdk*.json
+serviceAccount*.json
+
+# Agent scratch artifacts
+.gemini/
+scratch/
