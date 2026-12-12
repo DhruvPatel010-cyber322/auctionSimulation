@@ -4,7 +4,8 @@ import Season from './models/Season.js';
 import TournamentUser from './models/TournamentUser.js';
 import jwt from 'jsonwebtoken';
 import mongoose from 'mongoose';
-import { getSeasonContext, hydrateSeasonPlayer, resolveLegacySeasonOneTournament } from './utils/seasonContext.js';
+import { getSeasonContext, hydrateSeasonPlayer, SEASON_PLAYER_POPULATE, resolveLegacySeasonOneTournament } from './utils/seasonContext.js';
+import { buildAuctionPayload } from './services/auctionSetService.js';
 
 let ioInstance;
 let timerInterval = null;
@@ -12,49 +13,91 @@ let timerInterval = null;
 // Per-tournament room state: roomName -> Map<socketId, teamCode>
 const connectedUsersByRoom = new Map();
 
-// Per-tournament timer state: roomName -> { endsAt, isProcessing, tournamentId }
+// Per-tournament timer state: roomName -> { endsAt, isProcessing, tournamentId, kind }
 const activeTimers = new Map();
 
 export const getIO = () => ioInstance;
 
-export const updateAuctionTimer = (endsAt, roomName = 'tournament:season1', tournamentId = null) => {
+export const hasActiveTimer = (roomName = 'tournament:season1') => {
+    const entry = activeTimers.get(roomName);
+    return Boolean(entry && (entry.isProcessing || entry.endsAt));
+};
+
+export const getActiveTimersSnapshot = () =>
+    Array.from(activeTimers.entries()).map(([roomName, state]) => ({
+        roomName,
+        endsAt: state.endsAt ? new Date(state.endsAt) : null,
+        isProcessing: Boolean(state.isProcessing),
+        tournamentId: state.tournamentId || null,
+        kind: state.kind || 'BIDDING'
+    }));
+
+export const clearActiveTimers = () => {
+    activeTimers.clear();
+};
+
+export const updateAuctionTimer = (endsAt, roomName = 'tournament:season1', tournamentId = null, options = {}) => {
     if (!endsAt) {
         activeTimers.delete(roomName);
         return;
     }
+    const kind = options?.kind === 'TRANSITION' ? 'TRANSITION' : 'BIDDING';
     activeTimers.set(roomName, {
         endsAt: new Date(endsAt),
         isProcessing: false,
-        tournamentId: tournamentId ? String(tournamentId) : null
+        tournamentId: tournamentId ? String(tournamentId) : null,
+        kind
     });
 };
 
-// Timer / Auction Loop (checks all active tournament rooms independently)
-export const startAuctionCheckLoop = () => {
-    if (timerInterval) clearInterval(timerInterval);
+export const processExpiredAuctionTimers = async (deps = {}) => {
+    const now = deps.now ? new Date(deps.now) : new Date();
+    let resolveFn = deps.resolveAuctionTurn;
+    let advanceFn = deps.advanceSetAfterTransition;
+
+    for (const [roomName, timerState] of activeTimers.entries()) {
+        try {
+            if (timerState.endsAt && !timerState.isProcessing && now >= timerState.endsAt) {
+                const timerKind = timerState.kind || 'BIDDING';
+                console.log(`[Timer:${roomName}] Expired (${timerKind}), processing...`);
+                timerState.isProcessing = true;
+                timerState.endsAt = null;
+                if (timerKind === 'TRANSITION') {
+                    if (!advanceFn) {
+                        advanceFn = (await import('./services/auctionSetService.js')).advanceSetAfterTransition;
+                    }
+                    await advanceFn(true, timerState.tournamentId, roomName);
+                } else {
+                    if (!resolveFn) {
+                        resolveFn = (await import('./controllers/auctionController.js')).resolveAuctionTurn;
+                    }
+                    await resolveFn(true, timerState.tournamentId, roomName);
+                }
+            }
+        } catch (err) {
+            console.error(`[Timer:${roomName}] Auction Queue Error:`, err);
+            timerState.isProcessing = false;
+        }
+    }
+};
+
+// Timer / Auction Loop (idempotent: avoids duplicate loops unless explicitly restarted)
+export const startAuctionCheckLoop = ({ restart = false } = {}) => {
+    if (timerInterval) {
+        if (!restart) return;
+        clearInterval(timerInterval);
+    }
 
     timerInterval = setInterval(async () => {
-        const now = new Date();
-        for (const [roomName, timerState] of activeTimers.entries()) {
-            try {
-                if (timerState.endsAt && !timerState.isProcessing && now >= timerState.endsAt) {
-                    console.log(`[Timer:${roomName}] Expired, resolving turn...`);
-                    timerState.isProcessing = true;
-                    timerState.endsAt = null;
-
-                    const controller = await import('./controllers/auctionController.js');
-                    await controller.resolveAuctionTurn(true, timerState.tournamentId, roomName);
-                }
-            } catch (err) {
-                console.error(`[Timer:${roomName}] Auction Queue Error:`, err);
-                timerState.isProcessing = false;
-            }
-        }
+        await processExpiredAuctionTimers();
     }, 1000);
 };
 
 export const stopAuctionCheckLoop = () => {
-    if (timerInterval) clearInterval(timerInterval);
+    if (timerInterval) {
+        clearInterval(timerInterval);
+        timerInterval = null;
+    }
 };
 
 function emitRoomUsersList(io, roomName) {
@@ -79,55 +122,21 @@ async function loadSyncPayloadForSocket(socket) {
         };
     }
 
-    const { Team: TeamModel, AuctionState: AuctionStateModel } = ctx.models;
-    const stateQuery = AuctionStateModel.findOne(ctx.scopeFilter);
-    const state = ctx.isSeasonOne
-        ? await stateQuery.populate('currentPlayer')
-        : await stateQuery.populate({ path: 'currentPlayer', populate: { path: 'masterPlayerId' } });
+    const { Team: TeamModel, AuctionState: AuctionStateModel, Player: PlayerModel } = ctx.models;
+    const rawStateQuery = AuctionStateModel.findOne(ctx.scopeFilter);
+    const populatedStateQuery = ctx.isSeasonOne
+        ? rawStateQuery.populate('currentPlayer')
+        : rawStateQuery.populate({ path: 'currentPlayer', populate: SEASON_PLAYER_POPULATE });
+    const rawTeamQuery = TeamModel.find(ctx.scopeFilter);
 
-    const teams = await TeamModel.find(ctx.scopeFilter);
-
-    let timerVal = 0;
-    if (state?.timerEndsAt && state.status === 'ACTIVE') {
-        timerVal = Math.max(0, Math.ceil((new Date(state.timerEndsAt) - new Date()) / 1000));
+    const [state, teams] = await Promise.all([
+        typeof populatedStateQuery.lean === 'function' ? populatedStateQuery.lean() : populatedStateQuery,
+        typeof rawTeamQuery.lean === 'function' ? rawTeamQuery.lean() : rawTeamQuery
+    ]);
+    if (!ctx.models?.Player) {
+        ctx.models.Player = PlayerModel || (await import('./models/Player.js')).default;
     }
-
-    const standardizedTeams = teams.map(t => ({
-        ...t.toObject(),
-        id: t.code,
-        budget: t.remainingPurse
-    }));
-
-    let highestBidderObj = null;
-    if (state && state.highestBidder) {
-        const bidderTeam = standardizedTeams.find(t => t.code === state.highestBidder);
-        highestBidderObj = bidderTeam
-            ? { id: bidderTeam.code, name: bidderTeam.name }
-            : { id: state.highestBidder, name: 'Unknown' };
-    }
-
-    const stateObj = state ? state.toObject() : {};
-    if (!ctx.isSeasonOne && stateObj.currentPlayer) {
-        stateObj.currentPlayer = hydrateSeasonPlayer(stateObj.currentPlayer);
-    }
-
-    const activeSeasonDoc = ctx.seasonDoc || ctx.tournament;
-
-    return {
-        ...stateObj,
-        seasonId: ctx.seasonId ? String(ctx.seasonId) : null,
-        tournamentId: ctx.parentTournamentId ? String(ctx.parentTournamentId) : null,
-        tournamentStatus: activeSeasonDoc?.status || 'OPEN',
-        seasonPhase: activeSeasonDoc?.seasonPhase || 'NOT_STARTED',
-        isReadOnly:
-            activeSeasonDoc?.status === 'CLOSED' ||
-            activeSeasonDoc?.status === 'ARCHIVED' ||
-            activeSeasonDoc?.seasonPhase === 'SEASON_ENDED',
-        highestBidder: highestBidderObj,
-        teams: standardizedTeams,
-        timer: timerVal,
-        timerEndsAt: state?.timerEndsAt
-    };
+    return buildAuctionPayload(state, teams, ctx);
 }
 
 export const setupSocket = (io) => {
@@ -261,8 +270,15 @@ export const setupSocket = (io) => {
             console.error(err);
         }
 
-        socket.on('auction:request_sync', async () => {
+        socket.on('auction:request_sync', async (requestedSeasonId = null) => {
             try {
+                const isAdmin = socket.user?.role?.toLowerCase() === 'admin';
+                if (isAdmin && requestedSeasonId && mongoose.Types.ObjectId.isValid(String(requestedSeasonId))) {
+                    const seasonDoc = await Season.findById(requestedSeasonId);
+                    if (!seasonDoc) return;
+                    socket.seasonId = String(seasonDoc._id);
+                    socket.tournamentId = String(seasonDoc._id);
+                }
                 const payload = await loadSyncPayloadForSocket(socket);
                 socket.emit('auction:sync', payload);
             } catch (err) {
@@ -270,21 +286,66 @@ export const setupSocket = (io) => {
             }
         });
 
-        socket.on('season:join_admin_room', (targetSeasonId) => {
+        socket.on('season:join_admin_room', async (targetSeasonId) => {
             if (socket.user?.role?.toLowerCase() !== 'admin') return;
             if (!targetSeasonId || !mongoose.Types.ObjectId.isValid(String(targetSeasonId))) return;
-            socket.join(`season:${targetSeasonId}`);
-            socket.join(`tournament:${targetSeasonId}`);
+
+            try {
+                const seasonDoc = await Season.findById(targetSeasonId);
+                if (!seasonDoc) return;
+
+                const prevRoom = socket.tournamentRoom || roomName;
+                const nextRoom = `season:${seasonDoc._id}`;
+                const nextLegacyRoom = `tournament:${seasonDoc._id}`;
+
+                if (typeof socket.leave === 'function') {
+                    if (prevRoom && prevRoom !== nextRoom) {
+                        socket.leave(prevRoom);
+                    }
+                    if (socket.legacyRoom && socket.legacyRoom !== nextLegacyRoom) {
+                        socket.leave(socket.legacyRoom);
+                    }
+                }
+
+                if (prevRoom && prevRoom !== nextRoom) {
+                    const prevMap = connectedUsersByRoom.get(prevRoom);
+                    if (prevMap) {
+                        prevMap.delete(socket.id);
+                        if (prevMap.size === 0) connectedUsersByRoom.delete(prevRoom);
+                        emitRoomUsersList(io, prevRoom);
+                    }
+                    if (!connectedUsersByRoom.has(nextRoom)) {
+                        connectedUsersByRoom.set(nextRoom, new Map());
+                    }
+                    connectedUsersByRoom.get(nextRoom).set(socket.id, teamCode);
+                    emitRoomUsersList(io, nextRoom);
+                }
+
+                socket.seasonId = String(seasonDoc._id);
+                socket.tournamentId = String(seasonDoc._id);
+                socket.parentTournamentId = seasonDoc.tournamentId ? String(seasonDoc.tournamentId) : null;
+                socket.tournamentRoom = nextRoom;
+                socket.legacyRoom = nextLegacyRoom;
+
+                socket.join(nextRoom);
+                socket.join(nextLegacyRoom);
+
+                const payload = await loadSyncPayloadForSocket(socket);
+                socket.emit('auction:sync', payload);
+            } catch (err) {
+                console.error('Failed to join admin season room', err);
+            }
         });
 
         socket.on('disconnect', async () => {
-            console.log(`Socket disconnected: ${socket.id} (User: ${teamCode}, Room: ${roomName})`);
-            const roomMap = connectedUsersByRoom.get(roomName);
+            const activeRoom = socket.tournamentRoom || roomName;
+            console.log(`Socket disconnected: ${socket.id} (User: ${teamCode}, Room: ${activeRoom})`);
+            const roomMap = connectedUsersByRoom.get(activeRoom);
             if (roomMap) {
                 roomMap.delete(socket.id);
-                if (roomMap.size === 0) connectedUsersByRoom.delete(roomName);
+                if (roomMap.size === 0) connectedUsersByRoom.delete(activeRoom);
             }
-            emitRoomUsersList(io, roomName);
+            emitRoomUsersList(io, activeRoom);
         });
     });
 };

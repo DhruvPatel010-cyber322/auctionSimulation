@@ -26,14 +26,18 @@ import getFantasyPlayerModel from '../models/FantasyPlayer.js';
 import getFantasyMatchModel from '../models/FantasyMatch.js';
 import { getLivePointsApiUrl, fetchLivePointsApi, computeSeasonRawPoints } from '../config/livePointsApi.js';
 import { findUniqueDbPlayer, normalizeApiName } from '../utils/playerMatcher.js';
-import { hydrateSeasonPlayer } from '../utils/seasonContext.js';
+import { hydrateSeasonPlayer, SEASON_PLAYER_POPULATE } from '../utils/seasonContext.js';
 
 const POLL_INTERVAL_MS  = 2 * 60 * 1000; // 2 minutes
 const MATCH_DURATION_MS = (5 * 60) * 60 * 1000; // 5h (as requested)
 
 // ── Per-match in-memory job registry (supports double-headers) ───────────────
-// Map<string, { matchId, matchName, startTime, isLive, lastUpdatedAt, pollTimer, stopTimer, startTimer }>
+// Map<string, { matchId, matchName, startTime, isLive, isPollInFlight, lastUpdatedAt, pollTimer, stopTimer, startTimer }>
 const matchJobs = new Map();
+let isShuttingDown = false;
+
+export const isSyncShuttingDown = () => isShuttingDown;
+export const resetSyncShutdownState = () => { isShuttingDown = false; };
 
 export const getSyncState = () => {
     const jobs = Array.from(matchJobs.values());
@@ -81,6 +85,8 @@ export async function syncApiPlayersForSeason(apiPlayers, matchId, deps = {}) {
     let updated = 0;
     let ambiguous = 0;
     let notFound = 0;
+    const ambiguousPlayers = [];
+    const unmatchedPlayers = [];
 
     // A. Legacy Season 1 (only if active/running, or legacy DB with no default Season 1 doc)
     const s1Season = await SeasonModel.findOne({ isDefaultLegacy: true }).lean();
@@ -88,6 +94,9 @@ export async function syncApiPlayersForSeason(apiPlayers, matchId, deps = {}) {
 
     if (s1Writable) {
         const dbPlayers = await MasterPlayerModel.find({}).lean();
+        const s1BulkOps = [];
+        const s1FallbackUpdates = [];
+
         for (const apiPlayer of apiPlayers) {
             const normalizedName = normalizeApiName(apiPlayer.player);
             const auctionMatch = findUniqueDbPlayer(dbPlayers, apiPlayer);
@@ -95,11 +104,13 @@ export async function syncApiPlayersForSeason(apiPlayers, matchId, deps = {}) {
             if (auctionMatch.ambiguous) {
                 console.warn(`${tag} [S1] Ambiguous match for "${normalizedName}" — candidates: [${auctionMatch.candidates.join(', ')}] — skipping`);
                 ambiguous++;
+                ambiguousPlayers.push({ scope: 'S1', name: normalizedName, candidates: auctionMatch.candidates });
                 continue;
             }
             const dbPlayer = auctionMatch.player;
             if (!dbPlayer) {
                 notFound++;
+                unmatchedPlayers.push({ scope: 'S1', name: normalizedName, externalPlayerId: apiPlayer.player_id ?? null });
                 continue;
             }
 
@@ -117,8 +128,24 @@ export async function syncApiPlayersForSeason(apiPlayers, matchId, deps = {}) {
             updateData.perMatchPoints = updatedPerMatchPoints;
             updateData.points = computeSeasonRawPoints(updatedPerMatchPoints);
 
-            await MasterPlayerModel.findByIdAndUpdate(dbPlayer._id, { $set: updateData });
+            s1BulkOps.push({
+                updateOne: {
+                    filter: { _id: dbPlayer._id },
+                    update: { $set: updateData }
+                }
+            });
+            s1FallbackUpdates.push({ id: dbPlayer._id, updateData });
             updated++;
+        }
+
+        if (s1BulkOps.length > 0) {
+            if (typeof MasterPlayerModel.bulkWrite === 'function') {
+                await MasterPlayerModel.bulkWrite(s1BulkOps, { ordered: false });
+            } else {
+                for (const op of s1FallbackUpdates) {
+                    await MasterPlayerModel.findByIdAndUpdate(op.id, { $set: op.updateData });
+                }
+            }
         }
     } else {
         console.log(`${tag} [S1] Skipped Season 1 update (status=${s1Season.status})`);
@@ -129,13 +156,15 @@ export async function syncApiPlayersForSeason(apiPlayers, matchId, deps = {}) {
         usesLegacyCollections: { $ne: true },
         isDefaultLegacy: { $ne: true },
         status: { $in: ['ACTIVE', 'RUNNING'] }
-    }).lean();
+    }).select('_id seasonNumber status').lean();
 
     for (const seasonDoc of activeIsolatedSeasons) {
         const rawSeasonPlayers = await SeasonPlayerModel.find({ seasonId: seasonDoc._id })
-            .populate('masterPlayerId')
+            .populate(SEASON_PLAYER_POPULATE)
             .lean();
         const matchableSeasonPlayers = rawSeasonPlayers.map(sp => hydrateSeasonPlayer(sp));
+        const spBulkOps = [];
+        const spFallbackUpdates = [];
 
         for (const apiPlayer of apiPlayers) {
             const normalizedName = normalizeApiName(apiPlayer.player);
@@ -144,11 +173,13 @@ export async function syncApiPlayersForSeason(apiPlayers, matchId, deps = {}) {
             if (matchResult.ambiguous) {
                 console.warn(`${tag} [S${seasonDoc.seasonNumber}:${seasonDoc._id}] Ambiguous match for "${normalizedName}" — skipping`);
                 ambiguous++;
+                ambiguousPlayers.push({ scope: `S${seasonDoc.seasonNumber}:${seasonDoc._id}`, name: normalizedName, candidates: matchResult.candidates });
                 continue;
             }
             const sp = matchResult.player;
             if (!sp) {
                 notFound++;
+                unmatchedPlayers.push({ scope: `S${seasonDoc.seasonNumber}:${seasonDoc._id}`, name: normalizedName, externalPlayerId: apiPlayer.player_id ?? null });
                 continue;
             }
 
@@ -158,24 +189,42 @@ export async function syncApiPlayersForSeason(apiPlayers, matchId, deps = {}) {
             if (matchIdx !== -1) updatedPerMatchPoints[matchIdx] = entry;
             else updatedPerMatchPoints.push(entry);
 
-            await SeasonPlayerModel.findByIdAndUpdate(sp._id, {
-                $set: {
-                    perMatchPoints: updatedPerMatchPoints,
-                    points: computeSeasonRawPoints(updatedPerMatchPoints)
+            const spUpdate = {
+                perMatchPoints: updatedPerMatchPoints,
+                points: computeSeasonRawPoints(updatedPerMatchPoints)
+            };
+            spBulkOps.push({
+                updateOne: {
+                    filter: { _id: sp._id },
+                    update: { $set: spUpdate }
                 }
             });
+            spFallbackUpdates.push({ id: sp._id, spUpdate });
             updated++;
+        }
+
+        if (spBulkOps.length > 0) {
+            if (typeof SeasonPlayerModel.bulkWrite === 'function') {
+                await SeasonPlayerModel.bulkWrite(spBulkOps, { ordered: false });
+            } else {
+                for (const op of spFallbackUpdates) {
+                    await SeasonPlayerModel.findByIdAndUpdate(op.id, { $set: op.spUpdate });
+                }
+            }
         }
     }
 
-    return { updated, ambiguous, notFound };
+    return { updated, ambiguous, notFound, ambiguousPlayers, unmatchedPlayers };
 }
 
 async function pollAndUpdate(job) {
+    if (isShuttingDown || job.isPollInFlight) return;
+    job.isPollInFlight = true;
     const tag = `[LiveSync:${job.matchId}]`;
     try {
         // 1. Fetch points from external API (15s timeout)
         const res = await fetchLivePointsApi(`/points?match_id=${job.matchId}`);
+        if (isShuttingDown) return;
         if (!res.ok) {
             console.warn(`${tag} /points responded ${res.status} — skipping tick`);
             return;
@@ -190,13 +239,26 @@ async function pollAndUpdate(job) {
         // 2. Update FANTASY module (dream11 DB — kept independent)
         const FantasyPlayer = await getFantasyPlayerModel();
         const fantasyPlayers = await FantasyPlayer.find({}).lean();
+        const fantasyOps = [];
         for (const apiPlayer of apiPlayers) {
             const basePoints = Number(apiPlayer.total) || 0;
             const fantasyMatch = findUniqueDbPlayer(fantasyPlayers, apiPlayer);
             if (fantasyMatch.player) {
-                await FantasyPlayer.findByIdAndUpdate(fantasyMatch.player._id, {
-                    $set: { points: basePoints }
+                fantasyOps.push({
+                    updateOne: {
+                        filter: { _id: fantasyMatch.player._id },
+                        update: { $set: { points: basePoints } }
+                    }
                 });
+            }
+        }
+        if (fantasyOps.length > 0) {
+            if (typeof FantasyPlayer.bulkWrite === 'function') {
+                await FantasyPlayer.bulkWrite(fantasyOps, { ordered: false });
+            } else {
+                for (const op of fantasyOps) {
+                    await FantasyPlayer.findByIdAndUpdate(op.updateOne.filter._id, op.updateOne.update);
+                }
             }
         }
 
@@ -210,6 +272,8 @@ async function pollAndUpdate(job) {
 
     } catch (err) {
         console.error(`${tag} Poll error:`, err.message);
+    } finally {
+        job.isPollInFlight = false;
     }
 }
 
@@ -285,6 +349,9 @@ async function stopPolling(matchId, options = {}) {
 }
 
 export async function stopAllPolling(options = {}) {
+    if (options.shuttingDown) {
+        isShuttingDown = true;
+    }
     const ids = Array.from(matchJobs.keys());
     for (const id of ids) {
         await stopPolling(id, options);
@@ -313,6 +380,7 @@ function parseISTDate(dateStr, timeStr) {
 }
 
 export async function scheduleMatchesForDate(schedule, options = {}) {
+    if (isShuttingDown) return [];
     const now = options.now || new Date();
     const todayIST = options.todayIST || getTodayISTDateString(now);
     const matchDurationMs = options.matchDurationMs || MATCH_DURATION_MS;
@@ -383,6 +451,7 @@ export async function scheduleMatchesForDate(schedule, options = {}) {
 }
 
 export async function startLivePointsSync(options = {}) {
+    if (isShuttingDown) return;
     try {
         if (!options.skipEnvCheck) {
             getLivePointsApiUrl();

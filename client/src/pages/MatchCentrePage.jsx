@@ -248,6 +248,18 @@ const ScheduleView = ({ schedule, allTeams, allVenues, teamLogoMap = {} }) => {
     const [statusFilter, setStatusFilter] = useState('All');
     const [venueFilter, setVenueFilter] = useState('All');
 
+    if (!schedule || schedule.length === 0) {
+        return (
+            <div className="bg-white rounded-3xl border border-dashed border-gray-200 p-12 text-center shadow-sm max-w-2xl mx-auto">
+                <Calendar size={48} className="mx-auto text-emerald-500/70 mb-4" />
+                <h3 className="text-xl font-black text-gray-900">IPL schedule coming soon.</h3>
+                <p className="text-sm text-gray-500 mt-2">
+                    The official IPL fixtures have not been published yet. Check back once the schedule is uploaded.
+                </p>
+            </div>
+        );
+    }
+
     const filteredSchedule = schedule.filter(match => {
         const teamMatch = teamFilter === 'All' || match.Team1Code === teamFilter || match.Team2Code === teamFilter;
         const statusMatch = statusFilter === 'All' || match.MatchStatus === statusFilter;

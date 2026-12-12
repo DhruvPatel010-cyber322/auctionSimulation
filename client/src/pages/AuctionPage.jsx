@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import { Gavel, Clock, Trophy, User, Play, AlertCircle, Plane, RefreshCw, Users, ArrowRight } from 'lucide-react';
 import { useSocket } from '../context/SocketContext';
@@ -9,6 +9,111 @@ import { placeBid, getPlayers, getRtmState } from '../services/api';
 import { toCr } from '../utils/formatCurrency';
 import { PLAYER_SETS } from '../constants/playerSets';
 import RtmAuctionPanel from '../components/RtmAuctionPanel';
+
+// Isolated countdown components avoid re-rendering bidHistory & recentSales on every timer tick
+const AuctionTimerCard = React.memo(({ timerEndsAt, status, remainingTime, bidDuration, timer, isSold }) => {
+    const computeInitial = () => {
+        if (!timerEndsAt || status !== 'ACTIVE') {
+            if (status === 'PAUSED' && remainingTime != null) {
+                return Math.max(0, Math.ceil(Number(remainingTime) / 1000));
+            }
+            if (status === 'SOLD' || status === 'UNSOLD') return 0;
+            if (status === 'WAITING') return Number(bidDuration || 30);
+            if (timer != null) return Math.max(0, Number(timer));
+            return 30;
+        }
+        return Math.max(0, Math.ceil((new Date(timerEndsAt) - Date.now()) / 1000));
+    };
+
+    const [displayTimer, setDisplayTimer] = useState(computeInitial);
+
+    useEffect(() => {
+        if (!timerEndsAt || status !== 'ACTIVE') {
+            setDisplayTimer(computeInitial());
+            return;
+        }
+        const updateRemaining = () => {
+            const diff = Math.max(0, Math.ceil((new Date(timerEndsAt) - Date.now()) / 1000));
+            setDisplayTimer(diff);
+            return diff;
+        };
+        const initialDiff = updateRemaining();
+        if (initialDiff <= 0) return;
+
+        const interval = setInterval(() => {
+            if (updateRemaining() <= 0) clearInterval(interval);
+        }, 200);
+        return () => clearInterval(interval);
+    }, [timerEndsAt, status, remainingTime, bidDuration, timer]);
+
+    return (
+        <div className={cn(
+            "rounded-3xl p-6 flex flex-col items-center justify-center transition-colors duration-500",
+            displayTimer <= 10 && !isSold ? "bg-red-50 border-2 border-red-100" : "bg-gray-900 text-white"
+        )}>
+            <h3 className={cn("text-sm font-bold uppercase tracking-widest mb-2", displayTimer <= 10 && !isSold ? "text-red-500" : "text-white/50")}>
+                Time Remaining
+            </h3>
+            <div className="relative">
+                <span className={cn(
+                    "text-8xl font-black tabular-nums leading-none tracking-tighter",
+                    displayTimer <= 10 && !isSold ? "text-red-500" : "text-white"
+                )}>
+                    {isSold ? 0 : displayTimer}
+                </span>
+                <span className="text-2xl font-bold absolute top-2 -right-8 opacity-50">s</span>
+            </div>
+            {displayTimer <= 5 && !isSold && (
+                <div className="mt-4 px-4 py-1 bg-red-600 text-white text-xs font-bold rounded-full animate-bounce">
+                    CLOSING SOON
+                </div>
+            )}
+        </div>
+    );
+});
+
+const SetTransitionBadge = React.memo(({ status, transitionEndsAt, remainingTransitionTime }) => {
+    const computeRemaining = () => {
+        if (status === 'PAUSED_TRANSITION' && remainingTransitionTime != null) {
+            return Math.max(0, Math.ceil(Number(remainingTransitionTime) / 1000));
+        }
+        if (status === 'TRANSITION' && transitionEndsAt) {
+            return Math.max(0, Math.ceil((new Date(transitionEndsAt) - Date.now()) / 1000));
+        }
+        return 0;
+    };
+
+    const [seconds, setSeconds] = useState(computeRemaining);
+
+    useEffect(() => {
+        if (status === 'PAUSED_TRANSITION' && remainingTransitionTime != null) {
+            setSeconds(Math.max(0, Math.ceil(Number(remainingTransitionTime) / 1000)));
+            return;
+        }
+        if (status !== 'TRANSITION' || !transitionEndsAt) {
+            setSeconds(0);
+            return;
+        }
+        const updateTransition = () => {
+            const diff = Math.max(0, Math.ceil((new Date(transitionEndsAt) - Date.now()) / 1000));
+            setSeconds(diff);
+            return diff;
+        };
+        if (updateTransition() <= 0) return;
+        const interval = setInterval(() => {
+            if (updateTransition() <= 0) clearInterval(interval);
+        }, 200);
+        return () => clearInterval(interval);
+    }, [status, transitionEndsAt, remainingTransitionTime]);
+
+    return (
+        <span className="px-3 py-1 rounded-full bg-emerald-600 text-white text-xs font-black tabular-nums">
+            {status === 'PAUSED_TRANSITION'
+                ? `Next Paused (${seconds}s)`
+                : `Next Player in ${seconds}s`}
+        </span>
+    );
+});
 
 function decodeSeasonId() {
     try {
@@ -28,7 +133,8 @@ const AuctionPage = () => {
         currentPlayer: null,
         currentBid: 0,
         highestBidder: null,
-        timer: 10,
+        timer: 30,
+        bidDuration: 30,
         isSold: false,
         bidHistory: [],
         teams: []
@@ -42,8 +148,27 @@ const AuctionPage = () => {
     const [soldPopupData, setSoldPopupData] = useState(null);
     const [rtmState, setRtmState] = useState(null);
     const tournamentId = decodeSeasonId();
+    const pendingTimeoutsRef = useRef(new Set());
 
-    const refreshRtmState = async () => {
+    const scheduleTimeout = useCallback((fn, delay) => {
+        const id = setTimeout(() => {
+            pendingTimeoutsRef.current.delete(id);
+            fn();
+        }, delay);
+        pendingTimeoutsRef.current.add(id);
+        return id;
+    }, []);
+
+    useEffect(() => {
+        return () => {
+            for (const tid of pendingTimeoutsRef.current) {
+                clearTimeout(tid);
+            }
+            pendingTimeoutsRef.current.clear();
+        };
+    }, []);
+
+    const refreshRtmState = useCallback(async () => {
         if (!tournamentId) return;
         try {
             const res = await getRtmState(tournamentId);
@@ -51,21 +176,25 @@ const AuctionPage = () => {
         } catch {
             // Season 1 tournaments return 400 ("only available on Season 2+"); ignore cleanly
         }
-    };
+    }, [tournamentId]);
 
     // Initial Fetch for Recent Deals & Pending RTM
     useEffect(() => {
+        let cancelled = false;
         const fetchRecent = async () => {
             try {
-                const soldPlayers = await getPlayers({ status: 'SOLD' });
-                setRecentSales(soldPlayers.reverse());
+                const soldPlayers = await getPlayers({ status: 'SOLD' }, tournamentId);
+                if (!cancelled && Array.isArray(soldPlayers)) {
+                    setRecentSales([...soldPlayers].reverse());
+                }
             } catch (err) {
-                console.error("Failed to fetch recent sales", err);
+                if (!cancelled) console.error("Failed to fetch recent sales", err);
             }
         };
         fetchRecent();
         refreshRtmState();
-    }, [tournamentId]);
+        return () => { cancelled = true; };
+    }, [tournamentId, refreshRtmState]);
 
     useEffect(() => {
         if (user) {
@@ -75,7 +204,7 @@ const AuctionPage = () => {
 
     // ... (Audio Context remains same)
     const audioContextRef = useRef(null);
-    const playBeep = () => {
+    const playBeep = useCallback(() => {
         // ... (Audio Logic)
         try {
             if (!audioContextRef.current) audioContextRef.current = new (window.AudioContext || window.webkitAudioContext)();
@@ -87,46 +216,26 @@ const AuctionPage = () => {
             osc.frequency.value = 800;
             gain.gain.value = 0.1;
             osc.start();
-            setTimeout(() => osc.stop(), 100);
+            scheduleTimeout(() => osc.stop(), 100);
         } catch (e) {
             console.error(e);
         }
-    };
+    }, [scheduleTimeout]);
 
-    // ...
-
-    // Moved to useEffect to prevent null reference error
-
-    const addToast = (msg, type = 'info') => {
-        const id = Date.now();
+    const addToast = useCallback((msg, type = 'info') => {
+        const id = `${Date.now()}-${Math.random()}`;
         setToasts(prev => [...prev, { id, msg, type }]);
-        setTimeout(() => setToasts(prev => prev.filter(t => t.id !== id)), 4000);
-    };
+        scheduleTimeout(() => setToasts(prev => prev.filter(t => t.id !== id)), 4000);
+    }, [scheduleTimeout]);
 
     const [timerEndsAt, setTimerEndsAt] = useState(null);
-    const [displayTimer, setDisplayTimer] = useState(10);
-
-    useEffect(() => {
-        if (!timerEndsAt) return;
-
-        const interval = setInterval(() => {
-            const now = new Date();
-            const end = new Date(timerEndsAt);
-            const diff = Math.max(0, Math.ceil((end - now) / 1000));
-            setDisplayTimer(diff);
-
-            if (diff <= 0) clearInterval(interval);
-        }, 100); // Update freq high for responsiveness
-
-        return () => clearInterval(interval);
-    }, [timerEndsAt]);
 
     // Phase 4: Perfect Sync (Socket Listening)
     useEffect(() => {
         if (socket) {
-            // CRITICAL: Request sync immediately on mount to handle navigation/re-entry
-            console.log("Requesting Auction Sync...");
-            socket.emit('auction:request_sync');
+            if (socket.connected) {
+                socket.emit('auction:request_sync');
+            }
 
             const handleConnect = () => {
                 socket.emit('auction:request_sync');
@@ -134,7 +243,11 @@ const AuctionPage = () => {
             };
             socket.on('connect', handleConnect);
 
+            const isMatchingSeason = (payload) =>
+                !payload?.seasonId || !tournamentId || String(payload.seasonId) === String(tournamentId);
+
             const handleStateUpdate = (newState) => {
+                if (!isMatchingSeason(newState)) return;
                 setAuctionState(prev => ({
                     ...prev,
                     ...newState,
@@ -142,10 +255,7 @@ const AuctionPage = () => {
                 if (newState.rtmState) {
                     setRtmState(newState.rtmState);
                 }
-                // Sync Timer
-                if (newState.timerEndsAt) {
-                    setTimerEndsAt(newState.timerEndsAt);
-                }
+                setTimerEndsAt(newState.timerEndsAt || null);
 
                 // Update My Team Stats from the 'teams' array in state
                 if (user && newState.teams) {
@@ -160,26 +270,29 @@ const AuctionPage = () => {
 
             // 2. New Player (Animation Trigger but use State for Data)
             const handleAuctionStart = (data) => {
-                addToast(`New Player on Block: ${data.currentPlayer.name}`, 'info');
-                // State update handled by auction:state
+                if (!isMatchingSeason(data)) return;
+                addToast(`New Player on Block: ${data.currentPlayer?.name}`, 'info');
             };
             socket.on('auctionStart', handleAuctionStart);
 
             // 3. Bid Placed (Sound Only)
-            const handleBidPlaced = () => {
+            const handleBidPlaced = (data) => {
+                if (!isMatchingSeason(data)) return;
                 playBeep();
             };
             socket.on('bidPlaced', handleBidPlaced);
 
             // 4. Sold (Toast & Update Feed)
-            const handlePlayerSold = ({ player, soldTo, price }) => {
+            const handlePlayerSold = (data) => {
+                if (!isMatchingSeason(data)) return;
+                const { player, soldTo, price } = data;
                 if (soldTo) {
                     addToast(`SOLD! ${player.name} to ${soldTo.name} for ₹${price} Cr`, 'success');
 
                     // Trigger Full-Screen 3s Popup
                     setSoldPopupData({ player, soldTo, price });
                     setShowSoldPopup(true);
-                    setTimeout(() => {
+                    scheduleTimeout(() => {
                         setShowSoldPopup(false);
                     }, 3000);
 
@@ -192,7 +305,6 @@ const AuctionPage = () => {
                 } else {
                     addToast(`${player.name} remains UNSOLD`, 'error');
                 }
-                // State update handled by auction:state
             };
             socket.on('playerSold', handlePlayerSold);
 
@@ -200,14 +312,17 @@ const AuctionPage = () => {
             socket.on('error', handleError);
 
             const handleRtmOpportunity = (data) => {
+                if (!isMatchingSeason(data)) return;
                 setRtmState({ ...data.rtmState, player: data.player });
                 addToast(`RTM Opportunity opened for ${data.player?.name || 'player'}!`, 'info');
             };
             const handleRtmTransition = (data) => {
+                if (!isMatchingSeason(data)) return;
                 if (data?.rtmState) setRtmState(prev => ({ ...prev, ...data.rtmState }));
                 else refreshRtmState();
             };
             const handleRtmCompleted = (data) => {
+                if (!isMatchingSeason(data)) return;
                 setRtmState(data?.auctionState?.rtmState || {
                     active: false,
                     phase: 'COMPLETED',
@@ -219,6 +334,14 @@ const AuctionPage = () => {
                 socket.emit('auction:request_sync');
             };
 
+            const handleSetCompleted = (data) => {
+                if (!isMatchingSeason(data)) return;
+                const s = data?.setState;
+                if (s?.currentSetName) {
+                    addToast(`Set ${s.currentSetNumber} (${s.currentSetName}) completed!`, 'info');
+                }
+            };
+
             socket.on('rtm:opportunity', handleRtmOpportunity);
             socket.on('rtm:former_decision_1', handleRtmTransition);
             socket.on('rtm:counter_opportunity', handleRtmTransition);
@@ -226,6 +349,7 @@ const AuctionPage = () => {
             socket.on('rtm:former_final_decision', handleRtmTransition);
             socket.on('rtm:completed', handleRtmCompleted);
             socket.on('rtm:cards_updated', refreshRtmState);
+            socket.on('auction:set_completed', handleSetCompleted);
 
             return () => {
                 socket.off('connect', handleConnect);
@@ -242,9 +366,24 @@ const AuctionPage = () => {
                 socket.off('rtm:former_final_decision', handleRtmTransition);
                 socket.off('rtm:completed', handleRtmCompleted);
                 socket.off('rtm:cards_updated', refreshRtmState);
+                socket.off('auction:set_completed', handleSetCompleted);
             };
         }
-    }, [socket, user]);
+    }, [socket, user, tournamentId, refreshRtmState, addToast, playBeep, scheduleTimeout]);
+
+    const teamsById = useMemo(() => {
+        const m = new Map();
+        for (const t of auctionState.teams || []) {
+            if (t?.id) m.set(t.id, t);
+            if (t?.code) m.set(t.code, t);
+        }
+        return m;
+    }, [auctionState.teams]);
+
+    const soldRecentSales = useMemo(
+        () => recentSales.filter(p => p.soldToTeam),
+        [recentSales]
+    );
 
     const [isBidding, setIsBidding] = useState(false);
 
@@ -284,10 +423,18 @@ const AuctionPage = () => {
         nextBidValue = Math.round((bidAmount + increment) * 100) / 100;
     }
 
+    const setState = auctionState?.setState || {};
+    const isPaused =
+        status === 'PAUSED' ||
+        setState?.status === 'PAUSED_BIDDING' ||
+        setState?.status === 'PAUSED_TRANSITION';
+    const isTransition = setState?.status === 'TRANSITION' || setState?.status === 'PAUSED_TRANSITION';
+    const isSetCompleted = setState?.status === 'SET_COMPLETED';
+
     // Rule: Min Increment Dynamic
     const isSpectator = myTeam?.role === 'spectator';
     const isRtmPending = Boolean(rtmState?.active);
-    const canBid = !isSpectator && !isRtmPending && !isSold && !isUnsold && !isMyBid && currentPlayer && myTeam?.budget >= nextBidValue;
+    const canBid = !isSpectator && !isRtmPending && !isPaused && !isTransition && !auctionState?.isReadOnly && !isSold && !isUnsold && !isMyBid && currentPlayer && myTeam?.budget >= nextBidValue;
     const myColor = myTeam ? (TEAM_COLORS[myTeam.id?.toLowerCase()] || '#2563eb') : '#2563eb';
 
     const handleBid = async (amount) => {
@@ -332,6 +479,63 @@ const AuctionPage = () => {
 
     const nextBidDetails = formatBidAmount(nextBidValue);
 
+
+    if (isSetCompleted || (!currentPlayer && auctionState?.nextEligibleSet)) {
+        const nextSet = auctionState?.nextEligibleSet;
+        return (
+            <div className="flex flex-col items-center justify-center min-h-[75vh] text-center space-y-6 animate-in fade-in zoom-in duration-500 px-4">
+                <div className="p-8 sm:p-10 bg-white rounded-3xl shadow-xl border border-gray-100 max-w-2xl w-full space-y-6">
+                    <div className="w-20 h-20 bg-emerald-50 rounded-full flex items-center justify-center mx-auto text-emerald-600">
+                        <Trophy size={36} strokeWidth={1.75} />
+                    </div>
+                    <div>
+                        <p className="text-xs font-bold uppercase tracking-widest text-emerald-600 mb-1">
+                            {isSetCompleted ? 'Set Finished' : 'Set Progression Ready'}
+                        </p>
+                        <h2 className="text-2xl sm:text-3xl font-black text-gray-900">
+                            {isSetCompleted
+                                ? `Set ${setState.currentSetNumber}: ${setState.currentSetName} Completed`
+                                : 'Waiting for Next Set'}
+                        </h2>
+                        <p className="text-gray-500 text-sm mt-2">
+                            Waiting for the administrator to start{' '}
+                            {nextSet ? `Set ${nextSet.setNumber} (${nextSet.setName})` : 'the next set'}.
+                        </p>
+                    </div>
+
+                    {isSetCompleted && (
+                        <div className="grid grid-cols-3 gap-3 text-left">
+                            <div className="p-3.5 rounded-2xl bg-gray-50 border border-gray-100">
+                                <p className="text-[10px] font-bold uppercase text-gray-400">Processed</p>
+                                <p className="text-xl font-black text-gray-900 tabular-nums">{setState.processedPlayersCount || 0}</p>
+                            </div>
+                            <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-100">
+                                <p className="text-[10px] font-bold uppercase text-emerald-600">Sold</p>
+                                <p className="text-xl font-black text-emerald-700 tabular-nums">{setState.soldCount || 0}</p>
+                            </div>
+                            <div className="p-3.5 rounded-2xl bg-red-50 border border-red-100">
+                                <p className="text-[10px] font-bold uppercase text-red-500">Unsold</p>
+                                <p className="text-xl font-black text-red-600 tabular-nums">{setState.unsoldCount || 0}</p>
+                            </div>
+                        </div>
+                    )}
+
+                    {Array.isArray(setState.completedResults) && setState.completedResults.length > 0 && (
+                        <div className="text-left max-h-48 overflow-y-auto space-y-2 border-t border-gray-100 pt-4">
+                            {setState.completedResults.map((res, idx) => (
+                                <div key={`${res.playerId}-${idx}`} className="flex items-center justify-between px-3 py-2 rounded-xl bg-gray-50 text-xs">
+                                    <span className="font-bold text-gray-800">{res.playerName}</span>
+                                    <span className={res.outcome === 'SOLD' ? 'font-black text-emerald-600 tabular-nums' : 'font-bold text-gray-400'}>
+                                        {res.outcome === 'SOLD' ? `${res.winningTeamCode} · ${formatPrice(res.finalPrice)}` : 'UNSOLD'}
+                                    </span>
+                                </div>
+                            ))}
+                        </div>
+                    )}
+                </div>
+            </div>
+        );
+    }
 
     if (!currentPlayer) {
         return (
@@ -441,6 +645,65 @@ const AuctionPage = () => {
 
             {/* LEFT: PLAYER & BIDDING (8 Cols) */}
             <div className="lg:col-span-8 flex flex-col gap-6 h-full overflow-y-auto pr-2 custom-scrollbar">
+
+                {/* Set Progress, Pause & Result Transition Banners */}
+                {(setState?.currentSetNumber != null || isPaused || isTransition) && (
+                    <div className="bg-white rounded-2xl p-4 shadow-sm border border-gray-100 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                                {setState?.currentSetNumber != null && (
+                                    <span className="px-3 py-1 rounded-full bg-gray-900 text-white text-xs font-bold">
+                                        Set {setState.currentSetNumber}: {setState.currentSetName}
+                                    </span>
+                                )}
+                                <span className={cn(
+                                    "px-2.5 py-1 rounded-full text-[11px] font-bold uppercase",
+                                    auctionState?.automationMode === 'AUTO_SET' ? "bg-emerald-100 text-emerald-700" : "bg-blue-100 text-blue-700"
+                                )}>
+                                    {auctionState?.automationMode === 'AUTO_SET' ? 'Automatic Set' : 'Manual Mode'}
+                                </span>
+                                {isPaused && (
+                                    <span className="px-3 py-1 rounded-full bg-amber-100 text-amber-800 text-xs font-bold animate-pulse">
+                                        AUCTION PAUSED
+                                    </span>
+                                )}
+                            </div>
+
+                            {setState?.totalPlayersInSet > 0 && (
+                                <span className="text-xs font-bold text-gray-500 tabular-nums">
+                                    {setState.processedPlayersCount || 0}/{setState.totalPlayersInSet} Done · Sold {setState.soldCount || 0} · Unsold {setState.unsoldCount || 0} · Left {setState.remainingPlayersCount || 0}
+                                </span>
+                            )}
+                        </div>
+
+                        {setState?.totalPlayersInSet > 0 && (
+                            <div className="h-2 rounded-full bg-gray-100 overflow-hidden">
+                                <div
+                                    className="h-full bg-emerald-500 transition-all duration-300"
+                                    style={{
+                                        width: `${Math.min(100, Math.round(((setState.processedPlayersCount || 0) / setState.totalPlayersInSet) * 100))}%`
+                                    }}
+                                />
+                            </div>
+                        )}
+
+                        {isTransition && setState?.lastResult?.playerName && (
+                            <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 flex flex-wrap items-center justify-between gap-2">
+                                <div className="text-xs font-bold text-emerald-900">
+                                    {setState.lastResult.playerName} —{' '}
+                                    {setState.lastResult.outcome === 'SOLD'
+                                        ? `SOLD to ${setState.lastResult.winningTeamName || setState.lastResult.winningTeamCode} for ${formatPrice(setState.lastResult.finalPrice)}`
+                                        : 'UNSOLD'}
+                                </div>
+                                <SetTransitionBadge
+                                    status={setState.status}
+                                    transitionEndsAt={setState.transitionEndsAt}
+                                    remainingTransitionTime={setState.remainingTransitionTime}
+                                />
+                            </div>
+                        )}
+                    </div>
+                )}
 
                 {/* Main Card */}
                 <div className="bg-white rounded-[2rem] p-8 shadow-sm border border-gray-100 relative overflow-hidden flex-shrink-0">
@@ -633,28 +896,14 @@ const AuctionPage = () => {
 
 
                     {/* Timer */}
-                    <div className={cn(
-                        "rounded-3xl p-6 flex flex-col items-center justify-center transition-colors duration-500",
-                        displayTimer <= 10 && !isSold ? "bg-red-50 border-2 border-red-100" : "bg-gray-900 text-white"
-                    )}>
-                        <h3 className={cn("text-sm font-bold uppercase tracking-widest mb-2", displayTimer <= 10 && !isSold ? "text-red-500" : "text-white/50")}>
-                            Time Remaining
-                        </h3>
-                        <div className="relative">
-                            <span className={cn(
-                                "text-8xl font-black tabular-nums leading-none tracking-tighter",
-                                displayTimer <= 10 && !isSold ? "text-red-500" : "text-white"
-                            )}>
-                                {isSold ? 0 : displayTimer}
-                            </span>
-                            <span className="text-2xl font-bold absolute top-2 -right-8 opacity-50">s</span>
-                        </div>
-                        {displayTimer <= 5 && !isSold && (
-                            <div className="mt-4 px-4 py-1 bg-red-600 text-white text-xs font-bold rounded-full animate-bounce">
-                                CLOSING SOON
-                            </div>
-                        )}
-                    </div>
+                    <AuctionTimerCard
+                        timerEndsAt={timerEndsAt}
+                        status={status}
+                        remainingTime={auctionState?.remainingTime}
+                        bidDuration={auctionState?.bidDuration}
+                        timer={timer}
+                        isSold={isSold}
+                    />
                 </div>
             </div>
 
@@ -678,9 +927,10 @@ const AuctionPage = () => {
                             bidHistory.map((bid, i) => {
                                 const isTop = i === 0;
                                 const tColor = TEAM_COLORS[bid.team?.toLowerCase()] || '#666';
+                                const teamMeta = teamsById.get(bid.team);
                                 return (
                                     <div
-                                        key={i}
+                                        key={`${bid.team}-${bid.amount}-${i}`}
                                         className={cn(
                                             "flex items-center gap-3 p-3 rounded-2xl border transition-all duration-300",
                                             isTop ? "bg-white border-blue-100 shadow-md scale-100 z-10" : "bg-gray-50/50 border-transparent opacity-80"
@@ -689,9 +939,9 @@ const AuctionPage = () => {
                                         <div
                                             className="w-10 h-10 rounded-full flex items-center justify-center text-white font-black text-[10px] shadow-sm shrink-0 bg-white overflow-hidden border border-gray-100 p-1"
                                         >
-                                            {auctionState.teams.find(t => t.id === bid.team)?.logo ? (
+                                            {teamMeta?.logo ? (
                                                 <img
-                                                    src={auctionState.teams.find(t => t.id === bid.team)?.logo}
+                                                    src={teamMeta.logo}
                                                     alt={bid.team}
                                                     className="w-full h-full object-contain"
                                                 />
@@ -710,9 +960,9 @@ const AuctionPage = () => {
                                                     >
                                                         {bid.teamName || bid.team}
                                                     </span>
-                                                    {auctionState.teams.find(t => t.id === bid.team)?.ownerUsername && (
+                                                    {teamMeta?.ownerUsername && (
                                                         <span className="text-[10px] bg-gray-100 text-gray-600 px-1.5 py-0.5 rounded font-bold uppercase tracking-wider">
-                                                            @{auctionState.teams.find(t => t.id === bid.team)?.ownerUsername}
+                                                            @{teamMeta.ownerUsername}
                                                         </span>
                                                     )}
                                                 </div>
@@ -736,18 +986,18 @@ const AuctionPage = () => {
                     </div>
 
                     <div className="flex-1 overflow-y-auto p-4 custom-scrollbar space-y-3">
-                        {recentSales.filter(p => p.soldToTeam).length === 0 ? (
+                        {soldRecentSales.length === 0 ? (
                             <div className="h-full flex flex-col items-center justify-center text-gray-300 space-y-2">
                                 <Users size={40} />
                                 <p className="font-medium">No players sold yet</p>
                             </div>
                         ) : (
-                            recentSales.filter(p => p.soldToTeam).map((player, i) => {
+                            soldRecentSales.map((player, i) => {
                                 const teamColor = TEAM_COLORS[player.soldToTeam?.toLowerCase()] || '#666';
-                                const teamName = auctionState.teams.find(t => t.id === player.soldToTeam)?.name || player.soldToTeam;
+                                const teamName = teamsById.get(player.soldToTeam)?.name || player.soldToTeam;
 
                                 return (
-                                    <div key={i} className="flex gap-3 items-center p-3 rounded-xl bg-gray-50 border border-gray-100">
+                                    <div key={player._id || `${player.name}-${i}`} className="flex gap-3 items-center p-3 rounded-xl bg-gray-50 border border-gray-100">
                                         <div className="w-10 h-10 rounded-full bg-white border border-gray-200 overflow-hidden shrink-0">
                                             {player.image ? (
                                                 <img src={player.image} alt={player.name} className="w-full h-full object-cover" />

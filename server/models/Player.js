@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { PLAYER_TRADE_ELIGIBILITY_FIELDS } from './tradeSchemaFields.js';
 
 const playerSchema = new mongoose.Schema({
     srNo: {
@@ -14,9 +15,7 @@ const playerSchema = new mongoose.Schema({
     playerId: {
         type: String,
         default: null,
-        unique: true,
-        index: true,
-        sparse: true
+        trim: true
     },
     country: {
         type: String,
@@ -102,10 +101,30 @@ const playerSchema = new mongoose.Schema({
     orgIPLTeam26: {
         type: String,
         default: null
-    }
+    },
+    globalPlayerId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'GlobalPlayer',
+        default: null,
+        index: true,
+        sparse: true
+    },
+    ...PLAYER_TRADE_ELIGIBILITY_FIELDS
 }, {
     timestamps: true
 });
+
+playerSchema.pre('validate', function normalizeOptionalPlayerId() {
+    if (this.playerId !== undefined && (this.playerId === null || String(this.playerId).trim() === '')) {
+        this.playerId = null;
+    }
+});
+
+playerSchema.index(
+    { playerId: 1 },
+    { unique: true, partialFilterExpression: { playerId: { $type: 'string' } } }
+);
+playerSchema.index({ soldToTeam: 1, hasBeenTraded: 1 });
 
 const Player = mongoose.model('Player', playerSchema);
 

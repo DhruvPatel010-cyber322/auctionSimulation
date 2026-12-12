@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import Tournament from '../models/Tournament.js';
 import Season from '../models/Season.js';
+import GlobalPlayer from '../models/GlobalPlayer.js';
 import Team from '../models/Team.js';
 import Player from '../models/Player.js';
 import AuctionState from '../models/AuctionState.js';
@@ -19,32 +20,52 @@ export class SeasonContextError extends Error {
     }
 }
 
+export const SEASON_PLAYER_POPULATE = [
+    { path: 'globalPlayerId' },
+    { path: 'masterPlayerId' }
+];
+
 /**
- * Hydrates a SeasonPlayer document (with populated masterPlayerId) into the flat
- * player shape expected by frontend components and socket events, while preserving SeasonPlayer._id.
+ * Hydrates a SeasonPlayer document (with populated globalPlayerId and/or legacy masterPlayerId)
+ * into the flat player shape expected by frontend components, auction, retention, RTM, and points sync,
+ * while strictly preserving SeasonPlayer._id and season-scoped attributes.
  * Passes through legacy Season 1 Player documents unchanged.
  */
 export function hydrateSeasonPlayer(doc) {
     if (!doc) return null;
     const obj = typeof doc.toObject === 'function' ? doc.toObject() : { ...doc };
 
-    if (obj.masterPlayerId && typeof obj.masterPlayerId === 'object' && obj.masterPlayerId.name) {
-        const master = obj.masterPlayerId;
+    const gp = obj.globalPlayerId && typeof obj.globalPlayerId === 'object' && obj.globalPlayerId.name
+        ? obj.globalPlayerId
+        : null;
+    const mp = obj.masterPlayerId && typeof obj.masterPlayerId === 'object' && obj.masterPlayerId.name
+        ? obj.masterPlayerId
+        : null;
+    const profile = gp || mp;
+
+    if (profile) {
         return {
             ...obj,
             _id: obj._id,
-            masterPlayerId: master._id,
-            srNo: master.srNo,
-            name: master.name,
-            playerId: master.playerId,
-            country: master.country,
-            role: master.role,
-            basePrice: master.basePrice,
-            isOverseas: master.isOverseas,
-            image: master.image,
-            set: master.set,
-            battingPositionGroup: master.battingPositionGroup,
-            position: master.position
+            globalPlayerId: gp?._id ?? obj.globalPlayerId ?? null,
+            globalPlayerCode: gp?.globalPlayerId || null,
+            masterPlayerId: mp?._id ?? obj.masterPlayerId ?? null,
+            srNo: gp?.legacySrNo ?? mp?.srNo ?? obj.srNo ?? null,
+            name: profile.name,
+            playerId: profile.playerId ?? obj.playerId ?? null,
+            country: profile.country,
+            role: profile.role,
+            battingStyle: profile.battingStyle ?? null,
+            bowlingStyle: profile.bowlingStyle ?? null,
+            basePrice: obj.seasonBasePrice ?? profile.basePrice,
+            isOverseas: Boolean(profile.isOverseas),
+            image: profile.image ?? null,
+            set: obj.seasonSet ?? profile.set ?? 1,
+            battingPositionGroup: profile.battingPositionGroup ?? null,
+            position: profile.position ?? null,
+            orgIPLTeam26: profile.orgIPLTeam26 ?? null,
+            globalStatus: gp?.status || 'ACTIVE',
+            auctionEligible: obj.auctionEligible !== false
         };
     }
 
@@ -152,17 +173,26 @@ export async function resolveControllerContext(req, options = {}, deps = {}) {
         allowLegacy = true
     } = options;
 
-    const explicitSeasonId =
-        req.user?.seasonId ||
+    const isAdmin = req.user?.role?.toLowerCase() === 'admin';
+    const requestSeasonId =
         req.params?.seasonId ||
         req.body?.seasonId ||
         req.query?.seasonId ||
-        (req.user?.tournamentId && !req.user?.seasonId ? req.user.tournamentId : null) ||
         req.params?.tournamentId ||
         req.params?.id ||
         req.body?.tournamentId ||
         req.query?.tournamentId ||
         null;
+    const tokenSeasonId =
+        req.user?.seasonId ||
+        (req.user?.tournamentId && !req.user?.seasonId ? req.user.tournamentId : null) ||
+        null;
+
+    // Admins operating from multi-season dashboards can target any explicit seasonId;
+    // Non-admins remain strictly bound to their signed JWT seasonId first.
+    const explicitSeasonId = isAdmin
+        ? (requestSeasonId || tokenSeasonId)
+        : (tokenSeasonId || requestSeasonId);
 
     if (explicitSeasonId) {
         const ctx = await getSeasonContext(explicitSeasonId, deps);

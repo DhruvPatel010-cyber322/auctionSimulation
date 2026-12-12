@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { buildTradeSchemaFields } from './tradeSchemaFields.js';
 
 const seasonTradeSchema = new mongoose.Schema({
     seasonId: {
@@ -18,34 +19,18 @@ const seasonTradeSchema = new mongoose.Schema({
         required: true,
         min: 1
     },
-    senderTeam: {
-        type: mongoose.Schema.Types.ObjectId,
-        ref: 'SeasonTeam',
-        required: true
-    },
-    receiverTeam: {
-        type: mongoose.Schema.Types.ObjectId,
-        ref: 'SeasonTeam',
-        required: true
-    },
-    offerPlayers: [{
-        type: mongoose.Schema.Types.ObjectId,
-        ref: 'SeasonPlayer'
-    }],
-    requestPlayers: [{
-        type: mongoose.Schema.Types.ObjectId,
-        ref: 'SeasonPlayer'
-    }],
-    status: {
-        type: String,
-        enum: ['PENDING', 'ACCEPTED', 'REJECTED'],
-        default: 'PENDING'
-    }
+    ...buildTradeSchemaFields('SeasonTeam', 'SeasonPlayer')
 }, {
     timestamps: true
 });
 
 seasonTradeSchema.index({ seasonId: 1, status: 1 });
+seasonTradeSchema.index({ seasonId: 1, status: 1, updatedAt: -1 });
+seasonTradeSchema.index({ seasonId: 1, senderTeam: 1, status: 1, createdAt: -1 });
+seasonTradeSchema.index({ seasonId: 1, receiverTeam: 1, status: 1, createdAt: -1 });
+seasonTradeSchema.index({ seasonId: 1, offerPlayers: 1, status: 1 });
+seasonTradeSchema.index({ seasonId: 1, requestPlayers: 1, status: 1 });
+seasonTradeSchema.index({ seasonId: 1, rootTradeId: 1, version: -1 });
 seasonTradeSchema.index({ tournamentId: 1, seasonId: 1 });
 
 const SeasonTrade = mongoose.models.SeasonTrade || mongoose.model('SeasonTrade', seasonTradeSchema);

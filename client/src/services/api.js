@@ -2,6 +2,12 @@
 import axios from 'axios';
 
 import { API_BASE_URL } from '../config';
+import { clearStoredAuthSession } from '../utils/jwt';
+import {
+    buildScopedRequestKey,
+    coalesceInFlightRequest,
+    clearInFlightRequests
+} from '../utils/inFlightDedup';
 
 console.log('[API] Connecting to:', API_BASE_URL);
 
@@ -26,15 +32,33 @@ api.interceptors.request.use(
     }
 );
 
-// Add a response interceptor to handle forced logout
+// Add a response interceptor to handle expired or invalidated sessions cleanly
 api.interceptors.response.use(
     (response) => response,
     (error) => {
-        // Check if server sent forceLogout flag (session invalid)
-        if (error.response?.data?.forceLogout) {
-            localStorage.removeItem('token');
-            localStorage.removeItem('user');
-            window.location.href = '/email-login?reason=session_expired';
+        const status = error.response?.status;
+        const data = error.response?.data || {};
+        const requestUrl = String(error.config?.url || '');
+        const isAuthCredentialEndpoint =
+            requestUrl.includes('/login') ||
+            requestUrl.includes('/set-password');
+
+        const isSessionExpiredError =
+            Boolean(data.forceLogout) ||
+            data.code === 'TOKEN_EXPIRED' ||
+            data.code === 'INVALID_TOKEN' ||
+            (status === 401 && !isAuthCredentialEndpoint && typeof data.message === 'string' && data.message.startsWith('Not authorized'));
+
+        if (isSessionExpiredError) {
+            clearInFlightRequests();
+            clearStoredAuthSession();
+            if (typeof window !== 'undefined') {
+                window.dispatchEvent(new CustomEvent('auth:session-expired', { detail: { message: data.message } }));
+                const path = window.location.pathname || '';
+                if (!path.startsWith('/email-login') && !path.startsWith('/login')) {
+                    window.location.href = '/email-login?reason=session_expired';
+                }
+            }
         }
         return Promise.reject(error);
     }
@@ -51,35 +75,59 @@ export const logout = async (teamId) => {
     return response.data;
 };
 
-export const getTeams = async () => {
-    try {
-        const response = await api.get('/api/teams');
+export const getTeams = async (seasonId = null) => {
+    const token = typeof window !== 'undefined' ? window.localStorage?.getItem('token') : '';
+    const key = buildScopedRequestKey('/api/teams', seasonId, token);
+    return coalesceInFlightRequest(key, async () => {
+        const config = seasonId ? { params: { seasonId } } : undefined;
+        const response = await api.get('/api/teams', config);
         return response.data;
-      } catch (error) {
-        console.error("Error fetching teams:", error);
-        throw error;
-    }
+    });
 };
 
-export const getPlayers = async (filters = {}) => {
-    try {
-        // Construct query string
-        const params = new URLSearchParams(filters);
-        const response = await api.get(`/api/players?${params.toString()}`);
-        return response.data;
-    } catch (error) {
-        console.error("Error fetching players:", error);
-        throw error;
+export const getPlayers = async (filters = {}, seasonId = null) => {
+    const merged = { ...(filters || {}) };
+    if (seasonId && !merged.seasonId) {
+        merged.seasonId = seasonId;
     }
+    const params = new URLSearchParams(merged);
+    const qs = params.toString();
+    const url = qs ? `/api/players?${qs}` : '/api/players';
+    const token = typeof window !== 'undefined' ? window.localStorage?.getItem('token') : '';
+    const key = buildScopedRequestKey(url, seasonId || merged.seasonId, token);
+    return coalesceInFlightRequest(key, async () => {
+        const response = await api.get(url);
+        return response.data;
+    });
 };
 
-export const startAuction = async () => {
-    const response = await api.post('/api/auction/start');
+export const startAuction = async (seasonId = null) => {
+    const response = await api.post('/api/auction/start', seasonId ? { seasonId } : {});
     return response.data;
 };
 
-export const nextPlayer = async () => {
-    const response = await api.post('/api/auction/next');
+export const startSetAuction = async (setNumber = null, seasonId = null) => {
+    const payload = {};
+    if (setNumber !== null && setNumber !== undefined && setNumber !== '') payload.setNumber = Number(setNumber);
+    if (seasonId) payload.seasonId = seasonId;
+    const response = await api.post('/api/auction/set/start', payload);
+    return response.data;
+};
+
+export const setAuctionMode = async (mode, seasonId = null) => {
+    const payload = { mode };
+    if (seasonId) payload.seasonId = seasonId;
+    const response = await api.post('/api/auction/mode', payload);
+    return response.data;
+};
+
+export const stopAutoSetAuction = async (seasonId = null) => {
+    const response = await api.post('/api/auction/set/stop', seasonId ? { seasonId } : {});
+    return response.data;
+};
+
+export const nextPlayer = async (seasonId = null) => {
+    const response = await api.post('/api/auction/next', seasonId ? { seasonId } : {});
     return response.data;
 };
 
@@ -89,20 +137,26 @@ export const placeBid = async (amount) => {
     return response.data;
 };
 
-export const endTurn = async (winner = null, amount = 0) => {
-    const response = await api.post('/api/auction/end', { winner, amount });
+export const endTurn = async (winner = null, amount = 0, seasonId = null) => {
+    const payload = { winner, amount };
+    if (seasonId) payload.seasonId = seasonId;
+    const response = await api.post('/api/auction/end', payload);
     return response.data;
 };
 
-export const controlTimer = async (action) => {
+export const controlTimer = async (action, seasonId = null) => {
     // action: 'pause', 'resume', 'reset'
-    const response = await api.post(`/api/auction/timer?action=${action}`);
+    const params = { action };
+    if (seasonId) params.seasonId = seasonId;
+    const response = await api.post('/api/auction/timer', seasonId ? { seasonId } : {}, { params });
     return response.data;
 };
 
-export const requeuePlayer = async (playerId) => {
+export const requeuePlayer = async (playerId, seasonId = null) => {
     try {
-        const response = await api.post('/api/auction/requeue', { playerId });
+        const payload = { playerId };
+        if (seasonId) payload.seasonId = seasonId;
+        const response = await api.post('/api/auction/requeue', payload);
         return response.data;
     } catch (error) {
         console.error("Error requeueing player:", error);
@@ -110,14 +164,65 @@ export const requeuePlayer = async (playerId) => {
     }
 };
 
-export const getAuctionStatus = async () => {
-    const response = await api.get('/api/auction/status');
+export const getAuctionStatus = async (seasonId = null) => {
+    const config = seasonId ? { params: { seasonId } } : undefined;
+    const response = await api.get('/api/auction/status', config);
     return response.data;
 };
 
 // --- ADMIN API ---
-export const toggleTradingWindow = async () => {
-    const response = await api.post('/api/trades/toggle');
+export const toggleTradingWindow = async (seasonId = null) => {
+    const response = await api.post('/api/trades/toggle', seasonId ? { seasonId } : {});
+    return response.data;
+};
+
+export const getSeasonTeamsAndUsers = async (seasonId) => {
+    if (!seasonId) throw new Error('seasonId is required to load season teams and participants.');
+    const response = await api.get(`/api/v2/auth/seasons/${seasonId}/teams`);
+    return response.data;
+};
+
+export const assignSeasonTeam = async (seasonId, userId, teamCode, extra = {}) => {
+    if (!seasonId) throw new Error('seasonId is required to assign a team.');
+    const response = await api.post(`/api/v2/auth/seasons/${seasonId}/assign-team`, {
+        userId,
+        teamCode,
+        ...extra
+    });
+    return response.data;
+};
+
+export const unassignSeasonTeam = async (seasonId, { assignmentId = null, userId = null, reason = '' } = {}) => {
+    if (!seasonId) throw new Error('seasonId is required to unassign a team.');
+    const response = await api.post(`/api/v2/auth/seasons/${seasonId}/unassign-team`, {
+        assignmentId,
+        userId,
+        reason
+    });
+    return response.data;
+};
+
+export const lockSeasonPlayingXI = async (seasonId, isPlayingXILocked, extra = {}) => {
+    if (!seasonId) throw new Error('seasonId is required to lock Playing XI.');
+    const response = await api.put(`/api/v2/auth/seasons/${seasonId}/lock-playing-xi`, {
+        isPlayingXILocked,
+        ...extra
+    });
+    return response.data;
+};
+
+export const lockSeasonCaptaincy = async (seasonId, isCaptaincyLocked, extra = {}) => {
+    if (!seasonId) throw new Error('seasonId is required to lock Captaincy.');
+    const response = await api.put(`/api/v2/auth/seasons/${seasonId}/lock-captaincy`, {
+        isCaptaincyLocked,
+        ...extra
+    });
+    return response.data;
+};
+
+export const clearAllSeasonPlayingXI = async (seasonId, extra = {}) => {
+    if (!seasonId) throw new Error('seasonId is required to clear Playing XI.');
+    const response = await api.post(`/api/v2/auth/seasons/${seasonId}/clear-all-playing11`, extra);
     return response.data;
 };
 
@@ -127,18 +232,43 @@ export const createTradeProposal = async (tradeData) => {
     return response.data;
 };
 
-export const getTradeProposals = async (teamId) => {
-    const response = await api.get(`/api/trades/proposals/${teamId}`);
+export const getTradeProposals = async (teamId, params = {}) => {
+    const response = await api.get(`/api/trades/proposals/${teamId}`, { params });
     return response.data;
 };
 
-export const getCompletedTrades = async () => {
-    const response = await api.get('/api/trades/completed');
+export const getCompletedTrades = async (params = {}) => {
+    const response = await api.get('/api/trades/completed', { params });
     return response.data;
 };
 
-export const respondTradeProposal = async (proposalId, status) => {
-    const response = await api.put(`/api/trades/proposal/${proposalId}`, { status });
+export const respondTradeProposal = async (proposalId, status, expectedVersion = null) => {
+    const payload = { status };
+    if (expectedVersion != null) payload.expectedVersion = expectedVersion;
+    const response = await api.put(`/api/trades/proposal/${proposalId}`, payload);
+    return response.data;
+};
+
+export const counterTradeProposal = async (proposalId, payload) => {
+    const response = await api.post(`/api/trades/proposal/${proposalId}/counter`, payload);
+    return response.data;
+};
+
+export const cancelTradeProposal = async (proposalId, reason = '') => {
+    const response = await api.post(`/api/trades/proposal/${proposalId}/cancel`, { reason });
+    return response.data;
+};
+
+export const getAdminTrades = async (params = {}) => {
+    const response = await api.get('/api/trades/admin/list', { params });
+    return response.data;
+};
+
+export const adminCancelTradeProposal = async (proposalId, { seasonId = null, reason }) => {
+    const response = await api.post(`/api/trades/admin/proposal/${proposalId}/cancel`, {
+        ...(seasonId ? { seasonId } : {}),
+        reason
+    });
     return response.data;
 };
 
@@ -153,19 +283,36 @@ export const getSchedule = async () => {
     return response.data;
 };
 
-export const getSquads = async () => {
-    const response = await api.get('/api/schedule/squads');
+export const getSeasonSchedule = async (seasonId) => {
+    const response = await api.get(`/api/schedule/season/${seasonId}`);
+    return response.data;
+};
+
+export const getSquads = async (seasonId = null) => {
+    const url = seasonId ? `/api/schedule/season/${seasonId}/squads` : '/api/schedule/squads';
+    const response = await api.get(url);
     return response.data;
 };
 
 // --- ADMIN WEEK MANAGEMENT ---
 export const adminStartWeek = async (seasonId) => {
+    if (!seasonId) throw new Error('seasonId is required to start a week.');
     const response = await api.post('/api/admin/start-week', { seasonId, tournamentId: seasonId });
     return response.data;
 };
 
-export const adminFinalizeWeek = async (seasonId) => {
-    const response = await api.post('/api/admin/finalize-week', { seasonId, tournamentId: seasonId });
+export const adminFinalizeWeek = async (seasonId, options = {}) => {
+    if (!seasonId) throw new Error('seasonId is required to finalize a week.');
+    const payload = { seasonId, tournamentId: seasonId };
+    if (options.skipAudit === true) payload.skipAudit = true;
+    if (options.reason) payload.reason = options.reason;
+    const response = await api.post('/api/admin/finalize-week', payload);
+    return response.data;
+};
+
+export const getSeasonPointsTable = async (seasonId) => {
+    if (!seasonId) throw new Error('seasonId is required to load the points table.');
+    const response = await api.get(`/api/v2/auth/seasons/${seasonId}/points-table`);
     return response.data;
 };
 
@@ -232,8 +379,12 @@ export const submitRtmFormerFinalDecision = async (seasonId, decision) => {
 
 // --- ADMIN PARENT TOURNAMENT & CHILD SEASON MANAGEMENT API ---
 export const getAdminParentTournamentsOverview = async (includeMatchStatus = true) => {
-    const response = await api.get(`/api/v2/auth/admin/parent-tournaments?includeMatchStatus=${includeMatchStatus}`);
-    return response.data;
+    const token = typeof window !== 'undefined' ? window.localStorage?.getItem('token') : '';
+    const url = `/api/v2/auth/admin/parent-tournaments?includeMatchStatus=${includeMatchStatus}`;
+    return coalesceInFlightRequest(buildScopedRequestKey(url, 'admin', token), async () => {
+        const response = await api.get(url);
+        return response.data;
+    });
 };
 
 export const getAdminTournamentsOverview = getAdminParentTournamentsOverview;
@@ -302,6 +453,100 @@ export const deleteAdminSeason = async (seasonId) => {
     return response.data;
 };
 
+export const getAdminActivityLogs = async (filters = {}) => {
+    const cleanParams = Object.fromEntries(
+        Object.entries(filters).filter(([, v]) => v !== undefined && v !== null && v !== '')
+    );
+    const response = await api.get('/api/v2/auth/admin/activity-logs', { params: cleanParams });
+    return response.data;
+};
+
+export const getAdminSystemSettings = async () => {
+    const response = await api.get('/api/v2/auth/admin/system-settings');
+    return response.data;
+};
+
+// --- FANTASY & LIVE MATCH SYNC ADMIN TOOLS ---
+export const getFantasyMatches = async () => {
+    const response = await api.get('/api/fantasy/matches');
+    return response.data;
+};
+
+export const getFantasyLiveStatus = async () => {
+    const response = await api.get('/api/fantasy/live-status');
+    return response.data;
+};
+
+export const triggerFantasyManualSync = async () => {
+    const response = await api.post('/api/fantasy/admin/sync/manual');
+    return response.data;
+};
+
+export const triggerFantasyMatchSync = async (matchId, seasonId = null) => {
+    const response = await api.post(`/api/fantasy/admin/sync-manual-match/${matchId}`, seasonId ? { seasonId } : {});
+    return response.data;
+};
+
+export const triggerFantasySumPoints = async (seasonId = null) => {
+    const response = await api.post('/api/fantasy/admin/sum-per-match-points', seasonId ? { seasonId } : {});
+    return response.data;
+};
+
+// --- GLOBAL PLAYER MASTER & SEASON PLAYER POOL API ---
+export const getGlobalPlayers = async (filters = {}) => {
+    const cleanParams = Object.fromEntries(
+        Object.entries(filters).filter(([, v]) => v !== undefined && v !== null && v !== '')
+    );
+    const response = await api.get('/api/v2/auth/admin/global-players', { params: cleanParams });
+    return response.data;
+};
+
+export const getGlobalPlayerDetail = async (id) => {
+    const response = await api.get(`/api/v2/auth/admin/global-players/${id}`);
+    return response.data;
+};
+
+export const createGlobalPlayer = async (payload) => {
+    const response = await api.post('/api/v2/auth/admin/global-players', payload);
+    return response.data;
+};
+
+export const updateGlobalPlayer = async (id, payload) => {
+    const response = await api.put(`/api/v2/auth/admin/global-players/${id}`, payload);
+    return response.data;
+};
+
+export const updateGlobalPlayerStatus = async (id, status, reason = '') => {
+    const response = await api.patch(`/api/v2/auth/admin/global-players/${id}/status`, { status, reason });
+    return response.data;
+};
+
+export const getSeasonPlayerPool = async (seasonId, filters = {}) => {
+    const cleanParams = Object.fromEntries(
+        Object.entries(filters).filter(([, v]) => v !== undefined && v !== null && v !== '')
+    );
+    const response = await api.get(`/api/v2/auth/admin/seasons/${seasonId}/players`, { params: cleanParams });
+    return response.data;
+};
+
+export const addGlobalPlayersToSeasonPool = async (seasonId, globalPlayerIds, options = {}) => {
+    const response = await api.post(`/api/v2/auth/admin/seasons/${seasonId}/players`, {
+        globalPlayerIds,
+        allowInactive: Boolean(options.allowInactive)
+    });
+    return response.data;
+};
+
+export const updateSeasonPlayerSettings = async (seasonId, seasonPlayerId, payload) => {
+    const response = await api.patch(`/api/v2/auth/admin/seasons/${seasonId}/players/${seasonPlayerId}`, payload);
+    return response.data;
+};
+
+export const removeSeasonPlayerFromPool = async (seasonId, seasonPlayerId) => {
+    const response = await api.delete(`/api/v2/auth/admin/seasons/${seasonId}/players/${seasonPlayerId}`);
+    return response.data;
+};
+
 // --- USER HIERARCHICAL TOURNAMENT -> SEASON DISCOVERY & ENDED POPUP API ---
 export const getUserParentTournaments = async (skipMatchApi = false) => {
     const response = await api.get(`/api/v2/auth/user/tournaments?skipMatchApi=${skipMatchApi}`);
@@ -319,8 +564,12 @@ export const getUserSeasons = async (skipMatchApi = false) => {
 };
 
 export const getSeasonEntryStatus = async (seasonId, skipMatchApi = false) => {
-    const response = await api.get(`/api/v2/auth/seasons/${seasonId}/entry-status?skipMatchApi=${skipMatchApi}`);
-    return response.data;
+    const token = typeof window !== 'undefined' ? window.localStorage?.getItem('token') : '';
+    const url = `/api/v2/auth/seasons/${seasonId}/entry-status?skipMatchApi=${skipMatchApi}`;
+    return coalesceInFlightRequest(buildScopedRequestKey(url, seasonId, token), async () => {
+        const response = await api.get(url);
+        return response.data;
+    });
 };
 
 export const submitSeasonEndedAction = async (seasonId, action) => {

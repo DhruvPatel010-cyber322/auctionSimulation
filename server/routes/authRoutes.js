@@ -3,16 +3,7 @@ import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import User from '../models/User.js';
-import rateLimit from 'express-rate-limit';
-
-// Rate limiter: max 100 requests per 15 minutes per IP
-const authLimiter = rateLimit({
-    windowMs: 15 * 60 * 1000,
-    max: 100,
-    message: { message: 'Too many requests, please try again later.' },
-    standardHeaders: true,
-    legacyHeaders: false,
-});
+import { loginRateLimiter, authActionRateLimiter } from '../middleware/rateLimiters.js';
 import Tournament from '../models/Tournament.js';
 import Season from '../models/Season.js';
 import TournamentUser from '../models/TournamentUser.js';
@@ -33,10 +24,21 @@ import {
     SeasonSeederError
 } from '../services/seasonSeeder.js';
 import { assertTournamentWritable, TOURNAMENT_OPERATIONS, TournamentPolicyError } from '../utils/tournamentPolicy.js';
-import { getSeasonContext, hydrateSeasonPlayer, SeasonContextError } from '../utils/seasonContext.js';
+import {
+    PlayingXiError,
+    savePlayingXiSelection
+} from '../services/playingXiService.js';
+import { AcquisitionError } from '../utils/acquisitionConfig.js';
+import { getSeasonContext, hydrateSeasonPlayer, SEASON_PLAYER_POPULATE, SeasonContextError } from '../utils/seasonContext.js';
 import retentionRtmRoutes from './retentionRtmRoutes.js';
 import seasonManagementRoutes from './seasonManagementRoutes.js';
+import globalPlayerRoutes from './globalPlayerRoutes.js';
 
+export function createAuthRouter({
+    loginLimiter = loginRateLimiter,
+    actionLimiter = authActionRateLimiter,
+    firebaseAuthMiddleware = firebaseAuth
+} = {}) {
 const router = express.Router();
 
 // Local Admin Middleware for routes in this file
@@ -51,7 +53,7 @@ const adminOnly = (req, res, next) => {
 // 1. Firebase Login / Exchange Token
 // Client sends Firebase Token in Header via middleware
 // Returns Mongo User details
-router.post('/login', firebaseAuth, (req, res) => {
+router.post('/login', loginLimiter, firebaseAuthMiddleware, (req, res) => {
     // Generate token equivalent to /login-local so frontend has a unified token schema
     const token = jwt.sign({
         userId: req.user._id,
@@ -77,7 +79,7 @@ router.post('/login', firebaseAuth, (req, res) => {
 });
 
 // 1.5 Set Username
-router.post('/set-username', protect, async (req, res) => {
+router.post('/set-username', actionLimiter, protect, async (req, res) => {
     const { username } = req.body;
     if (!username || username.length < 3) {
         return res.status(400).json({ message: 'Username must be at least 3 characters' });
@@ -106,7 +108,7 @@ router.post('/set-username', protect, async (req, res) => {
 });
 
 // 1.6 Set Password (also handles change password — verifies currentPassword if user already has one)
-router.post('/set-password', authLimiter, protect, async (req, res) => {
+router.post('/set-password', actionLimiter, protect, async (req, res) => {
     const { password, currentPassword } = req.body;
     if (!password || password.length < 6) {
         return res.status(400).json({ message: 'Password must be at least 6 characters' });
@@ -160,7 +162,7 @@ router.get('/profile-status', protect, async (req, res) => {
 });
 
 // 1.7 Local Login (Username/Password)
-router.post('/login-local', async (req, res) => {
+router.post('/login-local', loginLimiter, async (req, res) => {
     const { username, password } = req.body;
     if (!username || !password) {
         // Keep generic to avoid hinting which field is missing
@@ -515,6 +517,10 @@ router.post(['/seasons/:id/assign-team', '/tournaments/:id/assign-team'], protec
         return res.status(403).json({ message: 'Only admins can assign teams' });
     }
 
+    if (!userId || !teamCode) {
+        return res.status(400).json({ message: 'userId and teamCode are required.' });
+    }
+
     try {
         const ctx = await getSeasonContext(targetSeasonId);
         const seasonDoc = ctx.seasonDoc || ctx.tournament;
@@ -527,17 +533,35 @@ router.post(['/seasons/:id/assign-team', '/tournaments/:id/assign-team'], protec
             reason: req.body?.reason
         });
 
-        await TournamentUser.findOneAndUpdate(
-            { seasonId: ctx.seasonId, user: userId },
-            {
-                $set: {
-                    teamCode: teamCode.toUpperCase(),
-                    tournament: parentTournamentId,
-                    seasonId: ctx.seasonId
-                }
-            },
-            { upsert: true, new: true, setDefaultsOnInsert: true }
-        );
+        const normalizedCode = String(teamCode).trim().toUpperCase();
+        const teamExists = await ctx.models.Team.findOne({ ...ctx.scopeFilter, code: normalizedCode }).select('_id code').lean();
+        if (!teamExists) {
+            return res.status(404).json({ message: `Team ${normalizedCode} does not exist in this season.` });
+        }
+
+        const existingAssignment = await findUserSeasonAssignment(ctx.seasonId, userId);
+        if (existingAssignment) {
+            existingAssignment.teamCode = normalizedCode;
+            existingAssignment.tournament = parentTournamentId;
+            existingAssignment.seasonId = ctx.seasonId;
+            await existingAssignment.save();
+        } else {
+            await TournamentUser.create({
+                tournament: parentTournamentId,
+                seasonId: ctx.seasonId,
+                user: userId,
+                teamCode: normalizedCode
+            });
+        }
+
+        if (req.io) {
+            req.io.to(ctx.roomName).emit('tournament:team_assigned', {
+                seasonId: String(ctx.seasonId),
+                tournamentId: parentTournamentId ? String(parentTournamentId) : null,
+                userId: String(userId),
+                teamCode: normalizedCode
+            });
+        }
 
         res.json({ success: true, message: 'Team Assigned Successfully' });
     } catch (err) {
@@ -818,17 +842,25 @@ router.get(['/seasons/:id/teams', '/tournaments/:id/teams'], protect, async (req
             });
         }
 
-        // If Admin, also return list of all joined users in this season
+        // If Admin, also return list of all joined users in this season (excluding sensitive credentials/tokens)
         let joinedUsers = [];
         if (req.user.role === 'admin') {
-            const allParticipants = await TournamentUser.find(seasonFilter).populate('user', 'username');
+            const allParticipants = await TournamentUser.find(seasonFilter)
+                .populate('user', 'name username email role createdAt')
+                .lean();
             joinedUsers = allParticipants
                 .filter(p => p.user)
                 .map(p => ({
                     assignmentId: p._id,
                     userId: p.user._id,
-                    username: p.user.username,
-                    teamCode: p.teamCode
+                    name: p.user.name || p.user.username || 'User',
+                    username: p.user.username || null,
+                    email: p.user.email || null,
+                    role: p.user.role || 'user',
+                    userCreatedAt: p.user.createdAt || null,
+                    joinedAt: p.createdAt || null,
+                    updatedAt: p.updatedAt || null,
+                    teamCode: p.teamCode || null
                 }));
         }
 
@@ -1017,15 +1049,13 @@ router.post(['/seasons/:id/unassign-team', '/tournaments/:id/unassign-team'], pr
 
         console.log(`[API] Unassigning team. Season: ${ctx.seasonId}, AssignmentId: ${assignmentId}, UserId: ${userId}`);
 
+        const seasonScopeOr = [
+            { seasonId: ctx.seasonId },
+            { tournament: ctx.seasonId, $or: [{ seasonId: { $exists: false } }, { seasonId: null }] }
+        ];
         const query = assignmentId
-            ? { _id: assignmentId }
-            : {
-                user: userId,
-                $or: [
-                    { seasonId: ctx.seasonId },
-                    { tournament: ctx.seasonId, $or: [{ seasonId: { $exists: false } }, { seasonId: null }] }
-                ]
-            };
+            ? { _id: assignmentId, $or: seasonScopeOr }
+            : { user: userId, $or: seasonScopeOr };
 
         const assignment = await TournamentUser.findOneAndUpdate(
             query,
@@ -1115,7 +1145,7 @@ router.post(['/seasons/:id/watch', '/tournaments/:id/watch'], protect, async (re
 });
 
 // 6. Admin Login (Exchange Token for Admin Scope JWT)
-router.post('/admin/login', protect, async (req, res) => {
+router.post('/admin/login', actionLimiter, protect, async (req, res) => {
     try {
         if (req.user.role !== 'admin') {
             return res.status(403).json({ message: 'Access Denied: Admin role required.' });
@@ -1178,169 +1208,24 @@ const validateBattingPositionRules = (player, position) => {
 
 // 7. Save Playing XI
 router.post(['/seasons/:id/playing11', '/tournaments/:id/playing11'], protect, async (req, res) => {
-    const { playerIds, captainId, viceCaptainId } = req.body;
-    let itemsToProcess = [];
-    let selectedCaptain = null;
-    let selectedViceCaptain = null;
-
-    const targetSeasonId = req.params.id;
-    const userId = req.user.userId;
-
     try {
-        const ctx = await getSeasonContext(targetSeasonId);
-        const seasonDoc = ctx.seasonDoc || ctx.tournament;
-        assertTournamentWritable(seasonDoc, TOURNAMENT_OPERATIONS.PLAYING_XI, {
+        const result = await savePlayingXiSelection({
+            seasonId: req.params.id,
+            userId: req.user?.userId,
             userRole: req.user?.role,
-            adminId: req.user?.userId,
-            adminOverride: req.body?.adminOverride,
-            reason: req.body?.reason
+            body: req.body
         });
-
-        if (seasonDoc.isPlayingXILocked) {
-            return res.status(403).json({ message: 'Playing XI submissions are locked by the Admin.' });
-        }
-
-        // 1. Get User's Team in this Season
-        const userAssignment = await findUserSeasonAssignment(ctx.seasonId, userId);
-        if (!userAssignment || !userAssignment.teamCode) {
-            return res.status(403).json({ message: 'You do not have a team in this season.' });
-        }
-
-        // 2. Fetch Scoped Team PRIOR to validation
-        const team = await ctx.models.Team.findOne({ ...ctx.scopeFilter, code: userAssignment.teamCode });
-        if (!team) return res.status(404).json({ message: 'Team not found.' });
-
-        // 3. Normalize Input
-        if (req.body.players && Array.isArray(req.body.players)) {
-            // V2 Payload: { players: [ { playerId, battingPosition } ], captainId, viceCaptainId }
-            itemsToProcess = req.body.players;
-            selectedCaptain = req.body.captainId;
-            selectedViceCaptain = req.body.viceCaptainId;
-        } else if (Array.isArray(req.body)) {
-            // V1 Payload: [ { playerId, battingPosition } ]
-            itemsToProcess = req.body;
-        } else if (Array.isArray(playerIds)) {
-            // LEGACY Payload: [ id1, id2... ] - Infer Position from Index (1-based)
-            itemsToProcess = playerIds.map((pid, index) => ({
-                playerId: pid,
-                battingPosition: index + 1
-            }));
-        } else {
-            return res.status(400).json({ message: 'Invalid payload format.' });
-        }
-
-        if (itemsToProcess.length !== 11) {
-            return res.status(400).json({ message: 'You must select exactly 11 players.' });
-        }
-
-        // 4. Resolve Players and Validate
-        const inputIds = itemsToProcess.map(p => p.playerId);
-
-        // Strict Integrity Check: All players must be UNIQUE in the request
-        const uniqueParams = new Set(inputIds);
-        if (uniqueParams.size !== 11) {
-            return res.status(400).json({ message: 'Duplicate players in selection.' });
-        }
-
-        const rawPlayers = ctx.isSeasonOne
-            ? await ctx.models.Player.find({ _id: { $in: inputIds } })
-            : await ctx.models.Player.find({ ...ctx.scopeFilter, _id: { $in: inputIds } }).populate('masterPlayerId');
-        const players = rawPlayers.map(p => hydrateSeasonPlayer(p));
-        if (players.length !== 11) {
-            return res.status(400).json({ message: 'One or more invalid player IDs.' });
-        }
-
-        let overseasCount = 0;
-        let wkCount = 0;
-        let bowlerCount = 0;
-
-        for (const player of players) {
-            if (player.country !== 'India' && player.country !== 'IND') overseasCount++;
-            if (player.role === 'Wicket Keeper') wkCount++;
-            if (player.role === 'Bowler' || player.role === 'All-Rounder') bowlerCount++;
-        }
-
-        if (overseasCount > 4 || wkCount < 1 || bowlerCount < 5) {
-            return res.status(400).json({ message: 'Playing XI does not meet squad formation rules' });
-        }
-
-        const playerMap = new Map(players.map(p => [p._id.toString(), p]));
-        const ownedPlayerIds = new Set(team.playersBought.map(id => id.toString()));
-
-        for (const item of itemsToProcess) {
-            const player = playerMap.get(item.playerId);
-
-            // A. OWNERSHIP CHECK (CRITICAL FIX)
-            if (!ownedPlayerIds.has(item.playerId)) {
-                return res.status(403).json({ message: `Security violation: You do not own player ${player.name}` });
-            }
-
-            // B. Batting Position Rule Validation
-            const result = validateBattingPositionRules(player, item.battingPosition);
-            if (!result.valid) {
-                return res.status(400).json({ message: result.message });
-            }
-        }
-        // 5. Check Captain and Vice-Captain if provided
-
-        // Captaincy Lock Logic: If Captaincy is locked, Force Overwrite payload values with Team DB values
-        if ((ctx.seasonDoc || ctx.tournament)?.isCaptaincyLocked) {
-            selectedCaptain = team.captain;
-            selectedViceCaptain = team.viceCaptain;
-        }
-
-        if (selectedCaptain && !uniqueParams.has(selectedCaptain.toString())) {
-            return res.status(400).json({ message: 'Captain must be part of the Playing XI.' });
-        }
-        if (selectedViceCaptain && !uniqueParams.has(selectedViceCaptain.toString())) {
-            return res.status(400).json({ message: 'Vice-Captain must be part of the Playing XI.' });
-        }
-        if (selectedCaptain && selectedViceCaptain && selectedCaptain.toString() === selectedViceCaptain.toString()) {
-            return res.status(400).json({ message: 'Captain and Vice-Captain cannot be the same player.' });
-        }
-
-        // 6. Save if all valid
-        team.playing11 = inputIds;
-        team.captain = selectedCaptain || null;
-        team.viceCaptain = selectedViceCaptain || null;
-        await team.save();
-
-        // ── Sync scoped Player fields automatically ───────────────────────────
-        await ctx.models.Player.updateMany(
-            { ...ctx.scopeFilter, _id: { $in: team.playersBought } },
-            { $set: { isInPlaying11: false, isCaptain: false, isViceCaptain: false } }
-        );
-
-        if (inputIds.length > 0) {
-            await ctx.models.Player.updateMany(
-                { ...ctx.scopeFilter, _id: { $in: inputIds } },
-                { $set: { isInPlaying11: true } }
-            );
-        }
-
-        if (team.captain) {
-            await ctx.models.Player.findOneAndUpdate(
-                { ...ctx.scopeFilter, _id: team.captain },
-                { $set: { isCaptain: true } }
-            );
-        }
-
-        if (team.viceCaptain) {
-            await ctx.models.Player.findOneAndUpdate(
-                { ...ctx.scopeFilter, _id: team.viceCaptain },
-                { $set: { isViceCaptain: true } }
-            );
-        }
-        // ─────────────────────────────────────────────────────────────────────
-
-        res.json({ success: true, message: 'Playing XI saved successfully', playing11: team.playing11, captain: team.captain, viceCaptain: team.viceCaptain });
-
-
+        res.json(result);
     } catch (err) {
-        if (err instanceof SeasonContextError || err instanceof TournamentPolicyError) {
+        if (
+            err instanceof PlayingXiError ||
+            err instanceof AcquisitionError ||
+            err instanceof SeasonContextError ||
+            err instanceof TournamentPolicyError
+        ) {
             return res.status(err.statusCode).json({ message: err.message });
         }
-        console.error("Save Playing XI Error:", err);
+        console.error('Save Playing XI Error:', err);
         res.status(500).json({ message: 'Failed to save Playing XI' });
     }
 });
@@ -1352,6 +1237,7 @@ router.get(['/seasons/:id/my-squad', '/tournaments/:id/my-squad'], protect, asyn
 
     try {
         const ctx = await getSeasonContext(targetSeasonId);
+        const seasonDoc = ctx.seasonDoc || ctx.tournament;
         const userAssignment = await findUserSeasonAssignment(ctx.seasonId, userId);
         if (!userAssignment || !userAssignment.teamCode) {
             return res.status(403).json({ message: 'No team assigned.' });
@@ -1361,20 +1247,33 @@ router.get(['/seasons/:id/my-squad', '/tournaments/:id/my-squad'], protect, asyn
         const team = ctx.isSeasonOne
             ? await teamQuery.populate('playersBought').populate('playing11')
             : await teamQuery
-                .populate({ path: 'playersBought', populate: { path: 'masterPlayerId' } })
-                .populate({ path: 'playing11', populate: { path: 'masterPlayerId' } });
+                .populate({ path: 'playersBought', populate: SEASON_PLAYER_POPULATE })
+                .populate({ path: 'playing11', populate: SEASON_PLAYER_POPULATE });
 
         if (!team) return res.status(404).json({ message: 'Team not found.' });
 
         const hydratedPlayers = (team.playersBought || []).map(hydrateSeasonPlayer);
         const hydratedPlaying11 = (team.playing11 || []).map(hydrateSeasonPlayer);
-        const scoringSummary = await getTeamScoringSummary(team, ctx.seasonDoc || ctx.tournament, ctx);
+        const scoringSummary = await getTeamScoringSummary(team, seasonDoc, ctx);
+        const seasonStatus = seasonDoc?.status || 'ACTIVE';
+        const seasonPhase = seasonDoc?.seasonPhase || 'NOT_STARTED';
+        const isReadOnly =
+            seasonStatus === 'CLOSED' ||
+            seasonStatus === 'ARCHIVED' ||
+            seasonPhase === 'SEASON_ENDED';
 
         res.json({
             success: true,
             seasonId: String(ctx.seasonId),
             tournamentId: ctx.parentTournamentId ? String(ctx.parentTournamentId) : null,
+            tournamentName: ctx.parentTournament?.name || null,
+            seasonName: seasonDoc?.seasonName || `Season ${ctx.season}`,
             season: ctx.season,
+            status: seasonStatus,
+            seasonPhase,
+            isReadOnly,
+            isPlayingXILocked: Boolean(seasonDoc?.isPlayingXILocked),
+            isCaptaincyLocked: Boolean(seasonDoc?.isCaptaincyLocked),
             players: hydratedPlayers,
             playing11: hydratedPlaying11,
             captain: team.captain,
@@ -1403,27 +1302,38 @@ router.get(['/seasons/:id/teams/:teamCode/squad', '/tournaments/:id/teams/:teamC
         const team = ctx.isSeasonOne
             ? await teamQuery.populate('playersBought').populate('playing11')
             : await teamQuery
-                .populate({ path: 'playersBought', populate: { path: 'masterPlayerId' } })
-                .populate({ path: 'playing11', populate: { path: 'masterPlayerId' } });
+                .populate({ path: 'playersBought', populate: SEASON_PLAYER_POPULATE })
+                .populate({ path: 'playing11', populate: SEASON_PLAYER_POPULATE });
 
         if (!team) return res.status(404).json({ message: 'Team not found.' });
 
         const hydratedPlayers = (team.playersBought || []).map(hydrateSeasonPlayer);
         const hydratedPlaying11 = (team.playing11 || []).map(hydrateSeasonPlayer);
         const scoringSummary = await getTeamScoringSummary(team, seasonDoc, ctx);
+        const seasonStatus = seasonDoc?.status || 'ACTIVE';
+        const seasonPhase = seasonDoc?.seasonPhase || 'NOT_STARTED';
+        const isReadOnly =
+            seasonStatus === 'CLOSED' ||
+            seasonStatus === 'ARCHIVED' ||
+            seasonPhase === 'SEASON_ENDED';
 
         res.json({
             success: true,
             seasonId: String(ctx.seasonId),
             tournamentId: ctx.parentTournamentId ? String(ctx.parentTournamentId) : null,
+            tournamentName: ctx.parentTournament?.name || null,
+            seasonName: seasonDoc?.seasonName || `Season ${ctx.season}`,
             season: ctx.season,
+            status: seasonStatus,
+            seasonPhase,
+            isReadOnly,
             players: hydratedPlayers,
             playing11: hydratedPlaying11,
             captain: team.captain,
             viceCaptain: team.viceCaptain,
             teamCode: team.code,
-            isPlayingXILocked: seasonDoc?.isPlayingXILocked || false,
-            isCaptaincyLocked: seasonDoc?.isCaptaincyLocked || false,
+            isPlayingXILocked: Boolean(seasonDoc?.isPlayingXILocked),
+            isCaptaincyLocked: Boolean(seasonDoc?.isCaptaincyLocked),
             scoring: scoringSummary
         });
     } catch (err) {
@@ -1444,4 +1354,10 @@ router.use('/', retentionRtmRoutes);
 // 12. Multi-Season Lifecycle, Match Status & User Season Management Routes
 router.use('/', seasonManagementRoutes);
 
-export default router;
+// 13. Global Player Master & Season Player Pool Routes
+router.use('/', globalPlayerRoutes);
+
+return router;
+}
+
+export default createAuthRouter();

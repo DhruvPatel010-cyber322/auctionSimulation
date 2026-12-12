@@ -2,6 +2,7 @@ import getFantasyMatchModel from '../models/FantasyMatch.js';
 import getFantasyPlayerModel from '../models/FantasyPlayer.js';
 import getFantasyTeamModel from '../models/FantasyTeam.js';
 import { getSyncState, manualTriggerSync } from '../services/livePointsSync.js';
+import { getSeasonContext, SeasonContextError } from '../utils/seasonContext.js';
 import {
     calculateFantasyTeamPoints,
     findFantasyMatchByIdentifier,
@@ -444,8 +445,30 @@ export const manualTriggerSyncHandler = async (req, res) => {
     }
 };
 
+export async function assertLegacySeasonOneSyncAllowed(req, res, deps = {}) {
+    const requestedSeasonId = req.body?.seasonId || req.body?.tournamentId || req.query?.seasonId || req.query?.tournamentId || null;
+    if (!requestedSeasonId) return true;
+    try {
+        const ctx = await getSeasonContext(requestedSeasonId, deps);
+        if (!ctx.isSeasonOne || !ctx.usesLegacyCollections || Number(ctx.seasonNumber ?? ctx.season ?? 1) >= 2) {
+            res.status(400).json({
+                message: 'Legacy Season 1 match synchronization scripts cannot be executed against Season 2+ or isolated tournaments. Use Finalize Week in Points & Leaderboard instead.'
+            });
+            return false;
+        }
+        return true;
+    } catch (err) {
+        if (err instanceof SeasonContextError) {
+            res.status(err.statusCode).json({ message: err.message });
+            return false;
+        }
+        throw err;
+    }
+}
+
 export const triggerSumPerMatchPoints = async (req, res) => {
     try {
+        if (!(await assertLegacySeasonOneSyncAllowed(req, res))) return;
         console.log('Triggering sumPerMatchPoints script...');
         const scriptPath = path.resolve(__dirname, '../scripts/sumPerMatchPoints.js');
         const { stdout, stderr } = await execFilePromise(process.execPath, [scriptPath]);
@@ -461,6 +484,7 @@ export const triggerSumPerMatchPoints = async (req, res) => {
 
 export const triggerSyncManualPoints = async (req, res) => {
     try {
+        if (!(await assertLegacySeasonOneSyncAllowed(req, res))) return;
         const { matchId } = req.params;
         if (!matchId) {
             return res.status(400).json({ message: 'Match ID is required.' });

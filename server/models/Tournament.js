@@ -30,8 +30,12 @@ const tournamentSchema = new mongoose.Schema({
             default: 'USER_CHOICE'
         },
         defaultPurse: { type: Number, default: 120 },
+        bidDuration: { type: Number, default: 30, min: 1 },
+        transitionDuration: { type: Number, default: 5, min: 0 },
         maxSquadSize: { type: Number, default: 25 },
-        maxOverseas: { type: Number, default: 8 }
+        maxOverseas: { type: Number, default: 8 },
+        minSquadSize: { type: Number, default: null, min: 0 },
+        maxPurseCeiling: { type: Number, default: null, min: 0 }
     },
     status: {
         type: String,

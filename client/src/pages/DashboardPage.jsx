@@ -26,16 +26,19 @@ const DashboardPage = () => {
 
     // Get static team info for ID/Name
     const teamId = user?.id || user?.code;
+    const activeSeasonId = user?.seasonId || user?.tournamentId || null;
     const teamColor = TEAM_COLORS[teamId?.toLowerCase()] || '#2563eb';
 
     useEffect(() => {
         if (!socket) return;
+        let cancelled = false;
 
-        // Fetch initial state via API for reliability
+        // Fetch initial state via API for reliability (scoped to active season)
         const fetchTeamData = async () => {
-            if (teamId) {
+            if (teamId && user?.role !== 'spectator') {
                 try {
-                    const teams = await getTeams();
+                    const teams = await getTeams(activeSeasonId);
+                    if (cancelled) return;
                     const myData = teams.find(t => t.id?.toLowerCase() === teamId?.toLowerCase());
                     if (myData) {
                         setStats({
@@ -46,16 +49,21 @@ const DashboardPage = () => {
                         });
                     }
                 } catch (err) {
-                    console.error("Failed to fetch team data via API", err);
+                    if (!cancelled) console.error("Failed to fetch team data via API", err);
                 }
             }
         };
         fetchTeamData();
 
-        // Request latest state immediately on mount (fixes navigation desync)
-        socket.emit('auction:request_sync');
+        // Server pushes auction:sync on initial connect; request sync here when navigating with an existing socket
+        if (socket.connected) {
+            socket.emit('auction:request_sync');
+        }
 
         const handleUpdate = (state) => {
+            if (state?.seasonId && activeSeasonId && String(state.seasonId) !== String(activeSeasonId)) {
+                return;
+            }
             // 1. Update Global Auction Status
             setAuctionStatus({
                 currentPlayer: state.currentPlayer,
@@ -86,6 +94,9 @@ const DashboardPage = () => {
 
         // Listen for team-specific updates (e.g., after player sold)
         const handleTeamUpdate = (update) => {
+            if (update?.seasonId && activeSeasonId && String(update.seasonId) !== String(activeSeasonId)) {
+                return;
+            }
             if (update.teamCode?.toLowerCase() === teamId?.toLowerCase()) {
                 setStats(prev => ({
                     ...prev,
@@ -99,6 +110,9 @@ const DashboardPage = () => {
 
         // Also listen for detailed events for immediate feedback
         const handleAuctionStart = (data) => {
+            if (data?.seasonId && activeSeasonId && String(data.seasonId) !== String(activeSeasonId)) {
+                return;
+            }
             setAuctionStatus(prev => ({ ...prev, currentPlayer: data.currentPlayer, currentBid: data.currentBid, isSold: false }));
         };
         socket.on('auctionStart', handleAuctionStart);
@@ -109,13 +123,14 @@ const DashboardPage = () => {
         socket.on('bidPlaced', handleBidPlaced);
 
         return () => {
+            cancelled = true;
             socket.off('auction:sync', handleUpdate);
             socket.off('auction:state', handleUpdate);
             socket.off('team:update', handleTeamUpdate);
             socket.off('auctionStart', handleAuctionStart);
             socket.off('bidPlaced', handleBidPlaced);
         };
-    }, [socket, teamId]);
+    }, [socket, teamId, activeSeasonId, user?.role]);
 
     // Calculate progress
     const pursePercentage = (stats.budget / 120) * 100;

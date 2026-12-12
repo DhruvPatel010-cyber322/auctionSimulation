@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { API_BASE_URL as API_URL } from '../config';
 import { Trophy, Star } from 'lucide-react';
 import { cn } from '../lib/utils';
@@ -12,42 +12,71 @@ const PointsTablePage = () => {
     const [showAllWeeks, setShowAllWeeks] = useState(false);
 
     useEffect(() => {
+        let cancelled = false;
+        let interval = null;
+
         const fetchPoints = async () => {
             const localToken = localStorage.getItem('token');
-            if (!localToken) return;
+            if (!localToken) {
+                if (!cancelled) setLoading(false);
+                return;
+            }
 
             try {
                 const payload = JSON.parse(atob(localToken.split('.')[1]));
                 const seasonId = payload.seasonId || payload.tournamentId;
-                const fbToken = localStorage.getItem('token');
 
                 const res = await fetch(`${API_URL}/api/v2/auth/seasons/${seasonId}/points-table`, {
-                    headers: { 'Authorization': `Bearer ${fbToken}` }
+                    headers: { 'Authorization': `Bearer ${localToken}` }
                 });
 
                 const data = await res.json();
+                if (cancelled) return;
                 if (res.ok) {
                     setPointsTable(data.pointsTable || []);
+                    if (data.isReadOnly && interval) {
+                        clearInterval(interval);
+                        interval = null;
+                    }
                 } else {
                     setError('Failed to load points table.');
                 }
             } catch (err) {
-                console.error(err);
-                setError('Network error');
+                if (!cancelled) {
+                    console.error(err);
+                    setError('Network error');
+                }
             } finally {
-                setLoading(false);
+                if (!cancelled) setLoading(false);
             }
         };
 
         fetchPoints();
-        const interval = setInterval(fetchPoints, 60000); // 1 min auto-refresh
-        return () => clearInterval(interval);
+        interval = setInterval(() => {
+            if (document.visibilityState === 'visible') {
+                fetchPoints();
+            }
+        }, 60000);
+        return () => {
+            cancelled = true;
+            if (interval) clearInterval(interval);
+        };
     }, []);
 
-    // Sort by Total Points descending
-    const sortedTable = [...pointsTable].sort(
-        (a, b) => getTeamPoints(b) - getTeamPoints(a)
-    );
+    // Memoize sorted standings and week headers once per data/toggle change
+    const { sortedTable, displayWeeks } = useMemo(() => {
+        const sorted = [...pointsTable].sort((a, b) => getTeamPoints(b) - getTeamPoints(a));
+        const maxWeeks = Math.max(
+            0,
+            ...pointsTable.flatMap(t =>
+                Object.keys(t.weeklyBreakdown || {}).map(k => parseInt(k.replace('week', ''), 10) || 0)
+            )
+        );
+        const weeks = showAllWeeks
+            ? Array.from({ length: maxWeeks }, (_, i) => i + 1)
+            : Array.from({ length: Math.min(2, maxWeeks) }, (_, i) => maxWeeks - 1 + i).filter(w => w > 0);
+        return { sortedTable: sorted, displayWeeks: weeks };
+    }, [pointsTable, showAllWeeks]);
 
     if (loading) return <div className="min-h-screen flex items-center justify-center text-gray-400">Loading Points Table...</div>;
     if (error)   return <div className="min-h-screen flex items-center justify-center text-red-500">{error}</div>;
@@ -87,17 +116,9 @@ const PointsTablePage = () => {
                                 <th className="p-3 md:p-6">Team</th>
                                 
                                 {/* Dynamic Week Columns */}
-                                {(() => {
-                                    const maxWeeks = Math.max(0, ...pointsTable.flatMap(t => 
-                                        Object.keys(t.weeklyBreakdown || {}).map(k => parseInt(k.replace('week', '')))
-                                    ));
-                                    const displayWeeks = showAllWeeks ? Array.from({ length: maxWeeks }, (_, i) => i + 1) 
-                                        : Array.from({ length: Math.min(2, maxWeeks) }, (_, i) => maxWeeks - 1 + i).filter(w => w > 0);
-                                    
-                                    return displayWeeks.map(w => (
-                                        <th key={w} className="p-3 md:p-6 text-center">Wk {w}</th>
-                                    ));
-                                })()}
+                                {displayWeeks.map(w => (
+                                    <th key={w} className="p-3 md:p-6 text-center">Wk {w}</th>
+                                ))}
 
                                 <th className="p-3 md:p-6 text-center text-blue-600 bg-blue-50/50">Live</th>
                                 <th className="p-3 md:p-6 text-right font-black text-indigo-600">Total Pts</th>
@@ -106,9 +127,6 @@ const PointsTablePage = () => {
                         <tbody className="divide-y divide-gray-50">
                             {sortedTable.map((team, index) => {
                                 const pts = getTeamPoints(team);
-                                const maxWeeks = Math.max(0, ...pointsTable.flatMap(t => 
-                                    Object.keys(t.weeklyBreakdown || {}).map(k => parseInt(k.replace('week', '')))
-                                ));
 
                                 return (
                                     <tr key={team.id} className="hover:bg-blue-50/50 transition-colors group">

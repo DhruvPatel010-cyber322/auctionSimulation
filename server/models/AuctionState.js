@@ -1,9 +1,10 @@
 import mongoose from 'mongoose';
+import { AUCTION_SET_STATE_FIELDS } from './auctionSetSchemaFields.js';
 
 const auctionStateSchema = new mongoose.Schema({
     status: {
         type: String,
-        enum: ['WAITING', 'ACTIVE', 'SOLD', 'UNSOLD', 'PAUSED'],
+        enum: ['WAITING', 'ACTIVE', 'SOLD', 'UNSOLD', 'PAUSED', 'RESOLVING'],
         default: 'WAITING'
     },
     currentPlayer: {
@@ -40,6 +41,7 @@ const auctionStateSchema = new mongoose.Schema({
         type: Boolean,
         default: false // Admin must explicitly turn this on
     },
+    ...AUCTION_SET_STATE_FIELDS,
     updatedAt: { type: Date, default: Date.now }
 }, {
     timestamps: true

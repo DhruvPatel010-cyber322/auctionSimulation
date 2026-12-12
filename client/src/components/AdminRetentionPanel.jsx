@@ -8,9 +8,9 @@ import {
     awardBonusRtm
 } from '../services/api';
 
-const AdminRetentionPanel = ({ tournament }) => {
+const AdminRetentionPanel = ({ tournament, onRetentionUpdated }) => {
     const tournamentId = tournament?._id;
-    const isSeasonTwoPlus = Number(tournament?.season || 1) >= 2;
+    const isSeasonTwoPlus = Number(tournament?.seasonNumber ?? tournament?.season ?? 1) >= 2;
 
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState('');
@@ -127,6 +127,7 @@ const AdminRetentionPanel = ({ tournament }) => {
             setSuccessMsg('Retention configuration saved.');
             setReason('');
             await loadAll();
+            onRetentionUpdated?.();
         } catch (err) {
             setError(err.response?.data?.message || err.message || 'Failed to save configuration');
         } finally {
@@ -143,6 +144,7 @@ const AdminRetentionPanel = ({ tournament }) => {
             setShowLockConfirm(false);
             setSuccessMsg(res.alreadyLocked ? 'Retention was already locked.' : 'Retention locked and RTM cards allocated.');
             await loadAll();
+            onRetentionUpdated?.();
         } catch (err) {
             setError(err.response?.data?.message || err.message || 'Failed to lock retention');
         } finally {
@@ -178,6 +180,7 @@ const AdminRetentionPanel = ({ tournament }) => {
             setBonusReason('');
             setSuccessMsg(`Awarded bonus RTM cards to ${bonusTeamCode}.`);
             await loadAll();
+            onRetentionUpdated?.();
         } catch (err) {
             setError(err.response?.data?.message || err.message || 'Failed to award bonus RTM cards');
         } finally {

@@ -1,40 +1,62 @@
-import React from 'react';
+import React, { Suspense } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { SocketProvider } from './context/SocketContext';
-import { AuthProvider } from './context/AuthContext'; 
-import MainLayout from './layouts/MainLayout';
-import FantasyLayout from './layouts/FantasyLayout';
-import EmailLoginPage from './pages/EmailLoginPage';
-import LoginPage from './pages/LoginPage';
-import TournamentSelectPage from './pages/TournamentSelectPage';
-import TournamentTeamSelector from './pages/TournamentTeamSelector';
-import DashboardPage from './pages/DashboardPage';
-import AuctionPage from './pages/AuctionPage';
-import PlayerListPage from './pages/PlayerListPage';
-import TeamsPage from './pages/TeamsPage';
-import RulesPage from './pages/RulesPage';
-import SelectPlayingXI from './pages/SelectPlayingXI';
-import PointsTablePage from './pages/PointsTablePage';
-import TradePage from './pages/TradePage';
-import MatchCentrePage from './pages/MatchCentrePage';
-import ProfilePage from './pages/ProfilePage';
-import AdminPage from './pages/AdminPage';
-import AdminTournamentSeasonsPage from './pages/AdminTournamentSeasonsPage';
-import ManageSeasonPage from './pages/ManageSeasonPage';
+import { AuthProvider } from './context/AuthContext';
 import ErrorBoundary from './components/ErrorBoundary';
 import RequireAuth from './components/RequireAuth';
 import RequireAdmin from './components/RequireAdmin';
-import MainMenuPage from './pages/MainMenuPage';
-import PlayerPointsPage from './pages/PlayerPointsPage';
-import RetentionPage from './pages/RetentionPage';
+import RouteFallback from './components/RouteFallback';
+import { lazyWithRetry } from './utils/lazyWithRetry';
 
-// Fantasy Module Imports (Dream11)
-import FantasyMatchesPage from './pages/FantasyMatchesPage';
-import TeamBuilderPage from './pages/TeamBuilderPage';
-import MyFantasyTeamsPage from './pages/MyFantasyTeamsPage';
-import LeaderboardPage from './pages/LeaderboardPage';
-import AllMyFantasyTeamsPage from './pages/AllMyFantasyTeamsPage';
-import LivePointsPage from './pages/LivePointsPage';
+// Layouts & Entry Flows (code-split by portal so regular/admin/fantasy shells only download when entered)
+const MainLayout = lazyWithRetry(() => import('./layouts/MainLayout'), 'MainLayout');
+const FantasyLayout = lazyWithRetry(() => import('./layouts/FantasyLayout'), 'FantasyLayout');
+const AdminLayout = lazyWithRetry(() => import('./components/admin/AdminLayout'), 'AdminLayout');
+
+const EmailLoginPage = lazyWithRetry(() => import('./pages/EmailLoginPage'), 'EmailLoginPage');
+const LoginPage = lazyWithRetry(() => import('./pages/LoginPage'), 'LoginPage');
+const MainMenuPage = lazyWithRetry(() => import('./pages/MainMenuPage'), 'MainMenuPage');
+const TournamentSelectPage = lazyWithRetry(() => import('./pages/TournamentSelectPage'), 'TournamentSelectPage');
+const TournamentTeamSelector = lazyWithRetry(() => import('./pages/TournamentTeamSelector'), 'TournamentTeamSelector');
+
+// User Portal Routes
+const DashboardPage = lazyWithRetry(() => import('./pages/DashboardPage'), 'DashboardPage');
+const AuctionPage = lazyWithRetry(() => import('./pages/AuctionPage'), 'AuctionPage');
+const PlayerListPage = lazyWithRetry(() => import('./pages/PlayerListPage'), 'PlayerListPage');
+const TeamsPage = lazyWithRetry(() => import('./pages/TeamsPage'), 'TeamsPage');
+const RulesPage = lazyWithRetry(() => import('./pages/RulesPage'), 'RulesPage');
+const SelectPlayingXI = lazyWithRetry(() => import('./pages/SelectPlayingXI'), 'SelectPlayingXI');
+const PointsTablePage = lazyWithRetry(() => import('./pages/PointsTablePage'), 'PointsTablePage');
+const TradePage = lazyWithRetry(() => import('./pages/TradePage'), 'TradePage');
+const MatchCentrePage = lazyWithRetry(() => import('./pages/MatchCentrePage'), 'MatchCentrePage');
+const ProfilePage = lazyWithRetry(() => import('./pages/ProfilePage'), 'ProfilePage');
+const PlayerPointsPage = lazyWithRetry(() => import('./pages/PlayerPointsPage'), 'PlayerPointsPage');
+const RetentionPage = lazyWithRetry(() => import('./pages/RetentionPage'), 'RetentionPage');
+
+// Admin Management Routes
+const AdminPage = lazyWithRetry(() => import('./pages/AdminPage'), 'AdminPage');
+const AdminDashboardPage = lazyWithRetry(() => import('./pages/AdminDashboardPage'), 'AdminDashboardPage');
+const AdminTournamentsPage = lazyWithRetry(() => import('./pages/AdminTournamentsPage'), 'AdminTournamentsPage');
+const AdminTournamentSeasonsPage = lazyWithRetry(() => import('./pages/AdminTournamentSeasonsPage'), 'AdminTournamentSeasonsPage');
+const ManageSeasonPage = lazyWithRetry(() => import('./pages/ManageSeasonPage'), 'ManageSeasonPage');
+const UserManagementPage = lazyWithRetry(() => import('./pages/admin/UserManagementPage'), 'UserManagementPage');
+const TeamManagementPage = lazyWithRetry(() => import('./pages/admin/TeamManagementPage'), 'TeamManagementPage');
+const AuctionManagementPage = lazyWithRetry(() => import('./pages/admin/AuctionManagementPage'), 'AuctionManagementPage');
+const GlobalPlayersPage = lazyWithRetry(() => import('./pages/admin/GlobalPlayersPage'), 'GlobalPlayersPage');
+const RetentionRtmPage = lazyWithRetry(() => import('./pages/admin/RetentionRtmPage'), 'RetentionRtmPage');
+const TradeMonitorPage = lazyWithRetry(() => import('./pages/admin/TradeMonitorPage'), 'TradeMonitorPage');
+const PointsLeaderboardPage = lazyWithRetry(() => import('./pages/admin/PointsLeaderboardPage'), 'PointsLeaderboardPage');
+const MatchSchedulePage = lazyWithRetry(() => import('./pages/admin/MatchSchedulePage'), 'MatchSchedulePage');
+const ActivityLogsPage = lazyWithRetry(() => import('./pages/admin/ActivityLogsPage'), 'ActivityLogsPage');
+const AdminSettingsPage = lazyWithRetry(() => import('./pages/admin/AdminSettingsPage'), 'AdminSettingsPage');
+
+// Fantasy Module Routes (Dream11 — kept independent)
+const FantasyMatchesPage = lazyWithRetry(() => import('./pages/FantasyMatchesPage'), 'FantasyMatchesPage');
+const TeamBuilderPage = lazyWithRetry(() => import('./pages/TeamBuilderPage'), 'TeamBuilderPage');
+const MyFantasyTeamsPage = lazyWithRetry(() => import('./pages/MyFantasyTeamsPage'), 'MyFantasyTeamsPage');
+const LeaderboardPage = lazyWithRetry(() => import('./pages/LeaderboardPage'), 'LeaderboardPage');
+const AllMyFantasyTeamsPage = lazyWithRetry(() => import('./pages/AllMyFantasyTeamsPage'), 'AllMyFantasyTeamsPage');
+const LivePointsPage = lazyWithRetry(() => import('./pages/LivePointsPage'), 'LivePointsPage');
 
 function App() {
   return (
@@ -42,53 +64,69 @@ function App() {
       <AuthProvider>
         <SocketProvider>
           <BrowserRouter>
-            <Routes>
-              <Route path="/email-login" element={<EmailLoginPage />} />
-              <Route path="/main-menu" element={<MainMenuPage />} />
-              <Route path="/tournaments" element={<TournamentSelectPage />} />
-              <Route path="/tournaments/:tournamentId/seasons" element={<TournamentSelectPage />} />
-              <Route path="/tournaments/:id/teams" element={<TournamentTeamSelector />} />
-              <Route path="/seasons/:id/teams" element={<TournamentTeamSelector />} />
-              <Route path="/login" element={<LoginPage />} />
+            <Suspense fallback={<RouteFallback />}>
+              <Routes>
+                <Route path="/email-login" element={<EmailLoginPage />} />
+                <Route path="/main-menu" element={<MainMenuPage />} />
+                <Route path="/tournaments" element={<TournamentSelectPage />} />
+                <Route path="/tournaments/:tournamentId/seasons" element={<TournamentSelectPage />} />
+                <Route path="/tournaments/:id/teams" element={<TournamentTeamSelector />} />
+                <Route path="/seasons/:id/teams" element={<TournamentTeamSelector />} />
+                <Route path="/login" element={<LoginPage />} />
 
-              <Route path="/admin" element={<RequireAdmin><AdminPage /></RequireAdmin>} />
-              <Route path="/admin/tournaments/:id/seasons" element={<RequireAdmin><AdminTournamentSeasonsPage /></RequireAdmin>} />
-              <Route path="/admin/seasons/:id" element={<RequireAdmin><ManageSeasonPage /></RequireAdmin>} />
-              <Route path="/admin/tournaments/:id/season" element={<RequireAdmin><ManageSeasonPage /></RequireAdmin>} />
-
-              {/* Protected Routes */}
-              <Route element={<RequireAuth />}>
-                <Route path="/" element={<MainLayout />}>
-                  <Route index element={<Navigate to="/main-menu" replace />} />
-                  <Route path="dashboard" element={<DashboardPage />} />
-                  <Route path="auction" element={<AuctionPage />} />
-                  <Route path="players" element={<PlayerListPage />} />
-                  <Route path="teams" element={<TeamsPage />} />
-                  <Route path="trade" element={<TradePage />} />
-                  <Route path="rules" element={<RulesPage />} />
-                  <Route path="select-playing-xi" element={<SelectPlayingXI />} />
-                  <Route path="points-table" element={<PointsTablePage />} />
-                  <Route path="match-centre" element={<MatchCentrePage />} />
-                  <Route path="profile" element={<ProfilePage />} />
-                  <Route path="player-points" element={<PlayerPointsPage />} />
-                  <Route path="retention" element={<RetentionPage />} />
+                <Route element={<RequireAdmin><AdminLayout /></RequireAdmin>}>
+                  <Route path="/admin" element={<AdminDashboardPage />} />
+                  <Route path="/admin/tournaments" element={<AdminTournamentsPage />} />
+                  <Route path="/admin/tournaments/:id/seasons" element={<AdminTournamentSeasonsPage />} />
+                  <Route path="/admin/seasons/:id" element={<ManageSeasonPage />} />
+                  <Route path="/admin/tournaments/:id/season" element={<ManageSeasonPage />} />
+                  <Route path="/admin/operations" element={<AdminPage />} />
+                  <Route path="/admin/users" element={<UserManagementPage />} />
+                  <Route path="/admin/teams" element={<TeamManagementPage />} />
+                  <Route path="/admin/players" element={<GlobalPlayersPage />} />
+                  <Route path="/admin/auction" element={<AuctionManagementPage />} />
+                  <Route path="/admin/retention" element={<RetentionRtmPage />} />
+                  <Route path="/admin/trades" element={<TradeMonitorPage />} />
+                  <Route path="/admin/points" element={<PointsLeaderboardPage />} />
+                  <Route path="/admin/schedule" element={<MatchSchedulePage />} />
+                  <Route path="/admin/logs" element={<ActivityLogsPage />} />
+                  <Route path="/admin/settings" element={<AdminSettingsPage />} />
                 </Route>
 
-                {/* Fantasy Routes (Dream11) */}
-                <Route path="/fantasy" element={<FantasyLayout />}>
-                  <Route index element={<FantasyMatchesPage />} />
-                  <Route path="match-centre" element={<MatchCentrePage />} />
-                  <Route path="my-teams" element={<AllMyFantasyTeamsPage />} />
-                  <Route path="live-points" element={<LivePointsPage />} />
-                  <Route path=":matchId/team" element={<TeamBuilderPage />} />
-                  <Route path=":matchId/my-teams" element={<MyFantasyTeamsPage />} />
-                  <Route path=":matchId/leaderboard" element={<LeaderboardPage />} />
-                </Route>
-              </Route>
+                {/* Protected Routes */}
+                <Route element={<RequireAuth />}>
+                  <Route path="/" element={<MainLayout />}>
+                    <Route index element={<Navigate to="/main-menu" replace />} />
+                    <Route path="dashboard" element={<DashboardPage />} />
+                    <Route path="auction" element={<AuctionPage />} />
+                    <Route path="players" element={<PlayerListPage />} />
+                    <Route path="teams" element={<TeamsPage />} />
+                    <Route path="trade" element={<TradePage />} />
+                    <Route path="rules" element={<RulesPage />} />
+                    <Route path="select-playing-xi" element={<SelectPlayingXI />} />
+                    <Route path="points-table" element={<PointsTablePage />} />
+                    <Route path="match-centre" element={<MatchCentrePage />} />
+                    <Route path="profile" element={<ProfilePage />} />
+                    <Route path="player-points" element={<PlayerPointsPage />} />
+                    <Route path="retention" element={<RetentionPage />} />
+                  </Route>
 
-              {/* Fallback */}
-              <Route path="*" element={<div className="p-10 text-center"><h1>404 - Page Not Found</h1><a href="/login" className="text-blue-500">Go Home</a></div>} />
-            </Routes>
+                  {/* Fantasy Routes (Dream11) */}
+                  <Route path="/fantasy" element={<FantasyLayout />}>
+                    <Route index element={<FantasyMatchesPage />} />
+                    <Route path="match-centre" element={<MatchCentrePage />} />
+                    <Route path="my-teams" element={<AllMyFantasyTeamsPage />} />
+                    <Route path="live-points" element={<LivePointsPage />} />
+                    <Route path=":matchId/team" element={<TeamBuilderPage />} />
+                    <Route path=":matchId/my-teams" element={<MyFantasyTeamsPage />} />
+                    <Route path=":matchId/leaderboard" element={<LeaderboardPage />} />
+                  </Route>
+                </Route>
+
+                {/* Fallback */}
+                <Route path="*" element={<div className="p-10 text-center"><h1>404 - Page Not Found</h1><a href="/login" className="text-blue-500">Go Home</a></div>} />
+              </Routes>
+            </Suspense>
           </BrowserRouter>
         </SocketProvider>
       </AuthProvider>

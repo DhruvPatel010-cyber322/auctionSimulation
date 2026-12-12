@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { PLAYER_TRADE_ELIGIBILITY_FIELDS } from './tradeSchemaFields.js';
 
 const seasonPlayerSchema = new mongoose.Schema({
     seasonId: {
@@ -18,10 +19,28 @@ const seasonPlayerSchema = new mongoose.Schema({
         required: true,
         min: 1
     },
+    globalPlayerId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'GlobalPlayer',
+        default: null
+    },
     masterPlayerId: {
         type: mongoose.Schema.Types.ObjectId,
         ref: 'Player',
-        required: true
+        default: null
+    },
+    auctionEligible: {
+        type: Boolean,
+        default: true
+    },
+    seasonBasePrice: {
+        type: Number,
+        default: null,
+        min: 0
+    },
+    seasonSet: {
+        type: Number,
+        default: null
     },
     status: {
         type: String,
@@ -92,14 +111,23 @@ const seasonPlayerSchema = new mongoose.Schema({
     isViceCaptain: {
         type: Boolean,
         default: false
-    }
+    },
+    ...PLAYER_TRADE_ELIGIBILITY_FIELDS
 }, {
     timestamps: true
 });
 
-seasonPlayerSchema.index({ seasonId: 1, masterPlayerId: 1 }, { unique: true });
+seasonPlayerSchema.index(
+    { seasonId: 1, globalPlayerId: 1 },
+    { unique: true, partialFilterExpression: { globalPlayerId: { $type: 'objectId' } } }
+);
+seasonPlayerSchema.index(
+    { seasonId: 1, masterPlayerId: 1 },
+    { unique: true, partialFilterExpression: { masterPlayerId: { $type: 'objectId' } } }
+);
 seasonPlayerSchema.index({ seasonId: 1, status: 1 });
 seasonPlayerSchema.index({ seasonId: 1, soldToTeam: 1 });
+seasonPlayerSchema.index({ seasonId: 1, soldToTeam: 1, hasBeenTraded: 1 });
 seasonPlayerSchema.index({ tournamentId: 1, seasonId: 1 });
 
 const SeasonPlayer = mongoose.models.SeasonPlayer || mongoose.model('SeasonPlayer', seasonPlayerSchema);

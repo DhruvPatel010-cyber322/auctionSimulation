@@ -3,6 +3,7 @@ import { getIO, updateAuctionTimer } from '../socketHandler.js';
 import {
     getSeasonContext,
     hydrateSeasonPlayer,
+    SEASON_PLAYER_POPULATE,
     resolveControllerContext,
     SeasonContextError
 } from '../utils/seasonContext.js';
@@ -12,9 +13,28 @@ import {
     TournamentPolicyError
 } from '../utils/tournamentPolicy.js';
 import { openRtmOpportunityIfEligible } from '../services/rtmService.js';
+import {
+    buildAuctionPayload,
+    pickNextAvailablePlayerInSet,
+    recordPlayerCompletionAndMaybeStartTransition,
+    startSetAuction,
+    updateAutomationMode
+} from '../services/auctionSetService.js';
+import {
+    AcquisitionError,
+    resolveAcquisitionConfig,
+    resolveAuthoritativePlayerOverseas,
+    resolveAuthoritativeTeamCounts,
+    resolveTransitionDurationSeconds,
+    roundCurrency
+} from '../utils/acquisitionConfig.js';
 
 function handleControllerError(res, error) {
-    if (error instanceof SeasonContextError || error instanceof TournamentPolicyError) {
+    if (
+        error instanceof SeasonContextError ||
+        error instanceof TournamentPolicyError ||
+        error instanceof AcquisitionError
+    ) {
         return res.status(error.statusCode).json({ message: error.message });
     }
     return res.status(500).json({ message: error.message });
@@ -44,74 +64,28 @@ async function populateCurrentPlayer(ctx, state) {
     if (ctx.isSeasonOne) {
         await state.populate('currentPlayer');
     } else {
-        await state.populate({ path: 'currentPlayer', populate: { path: 'masterPlayerId' } });
+        await state.populate({ path: 'currentPlayer', populate: SEASON_PLAYER_POPULATE });
     }
     return state;
 }
 
 async function pickNextAvailablePlayer(ctx) {
-    const { Player } = ctx.models;
-    if (ctx.isSeasonOne) {
-        const minSetDoc = await Player.findOne({ status: 'AVAILABLE' }).sort({ set: 1 }).select('set');
-        if (!minSetDoc) return null;
-        const randomPlayers = await Player.aggregate([
-            { $match: { status: 'AVAILABLE', set: minSetDoc.set } },
-            { $sample: { size: 1 } }
-        ]);
-        if (randomPlayers.length === 0) return null;
-        return Player.findById(randomPlayers[0]._id);
-    }
-
-    // Season 2+: SeasonPlayer references Master Player for `set`
-    const available = await Player.find({ ...ctx.scopeFilter, status: 'AVAILABLE' })
-        .populate('masterPlayerId');
-    if (available.length === 0) return null;
-
-    let minSet = Infinity;
-    for (const sp of available) {
-        const setVal = Number(sp.masterPlayerId?.set ?? 1);
-        if (setVal < minSet) minSet = setVal;
-    }
-    const candidates = available.filter(sp => Number(sp.masterPlayerId?.set ?? 1) === minSet);
-    return candidates[Math.floor(Math.random() * candidates.length)];
+    const { player } = await pickNextAvailablePlayerInSet(ctx, null, []);
+    return player;
 }
 
 // --- STANDARDIZATION HELPER ---
-const getStandardizedState = (state, teams, ctx = null) => {
-    const stateObj = state.toObject ? state.toObject() : { ...state };
-    if (ctx && !ctx.isSeasonOne && stateObj.currentPlayer) {
-        stateObj.currentPlayer = hydrateSeasonPlayer(stateObj.currentPlayer);
-    }
-
-    const standardizedTeams = teams.map(t => {
-        const tObj = t.toObject ? t.toObject() : { ...t };
-        return {
-            ...tObj,
-            id: tObj.code,
-            budget: tObj.remainingPurse
-        };
-    });
-
-    let highestBidderObj = null;
-    if (stateObj.highestBidder) {
-        const bidderTeam = standardizedTeams.find(t => t.code === stateObj.highestBidder);
-        highestBidderObj = bidderTeam
-            ? { id: bidderTeam.code, name: bidderTeam.name, logo: bidderTeam.logo }
-            : { id: stateObj.highestBidder, name: 'Unknown' };
-    }
-
-    return {
-        ...stateObj,
-        highestBidder: highestBidderObj,
-        teams: standardizedTeams
-    };
-};
+const getStandardizedState = async (state, teams, ctx = null) =>
+    buildAuctionPayload(state, teams, ctx);
 
 export const endTurn = async (req, res) => {
     try {
         const ctx = await resolveControllerContext(req, { operation: TOURNAMENT_OPERATIONS.AUCTION_BID });
         const state = await getAuctionState(ctx);
         if (!state) return res.status(404).json({ message: 'Auction state not found' });
+        if (state.rtmState?.active) {
+            return res.status(409).json({ message: 'Cannot end turn while an RTM decision is pending.' });
+        }
 
         const { winner, amount } = req.body;
         if (winner) {
@@ -137,41 +111,95 @@ export const resetTimer = async (req, res) => {
         const ctx = await resolveControllerContext(req, { operation: TOURNAMENT_OPERATIONS.AUCTION_BID });
         const { AuctionState, Team } = ctx.models;
         const state = await getAuctionState(ctx);
+        if (state.rtmState?.active) {
+            return res.status(409).json({ message: 'Auction timer controls are disabled while an RTM decision is pending.' });
+        }
         const io = getIO();
+        const limits = resolveAcquisitionConfig(ctx, state);
+        const durationMs = limits.bidDuration * 1000;
+        let nextTimerDeadline = null;
+        let nextTimerKind = 'BIDDING';
 
         if (req.query.action === 'pause') {
-            state.status = 'PAUSED';
-            if (state.timerEndsAt) {
-                state.remainingTime = Math.max(0, state.timerEndsAt - new Date());
+            if (state.setState?.active && state.setState?.status === 'TRANSITION') {
+                const remainingTrans = state.setState.transitionEndsAt
+                    ? Math.max(0, new Date(state.setState.transitionEndsAt) - new Date())
+                    : 0;
+                state.setState.remainingTransitionTime = remainingTrans;
+                state.setState.transitionEndsAt = null;
+                state.setState.status = 'PAUSED_TRANSITION';
+                state.setState.pausedFromPhase = 'TRANSITION';
+                nextTimerDeadline = null;
+            } else {
+                state.status = 'PAUSED';
+                if (state.timerEndsAt) {
+                    state.remainingTime = Math.max(0, new Date(state.timerEndsAt) - new Date());
+                }
+                state.timerEndsAt = null;
+                if (state.setState?.active) {
+                    state.setState.status = 'PAUSED_BIDDING';
+                    state.setState.pausedFromPhase = 'ACTIVE_BIDDING';
+                }
+                nextTimerDeadline = null;
             }
-            state.timerEndsAt = null;
         } else if (req.query.action === 'resume') {
-            state.status = 'ACTIVE';
-            const durationToAdd = state.remainingTime || 10000;
-            state.timerEndsAt = new Date(Date.now() + durationToAdd);
-            state.remainingTime = null;
+            if (state.setState?.active && state.setState?.status === 'PAUSED_TRANSITION') {
+                const transFallbackMs = resolveTransitionDurationSeconds(ctx, state) * 1000;
+                const transToAdd = state.setState.remainingTransitionTime != null
+                    ? Math.max(0, Number(state.setState.remainingTransitionTime))
+                    : transFallbackMs;
+                const deadline = new Date(Date.now() + transToAdd);
+                state.setState.transitionEndsAt = deadline;
+                state.setState.remainingTransitionTime = null;
+                state.setState.status = 'TRANSITION';
+                state.setState.pausedFromPhase = null;
+                nextTimerDeadline = deadline;
+                nextTimerKind = 'TRANSITION';
+            } else {
+                state.status = 'ACTIVE';
+                state.bidDuration = limits.bidDuration;
+                const durationToAdd = state.remainingTime != null ? Math.max(0, Number(state.remainingTime)) : durationMs;
+                state.timerEndsAt = new Date(Date.now() + durationToAdd);
+                state.remainingTime = null;
+                if (state.setState?.active) {
+                    state.setState.status = 'ACTIVE_BIDDING';
+                    state.setState.pausedFromPhase = null;
+                }
+                nextTimerDeadline = state.timerEndsAt;
+                nextTimerKind = 'BIDDING';
+            }
         } else if (req.query.action === 'reset') {
-            state.timerEndsAt = new Date(Date.now() + 10000);
+            state.bidDuration = limits.bidDuration;
+            state.timerEndsAt = new Date(Date.now() + durationMs);
             state.status = 'ACTIVE';
             state.remainingTime = null;
             state.highestBidder = null;
             state.bidHistory = [];
+            if (state.setState?.active) {
+                state.setState.status = 'ACTIVE_BIDDING';
+                state.setState.transitionEndsAt = null;
+                state.setState.remainingTransitionTime = null;
+                state.setState.pausedFromPhase = null;
+            }
             await populateCurrentPlayer(ctx, state);
             const hydrated = hydrateSeasonPlayer(state.currentPlayer);
             state.currentBid = hydrated ? hydrated.basePrice : 0;
+            nextTimerDeadline = state.timerEndsAt;
+            nextTimerKind = 'BIDDING';
         }
         await state.save();
 
-        updateAuctionTimer(state.timerEndsAt, ctx.roomName, ctx.seasonId);
+        updateAuctionTimer(nextTimerDeadline, ctx.roomName, ctx.seasonId, { kind: nextTimerKind });
+
+        const fullState = await populateCurrentPlayer(ctx, await AuctionState.findById(state._id));
+        const teams = await Team.find(ctx.scopeFilter);
+        const payload = await getStandardizedState(fullState, teams, ctx);
 
         if (io) {
-            const fullState = await populateCurrentPlayer(ctx, await AuctionState.findById(state._id));
-            const teams = await Team.find(ctx.scopeFilter);
-            const payload = getStandardizedState(fullState, teams, ctx);
             io.to(ctx.roomName).emit('auction:state', payload);
         }
 
-        res.json({ success: true });
+        res.json({ success: true, state: payload });
     } catch (error) {
         handleControllerError(res, error);
     }
@@ -183,7 +211,7 @@ export const getAuctionStatus = async (req, res) => {
         const { Team } = ctx.models;
         const state = await populateCurrentPlayer(ctx, await getAuctionState(ctx));
         const teams = await Team.find(ctx.scopeFilter);
-        const payload = getStandardizedState(state, teams, ctx);
+        const payload = await getStandardizedState(state, teams, ctx);
         res.json(payload);
     } catch (error) {
         handleControllerError(res, error);
@@ -220,26 +248,38 @@ export const startAuction = async (req, res) => {
         nextPlayer.status = 'LIVE';
         await nextPlayer.save();
 
+        const limits = resolveAcquisitionConfig(ctx, state);
+        state.automationMode = 'MANUAL';
+        state.pendingModeSwitch = null;
         state.status = 'ACTIVE';
         state.currentPlayer = nextPlayer._id;
         state.currentBid = hydratedNext.basePrice;
         state.highestBidder = null;
         state.bidHistory = [];
-        state.bidDuration = 10;
-        state.timerEndsAt = new Date(Date.now() + (state.bidDuration * 1000));
+        state.bidDuration = limits.bidDuration;
+        state.remainingTime = null;
+        state.timerEndsAt = new Date(Date.now() + (limits.bidDuration * 1000));
+        if (state.setState) {
+            state.setState.active = false;
+            state.setState.transitionEndsAt = null;
+            state.setState.remainingTransitionTime = null;
+            state.setState.pausedFromPhase = null;
+        }
         await state.save();
 
-        updateAuctionTimer(state.timerEndsAt, ctx.roomName, ctx.seasonId);
+        updateAuctionTimer(state.timerEndsAt, ctx.roomName, ctx.seasonId, { kind: 'BIDDING' });
 
         const fullState = await populateCurrentPlayer(ctx, await AuctionState.findById(state._id));
         const teams = await Team.find(ctx.scopeFilter);
-        const standardizedState = getStandardizedState(fullState, teams, ctx);
+        const standardizedState = await getStandardizedState(fullState, teams, ctx);
 
         const io = getIO();
         if (io) {
             io.to(ctx.roomName).emit('auctionStart', {
+                seasonId: ctx.seasonId ? String(ctx.seasonId) : null,
                 currentPlayer: standardizedState.currentPlayer,
                 currentBid: fullState.currentBid,
+                bidDuration: limits.bidDuration,
                 timerEndsAt: state.timerEndsAt
             });
             io.to(ctx.roomName).emit('auction:state', standardizedState);
@@ -265,17 +305,32 @@ export const nextPlayer = async (req, res) => {
             return res.status(409).json({ message: 'Cannot advance to next player while an RTM decision is pending.' });
         }
 
-        await Player.updateMany(
-            { ...ctx.scopeFilter, status: 'LIVE' },
-            { $set: { status: 'AVAILABLE' } }
-        );
+        // If a set transition was active, cancel pending transition cleanly before manual nomination
+        const manualSetNumber =
+            existingState.setState?.active && existingState.setState?.currentSetNumber != null
+                ? existingState.setState.currentSetNumber
+                : null;
+        if (existingState.setState?.status === 'TRANSITION' || existingState.setState?.status === 'PAUSED_TRANSITION') {
+            updateAuctionTimer(null, ctx.roomName, ctx.seasonId);
+        }
 
-        await resolveAuctionTurn(false, ctx.seasonId, ctx.roomName);
+        if ((existingState.status === 'ACTIVE' || existingState.status === 'PAUSED') && existingState.currentPlayer) {
+            existingState.status = 'RESOLVING';
+            existingState.timerEndsAt = null;
+            existingState.remainingTime = null;
+            await existingState.save();
+            await resolveAuctionTurn(false, ctx.seasonId, ctx.roomName);
+        }
 
         const postResolveState = await getAuctionState(ctx);
         if (postResolveState.rtmState?.active) {
             return res.status(409).json({ message: 'RTM opportunity opened for current player; resolve RTM before advancing.' });
         }
+
+        await Player.updateMany(
+            { ...ctx.scopeFilter, status: 'LIVE' },
+            { $set: { status: 'AVAILABLE' } }
+        );
 
         await AuctionState.updateOne(ctx.scopeFilter, {
             status: 'WAITING',
@@ -283,12 +338,22 @@ export const nextPlayer = async (req, res) => {
             highestBidder: null,
             currentBid: 0,
             timerEndsAt: null,
+            remainingTime: null,
             bidHistory: [],
+            automationMode: 'MANUAL',
+            pendingModeSwitch: null,
+            'setState.active': false,
+            'setState.status': postResolveState.setState?.status === 'SET_COMPLETED' ? 'SET_COMPLETED' : 'IDLE',
+            'setState.transitionEndsAt': null,
+            'setState.remainingTransitionTime': null,
+            'setState.pausedFromPhase': null,
             'rtmState.active': false,
             'rtmState.phase': 'NONE'
         });
 
-        const nextP = await pickNextAvailablePlayer(ctx);
+        // Respect manual nomination order (prefer lowest set with available players; do not repeat processed)
+        const nextPick = await pickNextAvailablePlayerInSet(ctx, manualSetNumber, []);
+        const nextP = nextPick.player || (await pickNextAvailablePlayer(ctx));
         const hydratedNext = hydrateSeasonPlayer(nextP);
         console.log('[nextPlayer] Next Player Found:', hydratedNext ? hydratedNext.name : 'None');
 
@@ -299,6 +364,7 @@ export const nextPlayer = async (req, res) => {
         nextP.status = 'LIVE';
         await nextP.save();
 
+        const limits = resolveAcquisitionConfig(ctx, existingState);
         const newState = await AuctionState.findOneAndUpdate(
             ctx.scopeFilter,
             {
@@ -307,22 +373,26 @@ export const nextPlayer = async (req, res) => {
                 currentBid: hydratedNext.basePrice,
                 highestBidder: null,
                 bidHistory: [],
-                timerEndsAt: new Date(Date.now() + 10000)
+                bidDuration: limits.bidDuration,
+                remainingTime: null,
+                timerEndsAt: new Date(Date.now() + (limits.bidDuration * 1000))
             },
             { new: true, upsert: true }
         );
 
-        updateAuctionTimer(newState.timerEndsAt, ctx.roomName, ctx.seasonId);
+        updateAuctionTimer(newState.timerEndsAt, ctx.roomName, ctx.seasonId, { kind: 'BIDDING' });
 
         const fullState = await populateCurrentPlayer(ctx, await AuctionState.findById(newState._id));
         const teams = await Team.find(ctx.scopeFilter);
-        const standardizedState = getStandardizedState(fullState, teams, ctx);
+        const standardizedState = await getStandardizedState(fullState, teams, ctx);
 
         const io = getIO();
         if (io) {
             io.to(ctx.roomName).emit('auctionStart', {
+                seasonId: ctx.seasonId ? String(ctx.seasonId) : null,
                 currentPlayer: standardizedState.currentPlayer,
                 currentBid: fullState.currentBid,
+                bidDuration: limits.bidDuration,
                 timerEndsAt: newState.timerEndsAt
             });
             io.to(ctx.roomName).emit('auction:state', standardizedState);
@@ -337,14 +407,23 @@ export const nextPlayer = async (req, res) => {
 
 export const placeBid = async (req, res) => {
     try {
-        const ctx = await resolveControllerContext(req, { operation: TOURNAMENT_OPERATIONS.AUCTION_BID });
-        const { AuctionState, Team } = ctx.models;
-        const { amount } = req.body;
+        if (!req.user) {
+            return res.status(401).json({ message: 'Unauthorized. Please login.' });
+        }
 
-        const teamCode = req.user?.teamCode;
+        const role = String(req.user.role || '').toLowerCase();
+        if (role !== 'team') {
+            return res.status(403).json({ message: 'Only participating teams can place bids.' });
+        }
+
+        const teamCode = req.user.teamCode;
         if (!teamCode) {
             return res.status(401).json({ message: 'Unauthorized. Please login.' });
         }
+
+        const ctx = await resolveControllerContext(req, { operation: TOURNAMENT_OPERATIONS.AUCTION_BID });
+        const { AuctionState, Player, Team } = ctx.models;
+        const { amount } = req.body;
 
         const normalizedTeamId = teamCode.toUpperCase();
         const team = await Team.findOne({ ...ctx.scopeFilter, code: normalizedTeamId });
@@ -361,14 +440,19 @@ export const placeBid = async (req, res) => {
         }
 
         await populateCurrentPlayer(ctx, state);
-        const player = hydrateSeasonPlayer(state.currentPlayer);
+        const rawPlayer = state.currentPlayer;
+        const player = hydrateSeasonPlayer(rawPlayer);
 
-        if (team.squadSize >= 25) {
-            return res.status(400).json({ message: 'Maximum squad size of 25 reached' });
+        const limits = resolveAcquisitionConfig(ctx, state);
+        const isOverseas = resolveAuthoritativePlayerOverseas(ctx, rawPlayer, player);
+        const teamCounts = await resolveAuthoritativeTeamCounts(ctx, Player, team);
+
+        if (teamCounts.squadSize >= limits.maxSquadSize) {
+            return res.status(400).json({ message: `Maximum squad size of ${limits.maxSquadSize} reached` });
         }
 
-        if (team.overseasCount >= 8 && player.country !== 'India') {
-            return res.status(400).json({ message: 'Maximum overseas limit of 8 reached' });
+        if (isOverseas && teamCounts.overseasCount >= limits.maxOverseas) {
+            return res.status(400).json({ message: `Maximum overseas limit of ${limits.maxOverseas} reached` });
         }
 
         if (state.highestBidder === team.code) {
@@ -413,7 +497,9 @@ export const placeBid = async (req, res) => {
                 $set: {
                     currentBid: newBidAmount,
                     highestBidder: team.code,
-                    timerEndsAt: new Date(Date.now() + 10000)
+                    bidDuration: limits.bidDuration,
+                    remainingTime: null,
+                    timerEndsAt: new Date(Date.now() + (limits.bidDuration * 1000))
                 },
                 $push: {
                     bidHistory: {
@@ -430,15 +516,18 @@ export const placeBid = async (req, res) => {
         }
 
         state = atomicUpdate;
-        updateAuctionTimer(state.timerEndsAt, ctx.roomName, ctx.seasonId);
+        updateAuctionTimer(state.timerEndsAt, ctx.roomName, ctx.seasonId, { kind: 'BIDDING' });
 
         const io = getIO();
         if (io) {
             const teams = await Team.find(ctx.scopeFilter);
             const populatedState = await populateCurrentPlayer(ctx, state);
-            const payload = getStandardizedState(populatedState, teams, ctx);
+            const payload = await getStandardizedState(populatedState, teams, ctx);
             io.to(ctx.roomName).emit('auction:state', payload);
-            io.to(ctx.roomName).emit('bidPlaced', { amount: newBidAmount });
+            io.to(ctx.roomName).emit('bidPlaced', {
+                seasonId: ctx.seasonId ? String(ctx.seasonId) : null,
+                amount: newBidAmount
+            });
         }
 
         res.json({ success: true, bid: newBidAmount });
@@ -447,21 +536,33 @@ export const placeBid = async (req, res) => {
     }
 };
 
-export const resolveAuctionTurn = async (triggeredByTimer = false, seasonIdParam = null, roomNameOverride = null) => {
-    const session = await mongoose.startSession();
+export const resolveAuctionTurn = async (
+    triggeredByTimer = false,
+    seasonIdParam = null,
+    roomNameOverride = null,
+    deps = {}
+) => {
+    const mongooseLib = deps.mongoose || mongoose;
+    const session = await mongooseLib.startSession();
     session.startTransaction();
     try {
         let ctx;
         if (seasonIdParam) {
-            ctx = await getSeasonContext(seasonIdParam);
+            ctx = await getSeasonContext(seasonIdParam, deps);
             assertTournamentWritable(ctx.seasonDoc, TOURNAMENT_OPERATIONS.AUCTION_BID);
         } else {
-            ctx = await resolveControllerContext({ user: {}, params: {}, body: {}, query: {} }, { allowLegacy: true });
+            ctx = await resolveControllerContext({ user: {}, params: {}, body: {}, query: {} }, { allowLegacy: true }, deps);
         }
 
         const roomName = roomNameOverride || ctx.roomName;
         const { AuctionState, Player, Team } = ctx.models;
-        let state = await getAuctionState(ctx);
+        const stateQuery = AuctionState.findOne(ctx.scopeFilter);
+        let state = session && typeof stateQuery?.session === 'function'
+            ? await stateQuery.session(session)
+            : await stateQuery;
+        if (!state) {
+            state = await getAuctionState(ctx);
+        }
 
         if (triggeredByTimer) {
             const now = new Date();
@@ -481,14 +582,17 @@ export const resolveAuctionTurn = async (triggeredByTimer = false, seasonIdParam
             return;
         }
 
-        const io = getIO();
+        const io = deps.io !== undefined ? deps.io : getIO();
+        const timerUpdater = deps.updateAuctionTimer || updateAuctionTimer;
         await populateCurrentPlayer(ctx, state);
         const rawPlayer = state.currentPlayer;
         const player = hydrateSeasonPlayer(rawPlayer);
 
         if (state.highestBidder) {
-            const teamCode = state.highestBidder;
-            const amount = state.currentBid;
+            const teamCode = String(state.highestBidder).trim().toUpperCase();
+            const amount = Number(state.currentBid);
+            const limits = resolveAcquisitionConfig(ctx, state);
+            const isOverseas = resolveAuthoritativePlayerOverseas(ctx, rawPlayer, player);
 
             // Season 2+ RTM check before finalizing sale
             if (ctx.retentionSupported) {
@@ -499,28 +603,51 @@ export const resolveAuctionTurn = async (triggeredByTimer = false, seasonIdParam
                     player,
                     teamCode,
                     amount,
-                    session
+                    session,
+                    deps
                 );
                 if (rtmCheck.rtmOpened) {
+                    if (rtmCheck.state?.setState?.active && typeof rtmCheck.state.save === 'function') {
+                        rtmCheck.state.setState.status = 'RTM_PENDING';
+                        await rtmCheck.state.save({ session });
+                    }
                     await session.commitTransaction();
-                    updateAuctionTimer(null, roomName, ctx.seasonId);
+                    timerUpdater(null, roomName, ctx.seasonId);
 
                     if (io) {
                         io.to(roomName).emit('rtm:opportunity', {
+                            seasonId: ctx.seasonId ? String(ctx.seasonId) : null,
                             rtmState: rtmCheck.rtmState,
                             player: rtmCheck.player
                         });
                         const teams = await Team.find(ctx.scopeFilter);
-                        const standardizedState = getStandardizedState(rtmCheck.state, teams, ctx);
+                        const standardizedState = await getStandardizedState(rtmCheck.state, teams, ctx);
                         io.to(roomName).emit('auction:state', { ...standardizedState, timer: 0 });
                     }
                     return;
                 }
             }
 
+            const teamDocQuery = Team.findOne({ ...ctx.scopeFilter, code: teamCode });
+            const teamDoc = session && typeof teamDocQuery?.session === 'function'
+                ? await teamDocQuery.session(session)
+                : await teamDocQuery;
+            if (!teamDoc) throw new AcquisitionError('Winning team no longer exists', 404);
+
+            const teamCounts = await resolveAuthoritativeTeamCounts(ctx, Player, teamDoc, session);
+            if (teamCounts.squadSize >= limits.maxSquadSize) {
+                throw new AcquisitionError(`Maximum squad size of ${limits.maxSquadSize} reached for ${teamCode}`, 400);
+            }
+            if (isOverseas && teamCounts.overseasCount >= limits.maxOverseas) {
+                throw new AcquisitionError(`Maximum overseas limit of ${limits.maxOverseas} reached for ${teamCode}`, 400);
+            }
+            if (teamDoc.remainingPurse < amount) {
+                throw new AcquisitionError('Insufficient purse for winning team', 400);
+            }
+
             const success = await AuctionState.findOneAndUpdate(
                 { _id: state._id, ...ctx.scopeFilter, status: { $in: ['ACTIVE', 'RESOLVING'] }, currentPlayer: rawPlayer._id },
-                { status: 'SOLD', timerEndsAt: null },
+                { status: 'SOLD', timerEndsAt: null, remainingTime: null },
                 { new: true, session }
             );
 
@@ -530,42 +657,77 @@ export const resolveAuctionTurn = async (triggeredByTimer = false, seasonIdParam
             }
             state = success;
 
-            const teamDoc = await Team.findOne({ ...ctx.scopeFilter, code: teamCode }).session(session);
-            if (!teamDoc) throw new Error('Winning team no longer exists');
-            if (teamDoc.remainingPurse < amount) throw new Error('Insufficient purse for winning team');
+            teamDoc.remainingPurse = roundCurrency(teamDoc.remainingPurse - amount);
+            teamDoc.totalSpent = roundCurrency((teamDoc.totalSpent || 0) + amount);
+            teamDoc.squadSize = teamCounts.squadSize + 1;
+            teamDoc.overseasCount = teamCounts.overseasCount + (isOverseas ? 1 : 0);
 
-            teamDoc.remainingPurse -= amount;
-            teamDoc.squadSize += 1;
-            if (player.country !== 'India') teamDoc.overseasCount += 1;
-            teamDoc.totalSpent += amount;
+            const playerDocQuery = Player.findOne({ _id: rawPlayer._id, ...ctx.scopeFilter });
+            const playerDoc = session && typeof playerDocQuery?.session === 'function'
+                ? await playerDocQuery.session(session)
+                : await playerDocQuery;
+            if (!playerDoc) throw new AcquisitionError('Winning player no longer exists', 404);
 
-            const playerDoc = await Player.findOne({ _id: rawPlayer._id, ...ctx.scopeFilter }).session(session);
             playerDoc.status = 'SOLD';
             playerDoc.soldPrice = amount;
             playerDoc.soldToTeam = teamCode;
             await playerDoc.save({ session });
 
-            teamDoc.playersBought.push(playerDoc._id);
+            if (!Array.isArray(teamDoc.playersBought)) teamDoc.playersBought = [];
+            if (!teamDoc.playersBought.some((id) => String(id) === String(playerDoc._id))) {
+                teamDoc.playersBought.push(playerDoc._id);
+            }
             await teamDoc.save({ session });
 
+            const transitionInfo = await recordPlayerCompletionAndMaybeStartTransition({
+                state,
+                ctx,
+                resultSummary: {
+                    playerId: playerDoc._id,
+                    playerName: player?.name || playerDoc.name,
+                    role: player?.role || playerDoc.role || null,
+                    country: player?.country || playerDoc.country || null,
+                    outcome: 'SOLD',
+                    winningTeamCode: teamCode,
+                    winningTeamName: teamDoc.name,
+                    finalPrice: amount,
+                    viaRtm: false,
+                    completedAt: new Date()
+                },
+                session
+            });
+            await state.save({ session });
+
             await session.commitTransaction();
-            updateAuctionTimer(null, roomName, ctx.seasonId);
+            if (transitionInfo.phase === 'TRANSITION' && transitionInfo.transitionDeadline) {
+                timerUpdater(transitionInfo.transitionDeadline, roomName, ctx.seasonId, { kind: 'TRANSITION' });
+            } else {
+                timerUpdater(null, roomName, ctx.seasonId);
+            }
 
             if (io) {
                 io.to(roomName).emit('playerSold', {
+                    seasonId: ctx.seasonId ? String(ctx.seasonId) : null,
                     player,
                     soldTo: { id: teamCode, name: teamDoc.name, logo: teamDoc.logo },
                     price: amount,
                     isSold: true
                 });
+                const populatedState = await populateCurrentPlayer(ctx, state);
                 const teams = await Team.find(ctx.scopeFilter);
-                const standardizedState = getStandardizedState(state, teams, ctx);
-                io.to(roomName).emit('auction:state', { ...standardizedState, timer: 0 });
+                const standardizedState = await getStandardizedState(populatedState, teams, ctx);
+                io.to(roomName).emit('auction:state', standardizedState);
+                if (transitionInfo.phase === 'SET_COMPLETED') {
+                    io.to(roomName).emit('auction:set_completed', {
+                        seasonId: ctx.seasonId ? String(ctx.seasonId) : null,
+                        setState: standardizedState.setState
+                    });
+                }
             }
         } else {
             const success = await AuctionState.findOneAndUpdate(
                 { _id: state._id, ...ctx.scopeFilter, status: { $in: ['ACTIVE', 'RESOLVING'] }, currentPlayer: rawPlayer._id },
-                { status: 'UNSOLD', timerEndsAt: null },
+                { status: 'UNSOLD', timerEndsAt: null, remainingTime: null },
                 { new: true, session }
             );
 
@@ -575,23 +737,64 @@ export const resolveAuctionTurn = async (triggeredByTimer = false, seasonIdParam
             }
             state = success;
 
-            const playerDoc = await Player.findOne({ _id: rawPlayer._id, ...ctx.scopeFilter }).session(session);
+            const playerDocQuery = Player.findOne({ _id: rawPlayer._id, ...ctx.scopeFilter });
+            const playerDoc = session && typeof playerDocQuery?.session === 'function'
+                ? await playerDocQuery.session(session)
+                : await playerDocQuery;
             playerDoc.status = 'UNSOLD';
             await playerDoc.save({ session });
 
+            const transitionInfo = await recordPlayerCompletionAndMaybeStartTransition({
+                state,
+                ctx,
+                resultSummary: {
+                    playerId: playerDoc._id,
+                    playerName: player?.name || playerDoc.name,
+                    role: player?.role || playerDoc.role || null,
+                    country: player?.country || playerDoc.country || null,
+                    outcome: 'UNSOLD',
+                    winningTeamCode: null,
+                    winningTeamName: null,
+                    finalPrice: null,
+                    viaRtm: false,
+                    completedAt: new Date()
+                },
+                session
+            });
+            await state.save({ session });
+
             await session.commitTransaction();
-            updateAuctionTimer(null, roomName, ctx.seasonId);
+            if (transitionInfo.phase === 'TRANSITION' && transitionInfo.transitionDeadline) {
+                timerUpdater(transitionInfo.transitionDeadline, roomName, ctx.seasonId, { kind: 'TRANSITION' });
+            } else {
+                timerUpdater(null, roomName, ctx.seasonId);
+            }
 
             if (io) {
-                io.to(roomName).emit('playerSold', { player, soldTo: null });
+                io.to(roomName).emit('playerSold', {
+                    seasonId: ctx.seasonId ? String(ctx.seasonId) : null,
+                    player,
+                    soldTo: null
+                });
+                const populatedState = await populateCurrentPlayer(ctx, state);
                 const teams = await Team.find(ctx.scopeFilter);
-                const standardizedState = getStandardizedState(state, teams, ctx);
-                io.to(roomName).emit('auction:state', { ...standardizedState, timer: 0 });
+                const standardizedState = await getStandardizedState(populatedState, teams, ctx);
+                io.to(roomName).emit('auction:state', standardizedState);
+                if (transitionInfo.phase === 'SET_COMPLETED') {
+                    io.to(roomName).emit('auction:set_completed', {
+                        seasonId: ctx.seasonId ? String(ctx.seasonId) : null,
+                        setState: standardizedState.setState
+                    });
+                }
             }
         }
     } catch (error) {
         console.error('Error resolving turn:', error);
-        await session.abortTransaction();
+        try {
+            await session.abortTransaction();
+        } catch {
+            // Transaction may already be aborted or never started
+        }
     } finally {
         session.endSession();
     }
@@ -615,9 +818,40 @@ export const requeueUnsoldPlayer = async (req, res) => {
         await player.save();
 
         const hydrated = hydrateSeasonPlayer(
-            ctx.isSeasonOne ? player : await player.populate('masterPlayerId')
+            ctx.isSeasonOne ? player : await player.populate(SEASON_PLAYER_POPULATE)
         );
         res.json({ success: true, message: `Player ${hydrated.name} added back to queue` });
+    } catch (error) {
+        handleControllerError(res, error);
+    }
+};
+
+export const startSet = async (req, res) => {
+    try {
+        const ctx = await resolveControllerContext(req, { operation: TOURNAMENT_OPERATIONS.AUCTION_BID });
+        const payload = await startSetAuction(ctx, { setNumber: req.body?.setNumber });
+        res.json({ success: true, state: payload });
+    } catch (error) {
+        handleControllerError(res, error);
+    }
+};
+
+export const setMode = async (req, res) => {
+    try {
+        const ctx = await resolveControllerContext(req, { operation: TOURNAMENT_OPERATIONS.AUCTION_BID });
+        const { mode } = req.body || {};
+        const result = await updateAutomationMode(ctx, mode);
+        res.json({ success: true, ...result });
+    } catch (error) {
+        handleControllerError(res, error);
+    }
+};
+
+export const stopAutoSet = async (req, res) => {
+    try {
+        const ctx = await resolveControllerContext(req, { operation: TOURNAMENT_OPERATIONS.AUCTION_BID });
+        const result = await updateAutomationMode(ctx, 'MANUAL');
+        res.json({ success: true, ...result });
     } catch (error) {
         handleControllerError(res, error);
     }
@@ -631,8 +865,12 @@ export const toggleTrading = async (req, res) => {
         await state.save();
 
         const io = getIO();
-        if (io) {
-            io.to(ctx.roomName).emit('trading:status', { isOpen: state.isTradingOpen });
+        if (io && ctx?.roomName) {
+            io.to(ctx.roomName).emit('trading:status', {
+                isOpen: state.isTradingOpen,
+                seasonId: ctx.seasonId ? String(ctx.seasonId) : null,
+                tournamentId: ctx.parentTournamentId ? String(ctx.parentTournamentId) : null
+            });
         }
 
         res.json({ success: true, isTradingOpen: state.isTradingOpen });

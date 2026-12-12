@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { AUCTION_SET_STATE_FIELDS } from './auctionSetSchemaFields.js';
 
 const seasonAuctionStateSchema = new mongoose.Schema({
     seasonId: {
@@ -20,7 +21,7 @@ const seasonAuctionStateSchema = new mongoose.Schema({
     },
     status: {
         type: String,
-        enum: ['WAITING', 'ACTIVE', 'SOLD', 'UNSOLD', 'PAUSED'],
+        enum: ['WAITING', 'ACTIVE', 'SOLD', 'UNSOLD', 'PAUSED', 'RESOLVING'],
         default: 'WAITING'
     },
     currentPlayer: {
@@ -57,6 +58,7 @@ const seasonAuctionStateSchema = new mongoose.Schema({
         type: Boolean,
         default: false
     },
+    ...AUCTION_SET_STATE_FIELDS,
     rtmState: {
         active: { type: Boolean, default: false },
         phase: {

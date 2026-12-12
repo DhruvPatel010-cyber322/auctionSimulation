@@ -43,16 +43,12 @@ export const firebaseAuth = async (req, res, next) => {
         req.firebaseUser = decodedToken;
         next();
     } catch (error) {
-        console.error('[Firebase Auth] ❌ Firebase verify error detailed:', {
-            errorCode: error.code,
-            errorMessage: error.message,
-            stack: error.stack,
-            tokenPreview: token.substring(0, 40) + '...'
+        console.error('[Firebase Auth] ❌ Firebase verify error:', {
+            errorCode: error.code || 'unknown',
+            errorMessage: error.message
         });
         return res.status(401).json({
-            message: 'Invalid Firebase token',
-            errorDetails: error.message,
-            errorCode: error.code || 'unknown'
+            message: 'Invalid or expired Google authentication token. Please sign in again.'
         });
     }
 };

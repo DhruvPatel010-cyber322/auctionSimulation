@@ -7,12 +7,25 @@ import Season from '../models/Season.js';
 import Player from '../models/Player.js';
 import { fetchLivePointsApi, computeSeasonRawPoints } from '../config/livePointsApi.js';
 import { findUniqueDbPlayer, normalizeApiName } from './playerMatcher.js';
-import { getSeasonContext, hydrateSeasonPlayer, resolveLegacySeasonOneTournament } from './seasonContext.js';
+import { getSeasonContext, hydrateSeasonPlayer, SEASON_PLAYER_POPULATE, resolveLegacySeasonOneTournament } from './seasonContext.js';
 import { assertTournamentWritable, recordTournamentAudit, TOURNAMENT_OPERATIONS } from './tournamentPolicy.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const schedulePath = path.join(__dirname, '..', '..', 'ipl_schedule_export.json');
+
+let cachedScheduleMtimeMs = null;
+let cachedScheduleData = null;
+
+function getStaticScheduleData() {
+    const stat = fs.statSync(schedulePath);
+    if (cachedScheduleData && cachedScheduleMtimeMs === stat.mtimeMs) {
+        return cachedScheduleData;
+    }
+    cachedScheduleData = JSON.parse(fs.readFileSync(schedulePath, 'utf8'));
+    cachedScheduleMtimeMs = stat.mtimeMs;
+    return cachedScheduleData;
+}
 
 /**
  * Synchronizes points for a single match from the external API to the DB (Used during Audit)
@@ -36,21 +49,29 @@ async function syncMatchPointsForAudit(matchId, ctx = null) {
         const scopeFilter = ctx?.scopeFilter || {};
         const isSeasonOne = ctx ? ctx.isSeasonOne : true;
 
-        const rawPlayers = isSeasonOne
-            ? await PlayerModel.find(scopeFilter)
-            : await PlayerModel.find(scopeFilter).populate('masterPlayerId');
+        const rawPlayersQuery = isSeasonOne
+            ? PlayerModel.find(scopeFilter)
+            : PlayerModel.find(scopeFilter).populate(SEASON_PLAYER_POPULATE);
+        const rawPlayers = typeof rawPlayersQuery.lean === 'function'
+            ? await rawPlayersQuery.lean()
+            : await rawPlayersQuery;
 
         const matchablePlayers = isSeasonOne
             ? rawPlayers
             : rawPlayers.map(p => hydrateSeasonPlayer(p));
 
         let updatedCount = 0;
+        const skippedAmbiguous = [];
+        const skippedUnmatched = [];
+        const bulkOps = [];
+        const fallbackUpdates = [];
 
         for (const apiP of apiPlayers) {
             const normalized = normalizeApiName(apiP.player);
             const matchResult = findUniqueDbPlayer(matchablePlayers, apiP);
 
             if (matchResult.ambiguous) {
+                skippedAmbiguous.push({ name: normalized, candidates: matchResult.candidates });
                 console.warn(
                     `[Audit] ⚠️ Ambiguous match for "${normalized}" — candidates: [${matchResult.candidates.join(', ')}] — skipping`
                 );
@@ -58,7 +79,10 @@ async function syncMatchPointsForAudit(matchId, ctx = null) {
             }
 
             const dbPlayer = matchResult.player;
-            if (!dbPlayer) continue;
+            if (!dbPlayer) {
+                skippedUnmatched.push(normalized);
+                continue;
+            }
 
             const base = Number(apiP.total) || 0;
             const bat = Number(apiP.bat) || 0;
@@ -89,11 +113,29 @@ async function syncMatchPointsForAudit(matchId, ctx = null) {
             // 2. Standardize Player.points to always store season-total RAW points
             updateData.points = computeSeasonRawPoints(updatedPMP);
 
-            // Save to scoped Player / SeasonPlayer (never Master Player for Season 2+)
-            await PlayerModel.findByIdAndUpdate(dbPlayer._id, { $set: updateData });
+            // Queue batch update to scoped Player / SeasonPlayer
+            bulkOps.push({
+                updateOne: {
+                    filter: { _id: dbPlayer._id },
+                    update: { $set: updateData }
+                }
+            });
+            fallbackUpdates.push({ id: dbPlayer._id, updateData });
             updatedCount++;
         }
-        console.log(`[Audit] ✅ Sync Complete for match ${matchId}. Updated ${updatedCount} players.`);
+
+        if (bulkOps.length > 0) {
+            if (typeof PlayerModel.bulkWrite === 'function') {
+                await PlayerModel.bulkWrite(bulkOps, { ordered: false });
+            } else {
+                for (const op of fallbackUpdates) {
+                    await PlayerModel.findByIdAndUpdate(op.id, { $set: op.updateData });
+                }
+            }
+        }
+        console.log(
+            `[Audit] ✅ Sync Complete for match ${matchId}. Updated: ${updatedCount} | Ambiguous skipped: ${skippedAmbiguous.length} | Unmatched: ${skippedUnmatched.length}`
+        );
     } catch (err) {
         console.error(`[Audit] ❌ Failed to sync match ${matchId}:`, err.message);
         throw err;
@@ -151,7 +193,7 @@ export function applyWeeklyScoreToTeam(team, weekNum, weekPoints) {
  */
 export const calculatePointsForWindow = async (team, startTime, endTime, snapshot, deps = {}) => {
     const PlayerModel = deps.Player || Player;
-    const scheduleData = deps.schedule || JSON.parse(fs.readFileSync(schedulePath, 'utf8'));
+    const scheduleData = deps.schedule || getStaticScheduleData();
 
     // Safety check: if snapshot is missing (e.g. for Week 1 transition)
     if (!snapshot) {
@@ -256,8 +298,8 @@ export const startNewWeek = async (tournamentId = null, options = {}) => {
         } else {
             team.playing11History.push(snapshot);
         }
-        await team.save();
     }
+    await Promise.all(teams.map((team) => team.save()));
 
     tournament.weekStartTime = new Date();
     const weekIdx = tournament.weekData.findIndex(w => w.week === currentWeek);
@@ -371,7 +413,7 @@ export const finalizeWeek = async (tournamentId = null, options = {}) => {
 
         // --- PHASE 1: Audit & Repair ---
         console.log(`[Finalize] 🚀 Starting Audit for Week ${currentWeek} (skipAudit=${skipAudit})...`);
-        const schedule = options.deps?.schedule || JSON.parse(fs.readFileSync(schedulePath, 'utf8'));
+        const schedule = options.deps?.schedule || getStaticScheduleData();
         const windowMatchIds = schedule
             .filter(m => {
                 const start = parseISTDate(m.MatchDate, m.MatchTime);
@@ -452,10 +494,35 @@ export const finalizeWeek = async (tournamentId = null, options = {}) => {
 
         // --- PHASE 3: Universal Summation ---
         console.log('[Finalize] 🔄 Running final universal summation...');
-        const allPlayers = await PlayerModel.find(ctx.scopeFilter);
+        const playersQuery = PlayerModel.find(ctx.scopeFilter);
+        const projectedQuery = typeof playersQuery.select === 'function'
+            ? playersQuery.select('_id perMatchPoints points')
+            : playersQuery;
+        const allPlayers = typeof projectedQuery.lean === 'function'
+            ? await projectedQuery.lean()
+            : await projectedQuery;
+
+        const sumOps = [];
+        const fallbackUpdates = [];
         for (const player of allPlayers) {
             const sumPoints = computeSeasonRawPoints(player.perMatchPoints || []);
-            await PlayerModel.findByIdAndUpdate(player._id, { $set: { points: sumPoints } });
+            sumOps.push({
+                updateOne: {
+                    filter: { _id: player._id },
+                    update: { $set: { points: sumPoints } }
+                }
+            });
+            fallbackUpdates.push({ id: player._id, points: sumPoints });
+        }
+
+        if (sumOps.length > 0) {
+            if (typeof PlayerModel.bulkWrite === 'function') {
+                await PlayerModel.bulkWrite(sumOps, { ordered: false });
+            } else {
+                for (const op of fallbackUpdates) {
+                    await PlayerModel.findByIdAndUpdate(op.id, { $set: { points: op.points } });
+                }
+            }
         }
         console.log('[Finalize] ✅ Universal Summation Complete.');
 

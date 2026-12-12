@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
-import { Trophy, ArrowRight, Lock, Shield } from 'lucide-react';
+import { useNavigate, Navigate, useSearchParams } from 'react-router-dom';
+import { Trophy, ArrowRight, Lock, Shield, Clock } from 'lucide-react';
 import TeamSelector from '../components/TeamSelector';
 import { useAuth } from '../context/AuthContext';
 
@@ -17,7 +17,9 @@ const LoginPage = () => {
     const [error, setError] = useState('');
     const [loading, setLoading] = useState(false);
     const navigate = useNavigate();
-    const { login } = useAuth(); // AuthContext
+    const [searchParams] = useSearchParams();
+    const sessionExpiredReason = searchParams.get('reason') === 'session_expired';
+    const { login, user, loading: authLoading } = useAuth(); // AuthContext
 
     useEffect(() => {
         let cancelled = false;
@@ -73,6 +75,10 @@ const LoginPage = () => {
         setLoading(false);
     };
 
+    if (!authLoading && user?.role === 'admin') {
+        return <Navigate to="/admin" replace />;
+    }
+
 
 
     return (
@@ -115,6 +121,13 @@ const LoginPage = () => {
                         </button>
                     </div>
                 </div>
+
+                {sessionExpiredReason && !error && (
+                    <div className="w-full max-w-md mb-6 p-3.5 bg-amber-500/15 border border-amber-500/30 rounded-xl text-amber-200 text-sm font-medium flex items-center justify-center gap-2">
+                        <Clock size={16} className="shrink-0 text-amber-400" />
+                        <span>Your session expired or ended. Please sign in again.</span>
+                    </div>
+                )}
 
                 {/* Team Selector Component */}
                 {!isAdminLogin && (

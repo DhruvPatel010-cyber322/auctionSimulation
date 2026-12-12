@@ -529,8 +529,8 @@ const TournamentSelectPage = () => {
             {showCreateModal && (
                 <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
                     <div className="bg-white rounded-3xl p-8 max-w-md w-full shadow-2xl animate-in zoom-in-95">
-                        <h2 className="text-2xl font-black text-gray-900 mb-2">New Parent Tournament</h2>
-                        <p className="text-gray-500 mb-6">Create a competition container, then add Season 1, 2, 3+ inside it.</p>
+                        <h2 className="text-2xl font-black text-gray-900 mb-2">New IPL Parent Tournament</h2>
+                        <p className="text-gray-500 mb-6">Create an IPL competition container, then add Season 1, 2, 3+ inside it.</p>
 
                         <form onSubmit={handleCreateParentTournament} className="space-y-4">
                             <div>
@@ -540,7 +540,7 @@ const TournamentSelectPage = () => {
                                     value={createName}
                                     onChange={(e) => setCreateName(e.target.value)}
                                     className="w-full px-4 py-3 bg-gray-50 border border-gray-200 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none font-bold text-black"
-                                    placeholder="e.g. World Cup Fantasy"
+                                    placeholder="e.g. IPL Fantasy League"
                                     required
                                 />
                             </div>

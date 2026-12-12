@@ -108,6 +108,21 @@ const SelectPlayingXI = () => {
     // Feature Lock & Drag-and-Drop State
     const [isLocked, setIsLocked] = useState(false);
     const [isCaptaincyLocked, setIsCaptaincyLocked] = useState(false);
+    const [seasonMeta, setSeasonMeta] = useState({
+        seasonId: user?.seasonId || user?.tournamentId || null,
+        seasonName: null,
+        tournamentName: null,
+        status: 'ACTIVE',
+        seasonPhase: 'NOT_STARTED',
+        isReadOnly: false
+    });
+    const activeSeasonId = user?.seasonId || user?.tournamentId || seasonMeta.seasonId;
+    const isReadOnlySeason = Boolean(
+        seasonMeta.isReadOnly ||
+        seasonMeta.status === 'CLOSED' ||
+        seasonMeta.status === 'ARCHIVED' ||
+        seasonMeta.seasonPhase === 'SEASON_ENDED'
+    );
     const [draggedPlayer, setDraggedPlayer] = useState(null);
     const [dragSourcePos, setDragSourcePos] = useState(null);
 
@@ -116,11 +131,20 @@ const SelectPlayingXI = () => {
     const [saving, setSaving] = useState(false);
     const [msg, setMsg] = useState('');
 
-    // 1. Initial Load: Get My Team Code & All Teams List
+    // 1. Initial Load & Reset on Season Change
     useEffect(() => {
         const init = async () => {
             const localToken = localStorage.getItem('token');
             if (!localToken) return;
+
+            setIsEditMode(false);
+            setShowCaptainModal(false);
+            setExpandedPlayerId(null);
+            setError('');
+            setMsg('');
+            setSlots(Array.from({ length: 11 }, (_, i) => i + 1).reduce((acc, pos) => ({ ...acc, [pos]: null }), {}));
+            setSquad([]);
+            setPlaying11([]);
 
             try {
                 const payload = decodeJwtPayload(localToken);
@@ -128,12 +152,13 @@ const SelectPlayingXI = () => {
                     window.location.href = '/email-login';
                     return;
                 }
-                const seasonId = payload.seasonId || payload.tournamentId;
+                const seasonId = user?.seasonId || user?.tournamentId || payload.seasonId || payload.tournamentId;
                 if (!seasonId) {
                     setError("No active season session.");
                     setLoading(false);
                     return;
                 }
+                setSeasonMeta((prev) => ({ ...prev, seasonId }));
                 const fbToken = localStorage.getItem('token');
 
                 // Get All Teams
@@ -159,7 +184,7 @@ const SelectPlayingXI = () => {
             }
         };
         init();
-    }, []);
+    }, [user?.seasonId, user?.tournamentId, token]);
 
     // 1.5 Fetch Live Status (without relying on missing summaries/nextMatch)
     const fetchLiveStatus = async () => {
@@ -177,8 +202,11 @@ const SelectPlayingXI = () => {
 
     // 2. Fetch Squad Data when Selected Team Changes
     useEffect(() => {
+        let cancelled = false;
+        let isReadOnlySeason = false;
+
         const fetchSquad = async (isAutoRefresh = false) => {
-            if (!selectedTeam) return;
+            if (!selectedTeam || cancelled) return;
             setLoading(true);
             setError('');
             const localToken = localStorage.getItem('token');
@@ -200,14 +228,36 @@ const SelectPlayingXI = () => {
                 });
 
                 const data = await res.json();
+                if (cancelled) return;
                 if (res.ok) {
                     setSquad(data.players || []);
                     setPlaying11(data.playing11 || []);
                     setCaptain(data.captain || null);
                     setViceCaptain(data.viceCaptain || null);
-                    setIsLocked(data.isPlayingXILocked || false);
+                    const locked = Boolean(data.isPlayingXILocked);
+                    const readOnly = Boolean(
+                        data.isReadOnly ||
+                        data.status === 'CLOSED' ||
+                        data.status === 'ARCHIVED' ||
+                        data.seasonPhase === 'SEASON_ENDED'
+                    );
+                    isReadOnlySeason = readOnly;
+                    setIsLocked(locked);
                     setIsCaptaincyLocked(data.isCaptaincyLocked || false);
+                    setSeasonMeta({
+                        seasonId: data.seasonId || seasonId,
+                        seasonName: data.seasonName || null,
+                        tournamentName: data.tournamentName || null,
+                        status: data.status || 'ACTIVE',
+                        seasonPhase: data.seasonPhase || 'NOT_STARTED',
+                        isReadOnly: readOnly
+                    });
                     setScoring(data.scoring || null); // NEW: Official totals
+
+                    if (readOnly || locked) {
+                        setIsEditMode(false);
+                        setShowCaptainModal(false);
+                    }
 
                     // If switching to My Team and I have saved data, View Mode.
                     // If no saved data, maybe Auto-Edit? No, stick to View -> Edit.
@@ -240,10 +290,17 @@ const SelectPlayingXI = () => {
 
         fetchSquad(false); // Initial load or manual switch
 
-        // Auto-refresh squad scoring every 60s (avoids missing fantasy:match_summaries_update socket event)
-        const interval = setInterval(() => fetchSquad(true), 60000);
-        return () => clearInterval(interval);
-    }, [selectedTeam, myTeamCode]);
+        // Auto-refresh squad scoring every 60s when visible and not a closed historical season
+        const interval = setInterval(() => {
+            if (!cancelled && !isReadOnlySeason && document.visibilityState === 'visible') {
+                fetchSquad(true);
+            }
+        }, 60000);
+        return () => {
+            cancelled = true;
+            clearInterval(interval);
+        };
+    }, [selectedTeam, myTeamCode, activeSeasonId]);
 
 
     // --- EDIT MODE LOGIC ---
@@ -531,12 +588,37 @@ const SelectPlayingXI = () => {
                 {/* Header & Controls */}
                 <header className="mb-6 flex flex-col gap-3">
                     <div>
-                        <h1 className="text-2xl md:text-3xl font-black text-gray-900 flex items-center gap-3">
-                            <User className="text-blue-600" size={28} />
-                            Playing XI
-                        </h1>
-                        <p className="text-sm text-gray-500">View and manage squad lineups.</p>
+                        <div className="flex flex-wrap items-center gap-2">
+                            <h1 className="text-2xl md:text-3xl font-black text-gray-900 flex items-center gap-3">
+                                <User className="text-blue-600" size={28} />
+                                Playing XI
+                            </h1>
+                            {seasonMeta.tournamentName && (
+                                <span className="px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-700 text-xs font-bold border border-blue-200">
+                                    {seasonMeta.tournamentName}
+                                </span>
+                            )}
+                            {seasonMeta.seasonName && (
+                                <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-xs font-bold border border-emerald-200">
+                                    {seasonMeta.seasonName}
+                                </span>
+                            )}
+                        </div>
+                        <p className="text-sm text-gray-500">
+                            {isReadOnlySeason
+                                ? 'Historical season view — Playing XI, Captain & Vice-Captain are preserved in read-only mode.'
+                                : 'View and manage squad lineups.'}
+                        </p>
                     </div>
+
+                    {isReadOnlySeason && (
+                        <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold flex items-center gap-2">
+                            <Lock size={15} className="text-amber-600 shrink-0" />
+                            <span>
+                                This season is {seasonMeta.seasonPhase === 'SEASON_ENDED' ? 'ended' : String(seasonMeta.status || 'closed').toLowerCase()} (read-only). Saved Playing XI, Captain &amp; Vice-Captain remain viewable for history; editing is disabled.
+                            </span>
+                        </div>
+                    )}
 
                     <div className="flex flex-wrap items-center gap-3">
                         {/* Team Selector */}
@@ -554,12 +636,12 @@ const SelectPlayingXI = () => {
                         </div>
 
                         <div className="flex gap-2 shrink-0">
-                            {isLocked && (
+                            {(isLocked || isReadOnlySeason) && (
                                 <div className="flex items-center gap-2 px-3 py-1.5 bg-red-50 text-red-600 rounded-xl text-sm font-bold border border-red-200">
-                                    <Lock size={14} /> Locked
+                                    <Lock size={14} /> {isReadOnlySeason ? 'Read-Only Season' : 'Locked'}
                                 </div>
                             )}
-                            {isMyTeam && !isEditMode && !isLocked && (
+                            {isMyTeam && !isEditMode && !isLocked && !isReadOnlySeason && (
                                 <button
                                     onClick={() => setIsEditMode(true)}
                                     className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-xl font-bold transition-colors text-sm"
@@ -923,7 +1005,7 @@ const SelectPlayingXI = () => {
                                 <div className="mt-8 flex justify-end">
                                     <button
                                         onClick={handleProceedToCaptainModal}
-                                        disabled={!stats.isValid || saving}
+                                        disabled={!stats.isValid || saving || isReadOnlySeason || isLocked}
                                         className="bg-blue-600 hover:bg-blue-700 transition-colors text-white px-8 py-3 rounded-xl font-bold shadow-lg disabled:opacity-50 disabled:cursor-not-allowed"
                                     >
                                         Select Captain & Vice-Captain
@@ -998,7 +1080,7 @@ const SelectPlayingXI = () => {
                                 </button>
                                 <button
                                     onClick={handleSaveFinal}
-                                    disabled={!tempCaptain || !tempViceCaptain || saving}
+                                    disabled={!tempCaptain || !tempViceCaptain || saving || isReadOnlySeason || isLocked}
                                     className="px-8 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl shadow-lg border border-blue-500 flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed transition-all"
                                 >
                                     {saving ? 'Saving...' : 'Confirm & Save'} <Check size={18} />

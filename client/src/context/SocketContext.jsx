@@ -1,6 +1,8 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import io from 'socket.io-client';
 import { useAuth } from './AuthContext';
+import { clearStoredAuthSession } from '../utils/jwt';
+import { clearInFlightRequests } from '../utils/inFlightDedup';
 
 import { API_BASE_URL } from '../config';
 
@@ -51,26 +53,37 @@ export const SocketProvider = ({ children }) => {
                     !err.message.includes("seasonId is required")
                 ) {
                     console.warn("Socket auth failed, logging out...");
-                    localStorage.removeItem('token');
-                    localStorage.removeItem('user');
-                    window.location.href = '/email-login?reason=session_expired';
+                    clearInFlightRequests();
+                    clearStoredAuthSession();
+                    if (typeof window !== 'undefined') {
+                        window.dispatchEvent(new CustomEvent('auth:session-expired', { detail: { message: err.message } }));
+                        const path = window.location.pathname || '';
+                        if (!path.startsWith('/email-login') && !path.startsWith('/login')) {
+                            window.location.href = '/email-login?reason=session_expired';
+                        }
+                    }
                 }
             });
 
             setSocket(newSocket);
-            console.log('Socket connecting...');
 
-            // Cleanup
+            // Cleanup: remove listeners and disconnect before re-creating or logging out
             return () => {
+                newSocket.off('connect_error');
                 newSocket.disconnect();
-                console.log('Socket disconnected via cleanup');
+                setSocket(null);
             };
         }
         setSocket(null);
     }, [token, user?.seasonId, user?.tournamentId, user?.teamCode, user?.role]);
 
+    const contextValue = useMemo(
+        () => ({ socket, isConnected: Boolean(socket) }),
+        [socket]
+    );
+
     return (
-        <SocketContext.Provider value={{ socket, isConnected: !!socket }}>
+        <SocketContext.Provider value={contextValue}>
             {children}
         </SocketContext.Provider>
     );

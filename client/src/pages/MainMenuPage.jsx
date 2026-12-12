@@ -1,10 +1,12 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Trophy, Sparkles, LogOut, ArrowRight, ShieldCheck, UserCircle } from 'lucide-react';
+import { Trophy, Sparkles, LogOut, ArrowRight, ShieldCheck, UserCircle, AlertCircle } from 'lucide-react';
 import { API_BASE_URL as API_URL } from '../config';
+import { useAuth } from '../context/AuthContext';
 
 const MainMenuPage = () => {
     const navigate = useNavigate();
+    const { logout } = useAuth();
     const [loading, setLoading] = useState(true);
     
     // Auth and User State
@@ -13,42 +15,49 @@ const MainMenuPage = () => {
     const [showUsernameModal, setShowUsernameModal] = useState(false);
     const [newUsername, setNewUsername] = useState('');
     const [error, setError] = useState('');
+    const [loadError, setLoadError] = useState('');
+
+    const initValues = useCallback(async () => {
+        const token = localStorage.getItem('token');
+        if (!token) {
+            navigate('/email-login', { replace: true });
+            return;
+        }
+
+        setLoading(true);
+        setLoadError('');
+        try {
+            const userRes = await fetch(`${API_URL}/api/v2/auth/profile-status`, { 
+                method: 'GET', 
+                headers: { 'Authorization': `Bearer ${token}` } 
+            });
+
+            if (userRes.ok) {
+                const userData = await userRes.json();
+                setUser(userData);
+                if (userData.username) {
+                    setUsername(userData.username);
+                } else {
+                    setShowUsernameModal(true);
+                }
+            } else if (userRes.status === 401 || userRes.status === 404) {
+                await logout();
+                navigate('/email-login?reason=session_expired', { replace: true });
+            } else {
+                const errData = await userRes.json().catch(() => null);
+                setLoadError(errData?.message || 'Unable to verify your profile session.');
+            }
+        } catch (err) {
+            console.error("Failed to fetch initial user data", err);
+            setLoadError('Unable to reach server to load your account profile. Please retry.');
+        } finally {
+            setLoading(false);
+        }
+    }, [navigate, logout]);
 
     useEffect(() => {
-        const initValues = async () => {
-            const token = localStorage.getItem('token');
-            if (!token) {
-                navigate('/email-login');
-                return;
-            }
-
-            try {
-                const userRes = await fetch(`${API_URL}/api/v2/auth/profile-status`, { 
-                    method: 'GET', 
-                    headers: { 'Authorization': `Bearer ${token}` } 
-                });
-
-                if (userRes.ok) {
-                    const userData = await userRes.json();
-                    setUser(userData);
-                    if (userData.username) {
-                        setUsername(userData.username);
-                    } else {
-                        // Automatically show modal if they don't have a username yet
-                        setShowUsernameModal(true);
-                    }
-                } else {
-                    // Token invalid/expired
-                    navigate('/email-login');
-                }
-            } catch (err) {
-                console.error("Failed to fetch initial user data", err);
-            } finally {
-                setLoading(false);
-            }
-        };
         initValues();
-    }, [navigate]);
+    }, [initValues]);
 
     const handleSaveUsername = async () => {
         if (!newUsername.trim()) return;
@@ -77,11 +86,9 @@ const MainMenuPage = () => {
         }
     };
 
-    const handleLogout = () => {
-        localStorage.removeItem('token');
-
-        localStorage.removeItem('user');
-        navigate('/email-login');
+    const handleLogout = async () => {
+        await logout();
+        navigate('/email-login', { replace: true });
     };
 
     // If still loading initially, show a spinner
@@ -113,6 +120,22 @@ const MainMenuPage = () => {
                         Welcome back, <span className="text-blue-600 font-bold">{username || user?.email || 'Player'}</span>. Where are you heading today?
                     </p>
                 </div>
+
+                {loadError && (
+                    <div className="mb-8 p-4 rounded-2xl bg-red-50 border border-red-200 text-red-700 text-sm font-semibold flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-2">
+                            <AlertCircle size={18} className="shrink-0" />
+                            <span>{loadError}</span>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={initValues}
+                            className="px-3.5 py-1.5 rounded-xl bg-red-600 text-white text-xs font-bold hover:bg-red-700"
+                        >
+                            Retry
+                        </button>
+                    </div>
+                )}
 
                 {/* Game Modes */}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6 md:gap-8">

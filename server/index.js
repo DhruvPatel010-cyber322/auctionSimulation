@@ -10,44 +10,30 @@ import Team from './models/Team.js';
 import Player from './models/Player.js';
 // activeSessions removed in favor of strict DB session management
 import { TEAMS } from './data/teams.js';
-import { setupSocket, startAuctionCheckLoop, updateAuctionTimer } from './socketHandler.js';
+import { setupSocket, startAuctionCheckLoop, stopAuctionCheckLoop } from './socketHandler.js';
 import * as auctionController from './controllers/auctionController.js';
-import AuctionState from './models/AuctionState.js';
+import { restoreAuctionTimers } from './services/auctionTimerRecovery.js';
 import User from './models/User.js';
+import mongoose from 'mongoose';
 
-// --- FIX: Restore Timer on Startup ---
-const restoreAuctionTimer = async () => {
-  try {
-    const state = await AuctionState.findOne({ status: 'ACTIVE' });
-    if (state && state.timerEndsAt) {
-      const now = new Date();
-      if (state.timerEndsAt > now) {
-        console.log(`[Startup] Restoring Auction Timer. Ends at: ${state.timerEndsAt}`);
-        updateAuctionTimer(state.timerEndsAt);
-      } else {
-        console.log('[Startup] Found ACTIVE auction with expired timer. Triggering immediate resolution check.');
-        updateAuctionTimer(state.timerEndsAt);
-      }
-    }
-  } catch (e) {
-    console.error("Failed to restore auction timer:", e);
-  }
-};
-// -------------------------------------
+// Multi-season & legacy auction timer restoration on startup
+const restoreAuctionTimer = () => restoreAuctionTimers();
 import firebaseAdmin from './config/firebaseAdmin.js';
 import authRoutes from './routes/authRoutes.js';
 import Season from './models/Season.js';
 import TournamentUser from './models/TournamentUser.js';
 import tradeRoutes from './routes/tradeRoutes.js';
 import scheduleRoutes from './routes/scheduleRoutes.js';
-import { connectDream11DB } from './config/dream11Db.js';
+import { connectDream11DB, closeDream11DB } from './config/dream11Db.js';
 import { bootstrapDream11Data } from './services/dream11Bootstrap.js';
 import fantasyRoutes from './routes/fantasyRoutes.js';
-import { startLivePointsSync } from './services/livePointsSync.js';
+import { startLivePointsSync, stopAllPolling } from './services/livePointsSync.js';
+import { createGracefulShutdown } from './utils/gracefulShutdown.js';
 import { protect, adminOnly } from './middleware/auth.js';
 import { startNewWeek, finalizeWeek } from './utils/weekManager.js';
-import { hydrateSeasonPlayer, resolveControllerContext, SeasonContextError } from './utils/seasonContext.js';
+import { hydrateSeasonPlayer, SEASON_PLAYER_POPULATE, resolveControllerContext, SeasonContextError } from './utils/seasonContext.js';
 import { TOURNAMENT_OPERATIONS, TournamentPolicyError } from './utils/tournamentPolicy.js';
+import { loginRateLimiter } from './middleware/rateLimiters.js';
 dotenv.config();
 
 // Connect to Database
@@ -73,6 +59,11 @@ startAuctionCheckLoop();
 
 app.use(cors());
 app.use(express.json());
+if (process.env.TRUST_PROXY === 'true') {
+  app.set('trust proxy', 1);
+} else if (Number(process.env.TRUST_PROXY) > 0) {
+  app.set('trust proxy', Number(process.env.TRUST_PROXY));
+}
 
 // Attach IO to request for Routes
 app.use((req, res, next) => {
@@ -83,7 +74,7 @@ app.use((req, res, next) => {
 // Auth Middleware - now imported from ./middleware/auth.js
 
 // --- AUTH API ---
-app.post('/api/auth/login', async (req, res) => {
+app.post('/api/auth/login', loginRateLimiter, async (req, res) => {
   const { teamCode, password } = req.body;
 
   // Normalize ID (lowercase for config lookup, but check DB carefully)
@@ -265,34 +256,42 @@ app.get('/api/teams', protect, async (req, res) => {
 
     const baseQuery = TeamModel.find(ctx.scopeFilter)
       .select('code name remainingPurse squadSize overseasCount totalSpent isActive playersBought logo');
-    const teams = ctx.isSeasonOne
-      ? await baseQuery.populate('playersBought')
-      : await baseQuery.populate({ path: 'playersBought', populate: { path: 'masterPlayerId' } });
+    const populatedTeamsQuery = ctx.isSeasonOne
+      ? baseQuery.populate('playersBought')
+      : baseQuery.populate({ path: 'playersBought', populate: SEASON_PLAYER_POPULATE });
 
-    let ownerMap = new Map();
-    try {
-      const targetSeason = ctx.seasonDoc || ctx.tournament || await Season.findOne({ isDefaultLegacy: true, status: { $in: ['ACTIVE', 'RUNNING', 'OPEN'] } }).sort({ createdAt: -1 });
-      if (targetSeason) {
-        const assignments = await TournamentUser.find({
-          $or: [
-            { seasonId: targetSeason._id, teamCode: { $ne: null } },
-            { tournament: targetSeason._id, teamCode: { $ne: null }, $or: [{ seasonId: { $exists: false } }, { seasonId: null }] }
-          ]
-        }).populate('user', 'username');
-        assignments.forEach(a => {
-          if (a.teamCode && a.user) {
-            ownerMap.set(a.teamCode.toUpperCase(), a.user.username);
-          }
-        });
+    const fetchOwnerMap = async () => {
+      const map = new Map();
+      try {
+        const targetSeason = ctx.seasonDoc || ctx.tournament || await Season.findOne({ isDefaultLegacy: true, status: { $in: ['ACTIVE', 'RUNNING', 'OPEN'] } }).sort({ createdAt: -1 }).lean();
+        if (targetSeason) {
+          const assignments = await TournamentUser.find({
+            $or: [
+              { seasonId: targetSeason._id, teamCode: { $ne: null } },
+              { tournament: targetSeason._id, teamCode: { $ne: null }, $or: [{ seasonId: { $exists: false } }, { seasonId: null }] }
+            ]
+          }).select('teamCode user').populate('user', 'username').lean();
+          assignments.forEach(a => {
+            if (a.teamCode && a.user) {
+              map.set(a.teamCode.toUpperCase(), a.user.username);
+            }
+          });
+        }
+      } catch (e) {
+        console.warn("Failed to fetch season owners for public view", e);
       }
-    } catch (e) {
-      console.warn("Failed to fetch season owners for public view", e);
-    }
+      return map;
+    };
+
+    const [teams, ownerMap] = await Promise.all([
+      typeof populatedTeamsQuery.lean === 'function' ? populatedTeamsQuery.lean() : populatedTeamsQuery,
+      fetchOwnerMap()
+    ]);
 
     const response = teams.map(t => {
       const config = TEAMS.find(c => c.id === t.code) || {};
       const owner = ownerMap.get(t.code.toUpperCase());
-      const teamObj = t.toObject();
+      const teamObj = t.toObject ? t.toObject() : { ...t };
       if (!ctx.isSeasonOne && Array.isArray(teamObj.playersBought)) {
         teamObj.playersBought = teamObj.playersBought.map(hydrateSeasonPlayer);
       }
@@ -325,9 +324,11 @@ app.get('/api/players', protect, async (req, res) => {
     if (status) query.status = status;
     if (team) query.soldToTeam = team;
 
-    const players = ctx.isSeasonOne
-      ? await PlayerModel.find(query)
-      : (await PlayerModel.find(query).populate('masterPlayerId')).map(hydrateSeasonPlayer);
+    const rawPlayersQuery = ctx.isSeasonOne
+      ? PlayerModel.find(query)
+      : PlayerModel.find(query).populate(SEASON_PLAYER_POPULATE);
+    const docs = typeof rawPlayersQuery.lean === 'function' ? await rawPlayersQuery.lean() : await rawPlayersQuery;
+    const players = ctx.isSeasonOne ? docs : docs.map(hydrateSeasonPlayer);
     res.json(players);
   } catch (err) {
     if (err instanceof SeasonContextError || err instanceof TournamentPolicyError) {
@@ -340,6 +341,9 @@ app.get('/api/players', protect, async (req, res) => {
 // --- AUCTION API ---
 app.get('/api/auction/status', protect, auctionController.getAuctionStatus);
 app.post('/api/auction/start', protect, adminOnly, auctionController.startAuction);
+app.post('/api/auction/set/start', protect, adminOnly, auctionController.startSet);
+app.post('/api/auction/mode', protect, adminOnly, auctionController.setMode);
+app.post('/api/auction/set/stop', protect, adminOnly, auctionController.stopAutoSet);
 app.post('/api/auction/bid', protect, auctionController.placeBid);
 app.post('/api/auction/end', protect, adminOnly, auctionController.endTurn);
 app.post('/api/auction/next', protect, adminOnly, auctionController.nextPlayer);
@@ -407,6 +411,20 @@ app.get('/', (req, res) => {
 
 const PORT = process.env.PORT || 5000;
 
+
+// Graceful shutdown lifecycle (prevents corrupt transactions & orphaned timers)
+const shutdownServer = createGracefulShutdown({
+  stopAuctionCheckLoop,
+  stopAllLivePointsSync: stopAllPolling,
+  io,
+  httpServer,
+  disconnectMainDb: () => mongoose.disconnect(),
+  closeDream11Db: closeDream11DB,
+  exitFn: (code) => process.exit(code)
+});
+
+process.once('SIGINT', () => { shutdownServer('SIGINT'); });
+process.once('SIGTERM', () => { shutdownServer('SIGTERM'); });
 
 // Run Timer Restoration
 restoreAuctionTimer().then(() => {

@@ -73,16 +73,43 @@ function isTokenMatch(dbName, apiName) {
 
 /**
  * Finds a unique matching DB player for an API player record.
+ * Priority:
+ *   1. Exact stable global_player_id (globalPlayerCode / globalPlayerId) or external player_id
+ *   2. Exact normalized name match
+ *   3. Unambiguous normalized token match
  * Returns { player, matchType, ambiguous, candidates }.
  */
 export function findUniqueDbPlayer(dbPlayers, apiPlayer) {
+    const apiGlobalCode = apiPlayer?.global_player_id != null && apiPlayer.global_player_id !== ''
+        ? String(apiPlayer.global_player_id).trim()
+        : null;
     const apiId = apiPlayer?.player_id != null && apiPlayer.player_id !== ''
         ? String(apiPlayer.player_id).trim()
         : null;
     const rawName = apiPlayer?.player ?? apiPlayer?.name ?? '';
     const normalizedName = normalizeApiName(rawName);
 
-    // 1. Exact playerId match
+    // 1A. Exact stable Global Player identity match if provided
+    if (apiGlobalCode) {
+        const gpMatches = dbPlayers.filter(
+            (p) =>
+                (p.globalPlayerCode && String(p.globalPlayerCode).trim().toUpperCase() === apiGlobalCode.toUpperCase()) ||
+                (p.globalPlayerId && String(p.globalPlayerId).trim() === apiGlobalCode)
+        );
+        if (gpMatches.length === 1) {
+            return { player: gpMatches[0], matchType: 'globalPlayerId', ambiguous: false, candidates: [] };
+        }
+        if (gpMatches.length > 1) {
+            return {
+                player: null,
+                matchType: 'globalPlayerId',
+                ambiguous: true,
+                candidates: gpMatches.map((m) => m.name)
+            };
+        }
+    }
+
+    // 1B. Exact external playerId match
     if (apiId) {
         const idMatches = dbPlayers.filter(
             p => p.playerId != null && String(p.playerId).trim() === apiId

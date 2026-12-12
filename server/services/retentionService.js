@@ -4,7 +4,7 @@ import Season from '../models/Season.js';
 import SeasonTeam from '../models/SeasonTeam.js';
 import SeasonPlayer from '../models/SeasonPlayer.js';
 import { getIO } from '../socketHandler.js';
-import { getSeasonContext, hydrateSeasonPlayer } from '../utils/seasonContext.js';
+import { getSeasonContext, hydrateSeasonPlayer, SEASON_PLAYER_POPULATE } from '../utils/seasonContext.js';
 import {
     assertTournamentWritable,
     recordTournamentAudit,
@@ -12,6 +12,7 @@ import {
     TournamentPolicyError
 } from '../utils/tournamentPolicy.js';
 import { validateRetentionConfig } from './seasonSeeder.js';
+import { resolveAuthoritativePlayerOverseas } from '../utils/acquisitionConfig.js';
 
 export class RetentionError extends Error {
     constructor(message, statusCode = 400) {
@@ -194,12 +195,12 @@ export async function getTeamRetentionState(seasonId, teamCode, deps = {}) {
     const eligibleRaw = await SeasonPlayerModel.find({
         seasonId: ctx.seasonId,
         formerTeamCode: normalizedCode
-    }).populate('masterPlayerId');
+    }).populate(SEASON_PLAYER_POPULATE);
 
     const retainedRaw = await SeasonPlayerModel.find({
         seasonId: ctx.seasonId,
         _id: { $in: (team.retainedPlayers || []).map(r => r.player) }
-    }).populate('masterPlayerId');
+    }).populate(SEASON_PLAYER_POPULATE);
 
     const config = ctx.seasonDoc.retentionConfig;
     const maxRetentions = Number(config?.maxRetentions || 0);
@@ -295,7 +296,7 @@ async function recalculateAndPersistRetentions(team, orderedEntries, config, Sea
 
     const overseasRetained = orderedEntries.filter(p => {
         const h = hydrateSeasonPlayer(p);
-        return h.country && h.country !== 'India' && h.country !== 'IND';
+        return resolveAuthoritativePlayerOverseas({ isSeasonOne: false }, p, h);
     }).length;
 
     team.retainedPlayers = newRetainedList;
@@ -341,7 +342,7 @@ export async function selectRetentionPlayer(seasonId, teamCode, seasonPlayerId, 
             const player = await SeasonPlayerModel.findOne({
                 _id: seasonPlayerId,
                 seasonId: ctx.seasonId
-            }).populate('masterPlayerId').session(session);
+            }).populate(SEASON_PLAYER_POPULATE).session(session);
             if (!player) throw new RetentionError('Season player not found.', 404);
 
             if (player.formerTeamCode !== normalizedCode) {
@@ -369,7 +370,7 @@ export async function selectRetentionPlayer(seasonId, teamCode, seasonPlayerId, 
                 ? await SeasonPlayerModel.find({
                     seasonId: ctx.seasonId,
                     _id: { $in: existingIds }
-                }).populate('masterPlayerId').session(session)
+                }).populate(SEASON_PLAYER_POPULATE).session(session)
                 : [];
 
             const orderedDocs = [...existingPlayerDocs, player];
@@ -460,7 +461,7 @@ export async function removeRetentionPlayer(seasonId, teamCode, seasonPlayerId, 
                 ? await SeasonPlayerModel.find({
                     seasonId: ctx.seasonId,
                     _id: { $in: remainingIds }
-                }).populate('masterPlayerId').session(session)
+                }).populate(SEASON_PLAYER_POPULATE).session(session)
                 : [];
 
             // Preserve original selection order

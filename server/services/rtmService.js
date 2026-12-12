@@ -5,13 +5,20 @@ import SeasonTeam from '../models/SeasonTeam.js';
 import SeasonPlayer from '../models/SeasonPlayer.js';
 import SeasonAuctionState from '../models/SeasonAuctionState.js';
 import { getIO, updateAuctionTimer } from '../socketHandler.js';
-import { getSeasonContext, hydrateSeasonPlayer } from '../utils/seasonContext.js';
+import { getSeasonContext, hydrateSeasonPlayer, SEASON_PLAYER_POPULATE } from '../utils/seasonContext.js';
 import {
     assertTournamentWritable,
     recordTournamentAudit,
     TOURNAMENT_OPERATIONS
 } from '../utils/tournamentPolicy.js';
 import { computeAvailableRtmCards } from './retentionService.js';
+import {
+    resolveAcquisitionConfig,
+    resolveAuthoritativePlayerOverseas,
+    resolveAuthoritativeTeamCounts,
+    roundCurrency
+} from '../utils/acquisitionConfig.js';
+import { buildAuctionPayload, recordPlayerCompletionAndMaybeStartTransition } from './auctionSetService.js';
 
 export class RtmError extends Error {
     constructor(message, statusCode = 400) {
@@ -38,20 +45,36 @@ function getMinIncrement(currentBid) {
     return 0.05;
 }
 
-function validateTeamAcquisitionConstraints(teamDoc, hydratedPlayer, price) {
+export function validateTeamAcquisitionConstraints(
+    teamDoc,
+    hydratedPlayer,
+    price,
+    ctxOrLimits = null,
+    rawPlayerDoc = null,
+    authoritativeCounts = null
+) {
+    const isCtx = Boolean(ctxOrLimits && (ctxOrLimits.seasonDoc || ctxOrLimits.parentTournament || ctxOrLimits.isSeasonOne !== undefined));
+    const limits = isCtx ? resolveAcquisitionConfig(ctxOrLimits) : (ctxOrLimits?.maxSquadSize ? ctxOrLimits : resolveAcquisitionConfig(null));
+    const effectiveCtx = isCtx ? ctxOrLimits : { isSeasonOne: false };
+    const isOverseas = resolveAuthoritativePlayerOverseas(effectiveCtx, rawPlayerDoc || hydratedPlayer, hydratedPlayer);
+
+    const squadSize = Number(authoritativeCounts ? authoritativeCounts.squadSize : (teamDoc.squadSize || 0));
+    const overseasCount = Number(authoritativeCounts ? authoritativeCounts.overseasCount : (teamDoc.overseasCount || 0));
+
     if (teamDoc.remainingPurse < price) {
         throw new RtmError(
             `Insufficient purse for ${teamDoc.code}: needs ₹${price} Cr but has ₹${teamDoc.remainingPurse} Cr.`,
             400
         );
     }
-    if (teamDoc.squadSize >= 25) {
-        throw new RtmError(`Squad size limit (25) reached for ${teamDoc.code}.`, 400);
+    if (squadSize >= limits.maxSquadSize) {
+        throw new RtmError(`Squad size limit (${limits.maxSquadSize}) reached for ${teamDoc.code}.`, 400);
     }
-    const isOverseas = hydratedPlayer.country && hydratedPlayer.country !== 'India' && hydratedPlayer.country !== 'IND';
-    if (isOverseas && teamDoc.overseasCount >= 8) {
-        throw new RtmError(`Overseas player limit (8) reached for ${teamDoc.code}.`, 400);
+    if (isOverseas && overseasCount >= limits.maxOverseas) {
+        throw new RtmError(`Overseas player limit (${limits.maxOverseas}) reached for ${teamDoc.code}.`, 400);
     }
+
+    return { limits, isOverseas, squadSize, overseasCount };
 }
 
 /**
@@ -65,14 +88,15 @@ export async function openRtmOpportunityIfEligible(
     hydratedPlayer,
     highestBidderCode,
     originalBid,
-    session
+    session,
+    deps = {}
 ) {
     if (Number(ctx.seasonNumber ?? ctx.season ?? 1) < 2) return { rtmOpened: false };
     if (!ctx.seasonDoc?.retentionLocked) return { rtmOpened: false };
     if (!playerDoc.rtmEligible || !playerDoc.formerTeamCode) return { rtmOpened: false };
     if (playerDoc.formerTeamCode === highestBidderCode) return { rtmOpened: false };
 
-    const { Team: SeasonTeamModel, AuctionState: SeasonAuctionStateModel } = ctx.models;
+    const { Team: SeasonTeamModel, Player: SeasonPlayerModel, AuctionState: SeasonAuctionStateModel } = ctx.models;
 
     const formerTeam = await SeasonTeamModel.findOne({
         seasonId: ctx.seasonId,
@@ -86,10 +110,18 @@ export async function openRtmOpportunityIfEligible(
     if (!formerTeam || !highestBidderTeam) return { rtmOpened: false };
     if (Number(formerTeam.remainingRtmCards || 0) < 1) return { rtmOpened: false };
 
+    const formerCounts = await resolveAuthoritativeTeamCounts(
+        ctx,
+        deps.SeasonPlayer || SeasonPlayerModel,
+        formerTeam,
+        session
+    );
+
     // Former team must actually be able to afford & fit the player at originalBid
     try {
-        validateTeamAcquisitionConstraints(formerTeam, hydratedPlayer, originalBid);
-    } catch {
+        validateTeamAcquisitionConstraints(formerTeam, hydratedPlayer, originalBid, ctx, playerDoc, formerCounts);
+    } catch (err) {
+        if (err?.statusCode === 409) throw err;
         return { rtmOpened: false };
     }
 
@@ -133,7 +165,8 @@ export async function openRtmOpportunityIfEligible(
             $set: {
                 status: 'PAUSED',
                 timerEndsAt: null,
-                rtmState: rtmPayload
+                rtmState: rtmPayload,
+                ...(state?.setState?.active ? { 'setState.status': 'RTM_PENDING' } : {})
             }
         },
         { new: true, session }
@@ -154,6 +187,7 @@ export async function openRtmOpportunityIfEligible(
  * Consumes 1 RTM card ONLY when winnerTeamCode === formerTeamCode via RTM.
  */
 async function completeRtmSale({
+    ctx,
     tournament,
     stateDoc,
     winnerTeamCode,
@@ -171,7 +205,7 @@ async function completeRtmSale({
     const playerDoc = await SeasonPlayerModel.findOne({
         _id: rtm.playerId,
         seasonId: tournament._id
-    }).populate('masterPlayerId').session(session);
+    }).populate(SEASON_PLAYER_POPULATE).session(session);
 
     if (!playerDoc) throw new RtmError('RTM player no longer exists.', 404);
     if (playerDoc.status === 'SOLD' || playerDoc.rtmAppliedTxId === rtm.txId) {
@@ -192,7 +226,22 @@ async function completeRtmSale({
             code: rtm.formerTeamCode
         }).session(session);
 
-    validateTeamAcquisitionConstraints(winningTeam, hydratedPlayer, finalPrice);
+    const effectiveCtx = ctx || {
+        isSeasonOne: false,
+        seasonId: tournament._id,
+        seasonDoc: tournament,
+        parentTournament: null,
+        scopeFilter: { seasonId: tournament._id }
+    };
+    const winningCounts = await resolveAuthoritativeTeamCounts(effectiveCtx, SeasonPlayerModel, winningTeam, session);
+    const { isOverseas } = validateTeamAcquisitionConstraints(
+        winningTeam,
+        hydratedPlayer,
+        finalPrice,
+        effectiveCtx,
+        playerDoc,
+        winningCounts
+    );
 
     if (consumeRtmCard) {
         if (!formerTeam || Number(formerTeam.remainingRtmCards || 0) < 1) {
@@ -203,15 +252,15 @@ async function completeRtmSale({
         formerTeam.remainingRtmCards = calc.availableRtm;
     }
 
-    // Deduct purse & update winning squad
-    winningTeam.remainingPurse = Number((winningTeam.remainingPurse - finalPrice).toFixed(2));
-    winningTeam.totalSpent = Number(((winningTeam.totalSpent || 0) + finalPrice).toFixed(2));
-    winningTeam.squadSize = Number(winningTeam.squadSize || 0) + 1;
-    const isOverseas = hydratedPlayer.country && hydratedPlayer.country !== 'India' && hydratedPlayer.country !== 'IND';
-    if (isOverseas) {
-        winningTeam.overseasCount = Number(winningTeam.overseasCount || 0) + 1;
+    // Deduct purse & update winning squad using authoritative counts
+    winningTeam.remainingPurse = roundCurrency(winningTeam.remainingPurse - finalPrice);
+    winningTeam.totalSpent = roundCurrency((winningTeam.totalSpent || 0) + finalPrice);
+    winningTeam.squadSize = winningCounts.squadSize + 1;
+    winningTeam.overseasCount = winningCounts.overseasCount + (isOverseas ? 1 : 0);
+    if (!Array.isArray(winningTeam.playersBought)) winningTeam.playersBought = [];
+    if (!winningTeam.playersBought.some((id) => String(id) === String(playerDoc._id))) {
+        winningTeam.playersBought.push(playerDoc._id);
     }
-    winningTeam.playersBought.push(playerDoc._id);
 
     if (formerTeam) {
         formerTeam.rtmHistory.push({
@@ -261,6 +310,26 @@ async function completeRtmSale({
         { new: true, session }
     );
 
+    // Record player completion & start inter-player transition (or SET_COMPLETED) when set automation is active
+    const transitionOutcome = await recordPlayerCompletionAndMaybeStartTransition({
+        state: updatedAuctionState,
+        ctx: effectiveCtx,
+        resultSummary: {
+            playerId: playerDoc._id,
+            playerName: hydratedPlayer?.name || 'Unknown Player',
+            role: hydratedPlayer?.role || null,
+            country: hydratedPlayer?.country || null,
+            outcome: 'SOLD',
+            winningTeamCode: winningTeam.code,
+            winningTeamName: winningTeam.name,
+            finalPrice,
+            viaRtm: Boolean(consumeRtmCard),
+            completedAt
+        },
+        session
+    });
+    await updatedAuctionState.save({ session });
+
     if (actorUserId) {
         await recordTournamentAudit(TournamentModel, tournament._id, {
             adminId: actorUserId,
@@ -280,6 +349,7 @@ async function completeRtmSale({
 
     return {
         auctionState: updatedAuctionState,
+        transitionOutcome,
         player: hydrateSeasonPlayer(playerDoc),
         winningTeam: { id: winningTeam.code, name: winningTeam.name, logo: winningTeam.logo },
         formerTeamRemainingRtmCards: formerTeam ? formerTeam.remainingRtmCards : null,
@@ -299,7 +369,7 @@ export async function getActiveRtmState(seasonId, deps = {}) {
         throw new RtmError('RTM is only available on Season 2+ editions.', 400);
     }
     const state = await SeasonAuctionStateModel.findOne({ seasonId: ctx.seasonId })
-        .populate({ path: 'rtmState.playerId', populate: { path: 'masterPlayerId' } });
+        .populate({ path: 'rtmState.playerId', populate: SEASON_PLAYER_POPULATE });
     if (!state) return { active: false, phase: 'NONE' };
     const rtmObj = state.rtmState?.toObject ? state.rtmState.toObject() : { ...state.rtmState };
     if (rtmObj?.playerId) {
@@ -364,6 +434,7 @@ export async function submitFormerDecision1(seasonId, teamCode, decision, actorU
 
             if (normalizedDecision === 'DECLINE') {
                 const saleRes = await completeRtmSale({
+                    ctx,
                     tournament: ctx.seasonDoc,
                     stateDoc: lockedState,
                     winnerTeamCode: lockedState.rtmState.highestBidderCode,
@@ -417,18 +488,36 @@ export async function submitFormerDecision1(seasonId, teamCode, decision, actorU
         await session.endSession();
     }
 
+    const timerUpdater = deps.updateAuctionTimer || updateAuctionTimer;
+    if (outcomePayload.type === 'DECLINED_SALE') {
+        const trans = outcomePayload.transitionOutcome;
+        if (trans?.phase === 'TRANSITION' && trans?.transitionDeadline) {
+            timerUpdater(trans.transitionDeadline, ctx.roomName, ctx.seasonId, { kind: 'TRANSITION' });
+        } else {
+            timerUpdater(null, ctx.roomName, ctx.seasonId);
+        }
+    }
+
     const io = deps.io !== undefined ? deps.io : getIO();
     if (io) {
         if (outcomePayload.type === 'DECLINED_SALE') {
-            updateAuctionTimer(null, ctx.roomName, ctx.seasonId);
             io.to(ctx.roomName).emit('rtm:former_decision_1', { decision: 'DECLINE', formerTeamCode: normalizedCode });
             io.to(ctx.roomName).emit('rtm:completed', outcomePayload);
             io.to(ctx.roomName).emit('playerSold', {
+                seasonId: String(ctx.seasonId),
                 player: outcomePayload.player,
                 soldTo: outcomePayload.winningTeam,
                 price: outcomePayload.finalPrice,
                 isSold: true
             });
+            const teams = await SeasonTeamModel.find(ctx.scopeFilter);
+            const stateDoc = await SeasonAuctionStateModel.findById(outcomePayload.auctionState._id)
+                .populate({ path: 'currentPlayer', populate: SEASON_PLAYER_POPULATE });
+            const payload = await buildAuctionPayload(stateDoc, teams, ctx);
+            io.to(ctx.roomName).emit('auction:state', payload);
+            if (outcomePayload.transitionOutcome?.phase === 'SET_COMPLETED') {
+                io.to(ctx.roomName).emit('auction:set_completed', { seasonId: String(ctx.seasonId), setState: payload.setState });
+            }
         } else {
             io.to(ctx.roomName).emit('rtm:former_decision_1', { decision: 'ACCEPT', formerTeamCode: normalizedCode });
             io.to(ctx.roomName).emit('rtm:counter_opportunity', { rtmState: outcomePayload.rtmState });
@@ -501,6 +590,7 @@ export async function submitHighestBidderCounter(
                 await lockedState.save({ session });
 
                 const saleRes = await completeRtmSale({
+                    ctx,
                     tournament: ctx.seasonDoc,
                     stateDoc: lockedState,
                     winnerTeamCode: lockedState.rtmState.formerTeamCode,
@@ -534,10 +624,11 @@ export async function submitHighestBidderCounter(
             const playerDoc = await SeasonPlayerModel.findOne({
                 _id: lockedState.rtmState.playerId,
                 seasonId: ctx.seasonId
-            }).populate('masterPlayerId').session(session);
+            }).populate(SEASON_PLAYER_POPULATE).session(session);
 
             if (!bidderTeam || !playerDoc) throw new RtmError('Team or player not found.', 404);
-            validateTeamAcquisitionConstraints(bidderTeam, hydrateSeasonPlayer(playerDoc), parsedCounter);
+            const bidderCounts = await resolveAuthoritativeTeamCounts(ctx, SeasonPlayerModel, bidderTeam, session);
+            validateTeamAcquisitionConstraints(bidderTeam, hydrateSeasonPlayer(playerDoc), parsedCounter, ctx, playerDoc, bidderCounts);
 
             lockedState.rtmState.decisionHistory.push({
                 step: 'HIGHEST_BIDDER_COUNTER',
@@ -566,10 +657,19 @@ export async function submitHighestBidderCounter(
         await session.endSession();
     }
 
+    const timerUpdater = deps.updateAuctionTimer || updateAuctionTimer;
+    if (outcomePayload.type === 'FORMER_WON_AT_ORIGINAL') {
+        const trans = outcomePayload.transitionOutcome;
+        if (trans?.phase === 'TRANSITION' && trans?.transitionDeadline) {
+            timerUpdater(trans.transitionDeadline, ctx.roomName, ctx.seasonId, { kind: 'TRANSITION' });
+        } else {
+            timerUpdater(null, ctx.roomName, ctx.seasonId);
+        }
+    }
+
     const io = deps.io !== undefined ? deps.io : getIO();
     if (io) {
         if (outcomePayload.type === 'FORMER_WON_AT_ORIGINAL') {
-            updateAuctionTimer(null, ctx.roomName, ctx.seasonId);
             io.to(ctx.roomName).emit('rtm:completed', outcomePayload);
             io.to(ctx.roomName).emit('rtm:cards_updated', {
                 seasonId: String(ctx.seasonId),
@@ -578,11 +678,20 @@ export async function submitHighestBidderCounter(
                 remainingRtmCards: outcomePayload.formerTeamRemainingRtmCards
             });
             io.to(ctx.roomName).emit('playerSold', {
+                seasonId: String(ctx.seasonId),
                 player: outcomePayload.player,
                 soldTo: outcomePayload.winningTeam,
                 price: outcomePayload.finalPrice,
                 isSold: true
             });
+            const teams = await SeasonTeamModel.find(ctx.scopeFilter);
+            const stateDoc = await SeasonAuctionStateModel.findById(outcomePayload.auctionState._id)
+                .populate({ path: 'currentPlayer', populate: SEASON_PLAYER_POPULATE });
+            const payload = await buildAuctionPayload(stateDoc, teams, ctx);
+            io.to(ctx.roomName).emit('auction:state', payload);
+            if (outcomePayload.transitionOutcome?.phase === 'SET_COMPLETED') {
+                io.to(ctx.roomName).emit('auction:set_completed', { seasonId: String(ctx.seasonId), setState: payload.setState });
+            }
         } else {
             io.to(ctx.roomName).emit('rtm:counter_submitted', { rtmState: outcomePayload.rtmState });
         }
@@ -648,6 +757,7 @@ export async function submitFormerFinalDecision(seasonId, teamCode, decision, ac
 
             if (normalizedDecision === 'ACCEPT') {
                 const saleRes = await completeRtmSale({
+                    ctx,
                     tournament: ctx.seasonDoc,
                     stateDoc: lockedState,
                     winnerTeamCode: lockedState.rtmState.formerTeamCode,
@@ -664,6 +774,7 @@ export async function submitFormerFinalDecision(seasonId, teamCode, decision, ac
                 outcomePayload = { type: 'FORMER_WON_AT_COUNTER', ...saleRes };
             } else {
                 const saleRes = await completeRtmSale({
+                    ctx,
                     tournament: ctx.seasonDoc,
                     stateDoc: lockedState,
                     winnerTeamCode: lockedState.rtmState.highestBidderCode,
@@ -689,9 +800,16 @@ export async function submitFormerFinalDecision(seasonId, teamCode, decision, ac
         await session.endSession();
     }
 
+    const timerUpdater = deps.updateAuctionTimer || updateAuctionTimer;
+    const trans = outcomePayload.transitionOutcome;
+    if (trans?.phase === 'TRANSITION' && trans?.transitionDeadline) {
+        timerUpdater(trans.transitionDeadline, ctx.roomName, ctx.seasonId, { kind: 'TRANSITION' });
+    } else {
+        timerUpdater(null, ctx.roomName, ctx.seasonId);
+    }
+
     const io = deps.io !== undefined ? deps.io : getIO();
     if (io) {
-        updateAuctionTimer(null, ctx.roomName, ctx.seasonId);
         io.to(ctx.roomName).emit('rtm:former_final_decision', {
             decision: normalizedDecision,
             formerTeamCode: normalizedCode,
@@ -707,11 +825,20 @@ export async function submitFormerFinalDecision(seasonId, teamCode, decision, ac
             });
         }
         io.to(ctx.roomName).emit('playerSold', {
+            seasonId: String(ctx.seasonId),
             player: outcomePayload.player,
             soldTo: outcomePayload.winningTeam,
             price: outcomePayload.finalPrice,
             isSold: true
         });
+        const teams = await SeasonTeamModel.find(ctx.scopeFilter);
+        const stateDoc = await SeasonAuctionStateModel.findById(outcomePayload.auctionState._id)
+            .populate({ path: 'currentPlayer', populate: SEASON_PLAYER_POPULATE });
+        const payload = await buildAuctionPayload(stateDoc, teams, ctx);
+        io.to(ctx.roomName).emit('auction:state', payload);
+        if (outcomePayload.transitionOutcome?.phase === 'SET_COMPLETED') {
+            io.to(ctx.roomName).emit('auction:set_completed', { seasonId: String(ctx.seasonId), setState: payload.setState });
+        }
     }
 
     return outcomePayload;

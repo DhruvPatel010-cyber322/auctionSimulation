@@ -1,71 +1,98 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { getPlayers } from '../services/api';
+import { useSocket } from '../context/SocketContext';
 import { Search, User, Plane, ChevronDown, ChevronRight, Gavel, Award } from 'lucide-react';
 import { PLAYER_SETS, SET_ORDER } from '../constants/playerSets';
 import { toCr } from '../utils/formatCurrency';
 
 const PlayerListPage = () => {
+    const { socket } = useSocket();
     const [players, setPlayers] = useState([]);
     const [search, setSearch] = useState('');
     const [selectedRole, setSelectedRole] = useState('All');
     const [selectedStatus, setSelectedStatus] = useState('All');
     const [expandedSets, setExpandedSets] = useState({}); // { 0: true, 1: true ... }
+    const expandedInitializedRef = useRef(false);
 
-    useEffect(() => {
-        fetchPlayers();
-        // Poll for updates (reduced frequency and visibility check for performance)
-        const interval = setInterval(() => {
-            if (document.visibilityState === 'visible') {
-                fetchPlayers();
-            }
-        }, 30000);
-        return () => clearInterval(interval);
+    const fetchPlayers = useCallback(async (signalRef = null) => {
+        try {
+            const data = await getPlayers();
+            if (signalRef?.cancelled) return;
+            setPlayers(Array.isArray(data) ? data : []);
+        } catch (error) {
+            if (!signalRef?.cancelled) console.error('Failed to fetch players', error);
+        }
     }, []);
 
-    // Set all open initially when players load
     useEffect(() => {
-        if (players.length > 0 && Object.keys(expandedSets).length === 0) {
+        const ref = { cancelled: false };
+        fetchPlayers(ref);
+
+        // Fallback poll only when visible AND socket isn't actively driving events
+        const interval = setInterval(() => {
+            if (document.visibilityState === 'visible' && !socket?.connected) {
+                fetchPlayers(ref);
+            }
+        }, 60000);
+        return () => {
+            ref.cancelled = true;
+            clearInterval(interval);
+        };
+    }, [fetchPlayers, socket]);
+
+    useEffect(() => {
+        if (!socket) return;
+        const ref = { cancelled: false };
+        const handleRefresh = () => fetchPlayers(ref);
+        socket.on('playerSold', handleRefresh);
+        socket.on('trade:completed', handleRefresh);
+        return () => {
+            ref.cancelled = true;
+            socket.off('playerSold', handleRefresh);
+            socket.off('trade:completed', handleRefresh);
+        };
+    }, [socket, fetchPlayers]);
+
+    // Set all open initially once when players load
+    useEffect(() => {
+        if (players.length > 0 && !expandedInitializedRef.current) {
+            expandedInitializedRef.current = true;
             const initial = {};
-            SET_ORDER.forEach(s => initial[s] = true);
+            SET_ORDER.forEach(s => { initial[s] = true; });
             initial['uncategorized'] = true;
             setExpandedSets(initial);
         }
-    }, [players]);
-
-    const fetchPlayers = async () => {
-        try {
-            const data = await getPlayers();
-            setPlayers(data);
-        } catch (error) {
-            console.error('Failed to fetch players', error);
-        }
-    };
+    }, [players.length]);
 
     const toggleSet = (setId) => {
         setExpandedSets(prev => ({ ...prev, [setId]: !prev[setId] }));
     };
 
-    // Filter Logic
-    const filteredPlayers = players.filter(p => {
-        const matchesSearch = p.name.toLowerCase().includes(search.toLowerCase());
-        const matchesRole = selectedRole === 'All' || p.role.toLowerCase() === selectedRole.toLowerCase();
-        
-        let matchesStatus = true;
-        const pStatus = p.status ? p.status.toUpperCase() : '';
-        if (selectedStatus === 'Sold') matchesStatus = pStatus === 'SOLD';
-        if (selectedStatus === 'Unsold') matchesStatus = pStatus === 'UNSOLD';
-        if (selectedStatus === 'Available') matchesStatus = ['AVAILABLE', 'LIVE'].includes(pStatus);
+    // Filter Logic (memoized so typing search only recomputes lists cleanly)
+    const { groupedPlayers } = useMemo(() => {
+        const lowerSearch = search.toLowerCase();
+        const lowerRole = selectedRole.toLowerCase();
+        const filtered = players.filter(p => {
+            const matchesSearch = p.name.toLowerCase().includes(lowerSearch);
+            const matchesRole = selectedRole === 'All' || (p.role || '').toLowerCase() === lowerRole;
 
-        return matchesSearch && matchesRole && matchesStatus;
-    });
+            let matchesStatus = true;
+            const pStatus = p.status ? p.status.toUpperCase() : '';
+            if (selectedStatus === 'Sold') matchesStatus = pStatus === 'SOLD';
+            if (selectedStatus === 'Unsold') matchesStatus = pStatus === 'UNSOLD';
+            if (selectedStatus === 'Available') matchesStatus = ['AVAILABLE', 'LIVE'].includes(pStatus);
 
-    // Group By Set
-    const groupedPlayers = {};
-    filteredPlayers.forEach(p => {
-        const setKey = p.set !== undefined ? p.set : 'uncategorized';
-        if (!groupedPlayers[setKey]) groupedPlayers[setKey] = [];
-        groupedPlayers[setKey].push(p);
-    });
+            return matchesSearch && matchesRole && matchesStatus;
+        });
+
+        const grouped = {};
+        filtered.forEach(p => {
+            const setKey = p.set !== undefined ? p.set : 'uncategorized';
+            if (!grouped[setKey]) grouped[setKey] = [];
+            grouped[setKey].push(p);
+        });
+        return { groupedPlayers: grouped };
+    }, [players, search, selectedRole, selectedStatus]);
 
     const getStatusColor = (status) => {
         switch (status) {

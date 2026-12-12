@@ -91,7 +91,13 @@ export const protect = async (req, res, next) => {
       next();
     } catch (error) {
       console.error('Token Failed:', error.message);
-      res.status(401).json({ message: 'Not authorized, token failed' });
+      const isExpired = error?.name === 'TokenExpiredError';
+      res.status(401).json({
+        message: isExpired ? 'Session expired. Please sign in again.' : 'Not authorized, token failed',
+        code: isExpired ? 'TOKEN_EXPIRED' : 'INVALID_TOKEN',
+        expired: isExpired,
+        forceLogout: true
+      });
     }
   } else {
     res.status(401).json({ message: 'Not authorized, no token' });

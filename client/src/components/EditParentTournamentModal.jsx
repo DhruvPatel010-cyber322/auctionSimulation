@@ -11,6 +11,8 @@ const EditParentTournamentModal = ({ tournament, onClose, onSaved }) => {
     const [defaultSelectionMode, setDefaultSelectionMode] = useState(tournament?.config?.defaultSelectionMode || 'USER_CHOICE');
     const [maxSquadSize, setMaxSquadSize] = useState(String(tournament?.config?.maxSquadSize ?? 25));
     const [maxOverseas, setMaxOverseas] = useState(String(tournament?.config?.maxOverseas ?? 8));
+    const [bidDuration, setBidDuration] = useState(String(tournament?.config?.bidDuration ?? 30));
+    const [transitionDuration, setTransitionDuration] = useState(String(tournament?.config?.transitionDuration ?? 5));
     const [reason, setReason] = useState('');
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState('');
@@ -25,6 +27,8 @@ const EditParentTournamentModal = ({ tournament, onClose, onSaved }) => {
         setDefaultSelectionMode(tournament.config?.defaultSelectionMode || 'USER_CHOICE');
         setMaxSquadSize(String(tournament.config?.maxSquadSize ?? 25));
         setMaxOverseas(String(tournament.config?.maxOverseas ?? 8));
+        setBidDuration(String(tournament.config?.bidDuration ?? 30));
+        setTransitionDuration(String(tournament.config?.transitionDuration ?? 5));
         setReason('');
         setError('');
     }, [tournament]);
@@ -38,6 +42,28 @@ const EditParentTournamentModal = ({ tournament, onClose, onSaved }) => {
             return setError('Parent tournament name is required.');
         }
 
+        const purse = Number(defaultPurse);
+        const squadMax = Number(maxSquadSize);
+        const overseasMax = Number(maxOverseas);
+        const bidSec = Number(bidDuration);
+        const transitionSec = Number(transitionDuration);
+
+        if (defaultPurse === '' || !Number.isFinite(purse) || purse <= 0) {
+            return setError('Default purse must be greater than 0 Cr.');
+        }
+        if (maxSquadSize === '' || !Number.isInteger(squadMax) || squadMax < 1) {
+            return setError('Max squad size must be a whole number >= 1.');
+        }
+        if (maxOverseas === '' || !Number.isInteger(overseasMax) || overseasMax < 0 || overseasMax > squadMax) {
+            return setError('Max overseas players must be between 0 and max squad size.');
+        }
+        if (bidDuration === '' || !Number.isInteger(bidSec) || bidSec < 1) {
+            return setError('Bid duration must be a whole number >= 1 second.');
+        }
+        if (transitionDuration === '' || !Number.isInteger(transitionSec) || transitionSec < 0) {
+            return setError('Automatic transition delay must be a whole number >= 0 seconds.');
+        }
+
         setSaving(true);
         try {
             const payload = {
@@ -46,10 +72,13 @@ const EditParentTournamentModal = ({ tournament, onClose, onSaved }) => {
                 logo: logo.trim() || null,
                 status,
                 config: {
-                    defaultPurse: Number(defaultPurse) || 120,
+                    leagueType: 'IPL',
+                    defaultPurse: purse,
                     defaultSelectionMode,
-                    maxSquadSize: Number(maxSquadSize) || 25,
-                    maxOverseas: Number(maxOverseas) || 8
+                    maxSquadSize: squadMax,
+                    maxOverseas: overseasMax,
+                    bidDuration: bidSec,
+                    transitionDuration: transitionSec
                 },
                 reason: reason.trim() || 'Admin edited parent tournament details'
             };
@@ -66,19 +95,19 @@ const EditParentTournamentModal = ({ tournament, onClose, onSaved }) => {
 
     return (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-            <div className="bg-auction-surface border border-white/10 rounded-3xl max-w-xl w-full p-6 shadow-2xl my-8">
-                <div className="flex items-center justify-between border-b border-white/10 pb-4 mb-5">
+            <div className="bg-admin-card border border-white/10 rounded-2xl max-w-xl w-full p-6 shadow-2xl my-8">
+                <div className="flex items-center justify-between border-b border-white/[0.08] pb-4 mb-5">
                     <div>
-                        <h3 className="text-xl font-black text-white">Edit Parent Tournament</h3>
-                        <p className="text-xs text-gray-400 mt-0.5">
-                            Slug: <code className="text-gray-300">{tournament.slug || '—'}</code> · Status:{' '}
-                            <span className="font-bold text-white">{tournament.status}</span>
+                        <h3 className="text-lg font-bold text-white">Edit Parent Tournament</h3>
+                        <p className="text-xs text-slate-400 mt-0.5">
+                            Slug: <code className="text-slate-300">{tournament.slug || '—'}</code> · Status:{' '}
+                            <span className="font-semibold text-white">{tournament.status}</span>
                         </p>
                     </div>
                     <button
                         type="button"
                         onClick={onClose}
-                        className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-gray-400 hover:text-white transition-colors"
+                        className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white transition-colors"
                     >
                         <X size={18} />
                     </button>
@@ -139,23 +168,23 @@ const EditParentTournamentModal = ({ tournament, onClose, onSaved }) => {
                         />
                     </div>
 
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-4 rounded-2xl bg-black/25 border border-white/10">
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 p-4 rounded-2xl bg-black/25 border border-white/10">
                         <div>
-                            <label className="block text-[10px] font-bold text-gray-400 uppercase mb-1">Default Purse (Cr)</label>
+                            <label className="block text-[10px] font-bold text-gray-400 uppercase mb-1">Initial Purse (₹ Cr)</label>
                             <input
                                 type="number"
                                 min="1"
-                                step="1"
+                                step="any"
                                 value={defaultPurse}
                                 onChange={(e) => setDefaultPurse(e.target.value)}
                                 className="w-full bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-xs text-white"
                             />
                         </div>
                         <div>
-                            <label className="block text-[10px] font-bold text-gray-400 uppercase mb-1">Max Squad</label>
+                            <label className="block text-[10px] font-bold text-gray-400 uppercase mb-1">Max Squad (Players)</label>
                             <input
                                 type="number"
-                                min="11"
+                                min="1"
                                 step="1"
                                 value={maxSquadSize}
                                 onChange={(e) => setMaxSquadSize(e.target.value)}
@@ -170,6 +199,28 @@ const EditParentTournamentModal = ({ tournament, onClose, onSaved }) => {
                                 step="1"
                                 value={maxOverseas}
                                 onChange={(e) => setMaxOverseas(e.target.value)}
+                                className="w-full bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-xs text-white"
+                            />
+                        </div>
+                        <div>
+                            <label className="block text-[10px] font-bold text-gray-400 uppercase mb-1">Bid Duration (sec)</label>
+                            <input
+                                type="number"
+                                min="1"
+                                step="1"
+                                value={bidDuration}
+                                onChange={(e) => setBidDuration(e.target.value)}
+                                className="w-full bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-xs text-white"
+                            />
+                        </div>
+                        <div>
+                            <label className="block text-[10px] font-bold text-gray-400 uppercase mb-1">Next Delay (sec)</label>
+                            <input
+                                type="number"
+                                min="0"
+                                step="1"
+                                value={transitionDuration}
+                                onChange={(e) => setTransitionDuration(e.target.value)}
                                 className="w-full bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-xs text-white"
                             />
                         </div>
@@ -208,9 +259,9 @@ const EditParentTournamentModal = ({ tournament, onClose, onSaved }) => {
                         <button
                             type="submit"
                             disabled={saving}
-                            className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-bold flex items-center gap-2"
+                            className="px-5 py-2.5 rounded-xl bg-admin-green hover:bg-emerald-600 disabled:opacity-50 text-slate-950 text-xs font-bold flex items-center gap-2"
                         >
-                            <Save size={16} />
+                            <Save size={15} />
                             {saving ? 'Saving...' : 'Save Changes'}
                         </button>
                     </div>

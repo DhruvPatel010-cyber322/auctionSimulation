@@ -3,6 +3,7 @@ import Tournament from '../models/Tournament.js';
 import Season from '../models/Season.js';
 import TournamentUser from '../models/TournamentUser.js';
 import Player from '../models/Player.js';
+import GlobalPlayer from '../models/GlobalPlayer.js';
 import SeasonTeam from '../models/SeasonTeam.js';
 import SeasonPlayer from '../models/SeasonPlayer.js';
 import SeasonAuctionState from '../models/SeasonAuctionState.js';
@@ -10,6 +11,7 @@ import SeasonTrade from '../models/SeasonTrade.js';
 import SeasonUserInteraction from '../models/SeasonUserInteraction.js';
 import { TEAMS } from '../data/teams.js';
 import { assertTournamentWritable, TOURNAMENT_OPERATIONS } from '../utils/tournamentPolicy.js';
+import { AcquisitionError, validateAuctionConfigFields } from '../utils/acquisitionConfig.js';
 
 export class SeasonSeederError extends Error {
     constructor(message, statusCode = 400) {
@@ -94,13 +96,30 @@ export async function createParentTournament(payload, adminUserId, deps = {}) {
         throw new SeasonSeederError('Parent tournament name is required.', 400);
     }
 
+    let validatedAuctionDefaults;
+    try {
+        validatedAuctionDefaults = validateAuctionConfigFields(config || {});
+    } catch (err) {
+        if (err instanceof AcquisitionError) {
+            throw new SeasonSeederError(err.message, err.statusCode);
+        }
+        throw err;
+    }
+
+    const normalizedConfig = {
+        ...(config || {}),
+        leagueType: (config?.leagueType && String(config.leagueType).trim()) || 'IPL',
+        defaultSelectionMode: config?.defaultSelectionMode || 'USER_CHOICE',
+        ...validatedAuctionDefaults
+    };
+
     const trimmedName = String(name).trim();
     const doc = await TournamentModel.create({
         name: trimmedName,
         ...(slug ? { slug: String(slug).trim().toLowerCase() } : {}),
         description: description ? String(description).trim() : '',
         logo: logo || null,
-        config: config || {},
+        config: normalizedConfig,
         status: 'ACTIVE',
         isActive: true,
         isParentTournament: true,
@@ -131,6 +150,7 @@ export async function createSeasonUnderTournament(parentTournamentId, payload, a
     const mongooseLib = deps.mongoose || mongoose;
     const TournamentModel = deps.Tournament || Tournament;
     const SeasonModel = deps.Season || Season;
+    const GlobalPlayerModel = deps.GlobalPlayer || GlobalPlayer;
     const MasterPlayerModel = deps.Player || Player;
     const SeasonTeamModel = deps.SeasonTeam || SeasonTeam;
     const SeasonPlayerModel = deps.SeasonPlayer || SeasonPlayer;
@@ -158,8 +178,13 @@ export async function createSeasonUnderTournament(parentTournamentId, payload, a
         previousTournamentId,
         retentionConfig,
         auctionConfig,
+        teamPurses,
         schedules,
-        allowedUserIds
+        allowedUserIds,
+        globalPlayerIds,
+        playerIds,
+        playerSelectionMode,
+        allowInactivePlayers
     } = payload || {};
 
     const resolvedSeasonNum = Number(seasonNumber ?? season);
@@ -249,42 +274,123 @@ export async function createSeasonUnderTournament(parentTournamentId, payload, a
     }
 
     // Build former team/price lookup from prior season inside the SAME parent tournament (read-only)
-    const formerInfoByMasterId = new Map();
+    const formerInfoByIdentity = new Map();
     if (resolvedPrevSeason) {
         if (resolvedPrevSeason.usesLegacyCollections || resolvedPrevSeason.isDefaultLegacy) {
             const s1Players = await MasterPlayerModel.find({})
-                .select('_id soldToTeam soldPrice')
+                .select('_id globalPlayerId soldToTeam soldPrice')
                 .lean();
             for (const p of s1Players) {
                 if (p.soldToTeam) {
-                    formerInfoByMasterId.set(String(p._id), {
+                    const info = {
                         formerTeamCode: p.soldToTeam,
                         formerSoldPrice: p.soldPrice ?? null
-                    });
+                    };
+                    formerInfoByIdentity.set(String(p._id), info);
+                    if (p.globalPlayerId) {
+                        formerInfoByIdentity.set(String(p.globalPlayerId), info);
+                    }
                 }
             }
         } else {
             const prevPlayers = await SeasonPlayerModel.find({ seasonId: resolvedPrevSeason._id })
-                .select('masterPlayerId soldToTeam soldPrice')
+                .select('globalPlayerId masterPlayerId soldToTeam soldPrice')
                 .lean();
             for (const p of prevPlayers) {
                 if (p.soldToTeam) {
-                    formerInfoByMasterId.set(String(p.masterPlayerId), {
+                    const info = {
                         formerTeamCode: p.soldToTeam,
                         formerSoldPrice: p.soldPrice ?? null
-                    });
+                    };
+                    if (p.globalPlayerId) formerInfoByIdentity.set(String(p.globalPlayerId), info);
+                    if (p.masterPlayerId) formerInfoByIdentity.set(String(p.masterPlayerId), info);
                 }
             }
         }
     }
 
-    const masterPlayers = await MasterPlayerModel.find({}).select('_id').lean();
-    if (masterPlayers.length === 0) {
-        throw new SeasonSeederError('Master Player catalogue is empty; cannot seed Season players.', 400);
+    // Resolve Season Player pool strictly from GlobalPlayer Master when available,
+    // supporting explicit selection (selected IDs or empty pool for manual curation),
+    // while falling back cleanly to legacy Player catalog only if GlobalPlayer has not been migrated yet.
+    const explicitSelectedIds = Array.isArray(globalPlayerIds)
+        ? globalPlayerIds
+        : (Array.isArray(playerIds) ? playerIds : null);
+
+    let poolRecords = [];
+    if (playerSelectionMode === 'EMPTY') {
+        poolRecords = [];
+    } else if (explicitSelectedIds !== null) {
+        const cleanIds = Array.from(new Set(explicitSelectedIds.map((id) => String(id).trim()).filter(Boolean)));
+        for (const id of cleanIds) {
+            if (!mongoose.Types.ObjectId.isValid(id)) {
+                throw new SeasonSeederError(`Invalid globalPlayerId in selection: ${id}`, 400);
+            }
+        }
+        if (cleanIds.length > 0) {
+            const selectedGlobals = await GlobalPlayerModel.find({ _id: { $in: cleanIds } })
+                .select('_id legacyPlayerId status name')
+                .lean();
+            if (selectedGlobals.length !== cleanIds.length) {
+                throw new SeasonSeederError('One or more selected globalPlayerIds were not found.', 404);
+            }
+            const inactive = selectedGlobals.filter((g) => g.status === 'INACTIVE');
+            if (inactive.length > 0 && !allowInactivePlayers) {
+                throw new SeasonSeederError(
+                    `Cannot add INACTIVE global player(s) to new season: ${inactive.map((i) => i.name).join(', ')}.`,
+                    400
+                );
+            }
+            poolRecords = selectedGlobals.map((g) => ({
+                globalPlayerId: g._id,
+                masterPlayerId: g.legacyPlayerId || null
+            }));
+        }
+    } else {
+        const activeGlobals = await GlobalPlayerModel.find({ status: 'ACTIVE' })
+            .select('_id legacyPlayerId')
+            .lean();
+        if (activeGlobals.length > 0) {
+            poolRecords = activeGlobals.map((g) => ({
+                globalPlayerId: g._id,
+                masterPlayerId: g.legacyPlayerId || null
+            }));
+        } else {
+            const masterPlayers = await MasterPlayerModel.find({}).select('_id globalPlayerId').lean();
+            if (masterPlayers.length === 0) {
+                throw new SeasonSeederError('Global Player Master and legacy Player catalogue are empty; cannot seed Season players.', 400);
+            }
+            poolRecords = masterPlayers.map((mp) => ({
+                globalPlayerId: mp.globalPlayerId || null,
+                masterPlayerId: mp._id
+            }));
+        }
     }
 
-    const defaultPurse = Number(auctionConfig?.defaultPurse ?? parentTournament.config?.defaultPurse ?? 120);
-    const bidDuration = Number(auctionConfig?.bidDuration ?? 30);
+    let validatedAuction;
+    try {
+        validatedAuction = validateAuctionConfigFields(auctionConfig || {}, parentTournament.config || {});
+    } catch (err) {
+        if (err instanceof AcquisitionError) {
+            throw new SeasonSeederError(err.message, err.statusCode);
+        }
+        throw err;
+    }
+
+    const defaultPurse = validatedAuction.defaultPurse;
+    const bidDuration = validatedAuction.bidDuration;
+
+    const normalizedTeamPurses = new Map();
+    if (teamPurses && typeof teamPurses === 'object') {
+        for (const [rawCode, rawVal] of Object.entries(teamPurses)) {
+            const codeKey = String(rawCode || '').trim().toUpperCase();
+            if (!codeKey || rawVal === null || rawVal === undefined || rawVal === '') continue;
+            const numVal = Number(rawVal);
+            if (!Number.isFinite(numVal) || numVal <= 0) {
+                throw new SeasonSeederError(`Team purse override for ${codeKey} must be a positive number.`, 400);
+            }
+            normalizedTeamPurses.set(codeKey, numVal);
+        }
+    }
 
     const session = await mongooseLib.startSession();
     let createdSeason = null;
@@ -309,10 +415,17 @@ export async function createSeasonUnderTournament(parentTournamentId, payload, a
                 retentionLocked: resolvedSeasonNum === 1,
                 retentionConfig: validatedRetention,
                 auctionConfig: {
-                    bidDuration,
-                    defaultPurse,
-                    maxSquadSize: Number(auctionConfig?.maxSquadSize ?? parentTournament.config?.maxSquadSize ?? 25),
-                    maxOverseas: Number(auctionConfig?.maxOverseas ?? parentTournament.config?.maxOverseas ?? 8)
+                    bidDuration: validatedAuction.bidDuration,
+                    transitionDuration: validatedAuction.transitionDuration,
+                    defaultPurse: validatedAuction.defaultPurse,
+                    maxSquadSize: validatedAuction.maxSquadSize,
+                    maxOverseas: validatedAuction.maxOverseas,
+                    ...(validatedAuction.minSquadSize != null
+                        ? { minSquadSize: validatedAuction.minSquadSize }
+                        : {}),
+                    ...(validatedAuction.maxPurseCeiling != null
+                        ? { maxPurseCeiling: validatedAuction.maxPurseCeiling }
+                        : {})
                 },
                 allowedUserIds: Array.isArray(allowedUserIds) ? allowedUserIds : []
             }], { session });
@@ -329,10 +442,26 @@ export async function createSeasonUnderTournament(parentTournamentId, payload, a
             const sId = seasonDoc._id;
             const pId = parentTournament._id;
 
-            // Seed isolated SeasonTeam documents keyed by seasonId
+            // Seed isolated SeasonTeam documents keyed by seasonId.
+            // Precedence:
+            //   1. Intentional team-specific purse override (teamPurses[code], t.purse, t.purseOverride, or flagged t.isCustomBudget)
+            //   2. Configured child season initial purse
+            //   3. Applicable parent tournament default purse
+            //   4. Existing fallback default (120 Cr)
+            // Static default TEAMS[i].budget (1200000000) never overrides configured parent/season defaultPurse.
             const teamDocs = staticTeams.map(t => {
                 const resolvedCode = String(t.code || t.id || '').trim().toUpperCase();
-                const resolvedPurse = t.purse ?? (typeof t.budget === 'number' ? t.budget / 10000000 : defaultPurse);
+                const explicitOverride = normalizedTeamPurses.has(resolvedCode)
+                    ? normalizedTeamPurses.get(resolvedCode)
+                    : (t.purse ?? t.purseOverride ?? (t.isCustomBudget && typeof t.budget === 'number' ? t.budget / 10000000 : null));
+                let resolvedPurse = defaultPurse;
+                if (explicitOverride !== null && explicitOverride !== undefined) {
+                    const parsedOverride = Number(explicitOverride);
+                    if (!Number.isFinite(parsedOverride) || parsedOverride <= 0) {
+                        throw new SeasonSeederError(`Team ${resolvedCode} purse override must be a positive number.`, 400);
+                    }
+                    resolvedPurse = parsedOverride;
+                }
                 return {
                     seasonId: sId,
                     tournamentId: pId,
@@ -352,20 +481,26 @@ export async function createSeasonUnderTournament(parentTournamentId, payload, a
             await SeasonTeamModel.insertMany(teamDocs, { session, ordered: true });
 
             // Seed isolated SeasonPlayer documents keyed by seasonId
-            const playerDocs = masterPlayers.map(mp => {
-                const former = formerInfoByMasterId.get(String(mp._id));
-                return {
-                    seasonId: sId,
-                    tournamentId: pId,
-                    season: resolvedSeasonNum,
-                    masterPlayerId: mp._id,
-                    status: 'AVAILABLE',
-                    formerTeamCode: former ? former.formerTeamCode : null,
-                    formerSoldPrice: former ? former.formerSoldPrice : null,
-                    rtmEligible: Boolean(former?.formerTeamCode)
-                };
-            });
-            await SeasonPlayerModel.insertMany(playerDocs, { session, ordered: true });
+            if (poolRecords.length > 0) {
+                const playerDocs = poolRecords.map(rec => {
+                    const gpKey = rec.globalPlayerId ? String(rec.globalPlayerId) : null;
+                    const mpKey = rec.masterPlayerId ? String(rec.masterPlayerId) : null;
+                    const former = (gpKey && formerInfoByIdentity.get(gpKey)) || (mpKey && formerInfoByIdentity.get(mpKey)) || null;
+                    return {
+                        seasonId: sId,
+                        tournamentId: pId,
+                        season: resolvedSeasonNum,
+                        globalPlayerId: rec.globalPlayerId || null,
+                        masterPlayerId: rec.masterPlayerId || null,
+                        auctionEligible: true,
+                        status: 'AVAILABLE',
+                        formerTeamCode: former ? former.formerTeamCode : null,
+                        formerSoldPrice: former ? former.formerSoldPrice : null,
+                        rtmEligible: Boolean(former?.formerTeamCode)
+                    };
+                });
+                await SeasonPlayerModel.insertMany(playerDocs, { session, ordered: true });
+            }
 
             // Seed SeasonAuctionState singleton keyed by seasonId
             await SeasonAuctionStateModel.create([{

@@ -2,7 +2,7 @@ import express from 'express';
 import TournamentUser from '../models/TournamentUser.js';
 import SeasonTeam from '../models/SeasonTeam.js';
 import { protect } from '../middleware/auth.js';
-import { getSeasonContext, hydrateSeasonPlayer, SeasonContextError } from '../utils/seasonContext.js';
+import { getSeasonContext, hydrateSeasonPlayer, SEASON_PLAYER_POPULATE, SeasonContextError } from '../utils/seasonContext.js';
 import { TournamentPolicyError } from '../utils/tournamentPolicy.js';
 import {
     getRetentionConfig,
@@ -119,7 +119,7 @@ router.get(['/seasons/:id/retention/summary', '/tournaments/:id/retention/summar
             .select('code name logo totalPurse remainingPurse retentionCost retainedPlayers baseRtmCards unusedRetentionRtmBonus adminBonusRtmCards usedRtmCards remainingRtmCards rtmHistory')
             .populate({
                 path: 'retainedPlayers.player',
-                populate: { path: 'masterPlayerId' }
+                populate: SEASON_PLAYER_POPULATE
             })
             .lean();
 

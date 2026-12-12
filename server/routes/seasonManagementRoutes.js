@@ -30,6 +30,8 @@ import {
     addSeasonAnnouncement,
     validateClosureReadiness,
     endSeasonWorkflow,
+    getAdminActivityLogs,
+    getAdminSystemSettingsStatus,
     getAuthorizedParentTournamentsForUser,
     getAuthorizedSeasonsUnderTournamentForUser,
     getSeasonEntryStatusForUser,
@@ -326,6 +328,24 @@ router.get(['/admin/seasons/:id/match-status', '/admin/tournaments/:id/match-sta
         res.json({ success: true, matchStatus });
     } catch (err) {
         handleSeasonError(res, err, 'Failed to detect automatic IPL match status');
+    }
+});
+
+router.get('/admin/activity-logs', protect, requireAdmin, async (req, res) => {
+    try {
+        const data = await getAdminActivityLogs(req.query || {});
+        res.json({ success: true, ...data });
+    } catch (err) {
+        handleSeasonError(res, err, 'Failed to fetch admin activity logs');
+    }
+});
+
+router.get('/admin/system-settings', protect, requireAdmin, async (req, res) => {
+    try {
+        const settings = await getAdminSystemSettingsStatus();
+        res.json({ success: true, settings });
+    } catch (err) {
+        handleSeasonError(res, err, 'Failed to fetch system configuration status');
     }
 });
 

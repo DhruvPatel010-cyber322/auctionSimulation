@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { Suspense, useState, useEffect, useCallback } from 'react';
 import { Outlet, NavLink, Link, useNavigate } from 'react-router-dom';
 import { LayoutDashboard, Gavel, Users, UserCircle, Menu, X, BookOpen, LogOut, Wallet, Shield, Trophy, Check, ArrowLeftRight, ArrowLeft, Zap, Activity, ListOrdered, Lock } from 'lucide-react';
 import { cn } from '../lib/utils';
@@ -6,6 +6,7 @@ import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
 import { getTeams, getSeasonEntryStatus } from '../services/api';
 import SeasonEndedModal from '../components/SeasonEndedModal';
+import RouteFallback from '../components/RouteFallback';
 
 const MainLayout = () => {
     const navigate = useNavigate();
@@ -50,33 +51,40 @@ const MainLayout = () => {
 
     // Sync Budget & Fetch Team Details
     useEffect(() => {
-        if (team) {
-            setBudget(team.remainingPurse || team.budget || 0);
-
-            // Fetch fresh team details (including logo)
-            const fetchTeamDetails = async () => {
-                try {
-                    const teams = await getTeams();
-                    const myData = teams.find(t =>
-                        (t.id && team.id && t.id.toLowerCase() === team.id.toLowerCase()) ||
-                        (t.code && team.code && t.code.toLowerCase() === team.code.toLowerCase()) ||
-                        (t.name && team.name && t.name.toLowerCase() === team.name.toLowerCase())
-                    );
-
-                    if (myData) {
-                        console.log("Found Team Data:", myData);
-                        setTeamDetails(prev => ({ ...prev, ...myData }));
-                        setBudget(myData.remainingPurse || myData.budget || 0);
-                    } else {
-                        console.warn("Could not find matching team in API response", { team, teamsMatch: teams.map(t => t.id) });
-                    }
-                } catch (error) {
-                    console.error("Failed to fetch fresh team details:", error);
-                }
-            };
-            fetchTeamDetails();
+        if (!team) {
+            setTeamDetails(null);
+            setBudget(0);
+            return;
         }
-    }, [team]);
+        setTeamDetails(team);
+        setBudget(team.remainingPurse || team.budget || 0);
+
+        if (team.role === 'spectator' || !activeSeasonId) {
+            return;
+        }
+
+        let cancelled = false;
+        const fetchTeamDetails = async () => {
+            try {
+                const teams = await getTeams(activeSeasonId);
+                if (cancelled) return;
+                const myData = teams.find(t =>
+                    (t.id && team.id && t.id.toLowerCase() === team.id.toLowerCase()) ||
+                    (t.code && team.code && t.code.toLowerCase() === team.code.toLowerCase()) ||
+                    (t.name && team.name && t.name.toLowerCase() === team.name.toLowerCase())
+                );
+
+                if (myData) {
+                    setTeamDetails(prev => ({ ...prev, ...myData }));
+                    setBudget(myData.remainingPurse || myData.budget || 0);
+                }
+            } catch (error) {
+                console.error("Failed to fetch fresh team details:", error);
+            }
+        };
+        fetchTeamDetails();
+        return () => { cancelled = true; };
+    }, [team, activeSeasonId]);
 
     useEffect(() => {
         if (socket && team) {
@@ -112,8 +120,10 @@ const MainLayout = () => {
             socket.on('users:active_list', handleUserList);
             socket.on('season:phase_changed', handleSeasonEvent);
             socket.on('season:ended', handleSeasonEvent);
-            // Also Request sync on mount to ensure freshness
-            socket.emit('auction:request_sync');
+            // Server already pushes auction:sync on initial connection; request sync here only if reusing an existing socket
+            if (socket.connected) {
+                socket.emit('auction:request_sync');
+            }
 
             return () => {
                 socket.off('auction:state', handleUpdate);
@@ -126,19 +136,23 @@ const MainLayout = () => {
         }
     }, [socket, team, checkCurrentSeasonStatus]);
 
-    // Navigation Items
+    const isSpectatorRole = team?.role === 'spectator';
+    const isAdminRole = team?.role === 'admin';
+
+    // Navigation Items tailored per authenticated role
     const navItems = [
         { name: 'Dashboard', path: '/dashboard', icon: LayoutDashboard },
         { name: 'Auction', path: '/auction', icon: Gavel },
         { name: 'Players', path: '/players', icon: Users },
         { name: 'Teams', path: '/teams', icon: Users },
-        { name: 'Trade', path: '/trade', icon: ArrowLeftRight },
+        { name: 'Trade', path: '/trade', icon: ArrowLeftRight, hidden: isSpectatorRole },
         { name: 'Match Centre', path: '/match-centre', icon: Activity },
         { name: 'Rules', path: '/rules', icon: BookOpen },
         { name: 'Playing XI', path: '/select-playing-xi', icon: Check },
-        ...(activeSeasonId ? [{ name: 'Retention', path: '/retention', icon: Shield }] : []),
+        ...(activeSeasonId ? [{ name: 'Retention', path: '/retention', icon: Shield, hidden: isSpectatorRole || isAdminRole }] : []),
         { name: 'Points Table', path: '/points-table', icon: ListOrdered },
         { name: 'Player Points', path: '/player-points', icon: Zap },
+        ...(isAdminRole ? [{ name: 'Admin Console', path: '/admin', icon: Shield }] : []),
         { name: 'Main Menu', path: '/main-menu', icon: ArrowLeft },
     ];
 
@@ -274,7 +288,9 @@ const MainLayout = () => {
                             </Link>
                         </div>
                     )}
-                    <Outlet />
+                    <Suspense fallback={<RouteFallback label="Loading page..." />}>
+                        <Outlet />
+                    </Suspense>
                 </div>
             </main>
 

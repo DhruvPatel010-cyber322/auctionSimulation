@@ -1,6 +1,7 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
 import * as api from '../services/api';
+import { clearStoredAuthSession, hydrateAuthUserFromJwt } from '../utils/jwt';
+import { clearInFlightRequests } from '../utils/inFlightDedup';
 
 // Only persist essential auth fields — avoids bloating localStorage with
 // large nested arrays (playersBought, squad data, etc.)
@@ -16,95 +17,88 @@ export const useAuth = () => useContext(AuthContext);
 
 export const AuthProvider = ({ children }) => {
     const [user, setUser] = useState(null);
-    const [token, setToken] = useState(localStorage.getItem('token'));
+    const [token, setToken] = useState(() => localStorage.getItem('token'));
     const [loading, setLoading] = useState(true);
-    const [loadingMessage, setLoadingMessage] = useState('Loading Auth...');
+    const [loadingMessage] = useState('Loading Auth...');
 
-    // Reads token + user from localStorage, decodes the JWT to extract teamCode/tournamentId/sessionId,
-    // and merges them into the user object so components always have the latest team context.
-    const refreshUser = () => {
+    // Reads token + user from localStorage, validates expiry via safe base64url decode,
+    // and merges JWT context into the user state (or clears expired/corrupt state).
+    const refreshUser = useCallback(() => {
         const storedToken = localStorage.getItem('token');
         const storedUser = localStorage.getItem('user');
-        if (storedToken && storedUser) {
-            try {
-                const payload = JSON.parse(atob(storedToken.split('.')[1]));
-                const parsedUser = JSON.parse(storedUser);
-                const enrichedUser = {
-                    ...parsedUser,
-                    teamCode: payload.teamCode || parsedUser.teamCode || null,
-                    tournamentId: payload.tournamentId || parsedUser.tournamentId || null,
-                    seasonId: payload.seasonId || parsedUser.seasonId || null,
-                    seasonNumber: payload.seasonNumber ?? parsedUser.seasonNumber ?? null,
-                    sessionId: payload.sessionId || parsedUser.sessionId || null,
-                    role: payload.role || parsedUser.role || 'user',
-                    firebaseUid: payload.firebaseUid || parsedUser.firebaseUid || null
-                };
-                setUser(enrichedUser);
-                setToken(storedToken);
-            } catch (e) {
-                console.error('Failed to refresh user context:', e);
-            }
+        if (!storedToken || !storedUser) {
+            clearStoredAuthSession();
+            setUser(null);
+            setToken(null);
+            return false;
         }
-    };
+        try {
+            const parsedUser = JSON.parse(storedUser);
+            const enrichedUser = hydrateAuthUserFromJwt(storedToken, parsedUser);
+            if (!enrichedUser) {
+                clearStoredAuthSession();
+                setUser(null);
+                setToken(null);
+                return false;
+            }
+            setUser(enrichedUser);
+            setToken(storedToken);
+            return true;
+        } catch (e) {
+            console.error('Failed to refresh user context:', e);
+            clearStoredAuthSession();
+            setUser(null);
+            setToken(null);
+            return false;
+        }
+    }, []);
 
     useEffect(() => {
         const validateSession = () => {
-            const storedToken = localStorage.getItem('token');
-            const storedUser = localStorage.getItem('user');
-
-            if (storedToken && storedUser) {
-                try {
-                    // Decode the JWT client-side to check expiry — NO server round-trip needed.
-                    // The Axios global interceptor already handles server-side 401s (forceLogout).
-                    const payload = JSON.parse(atob(storedToken.split('.')[1]));
-                    const isExpired = payload.exp && Date.now() / 1000 > payload.exp;
-
-                    if (isExpired) {
-                        // Token is expired — clear session and let user log in again
-                        localStorage.removeItem('token');
-                        localStorage.removeItem('user');
-                    } else {
-                        // Merge JWT fields (teamCode, tournamentId, sessionId) into the stored user
-                        // so components reading user.tournamentId always have the correct value
-                        // after team selection saves an enriched token.
-                        const parsedUser = JSON.parse(storedUser);
-                        const enrichedUser = {
-                            ...parsedUser,
-                            teamCode: payload.teamCode || parsedUser.teamCode || null,
-                            tournamentId: payload.tournamentId || parsedUser.tournamentId || null,
-                            seasonId: payload.seasonId || parsedUser.seasonId || null,
-                            seasonNumber: payload.seasonNumber ?? parsedUser.seasonNumber ?? null,
-                            sessionId: payload.sessionId || parsedUser.sessionId || null,
-                            role: payload.role || parsedUser.role || 'user',
-                            firebaseUid: payload.firebaseUid || parsedUser.firebaseUid || null
-                        };
-                        setUser(enrichedUser);
-                    }
-                } catch (e) {
-                    // Malformed token — clear it
-                    console.error('Failed to parse token:', e);
-                    localStorage.removeItem('token');
-                    localStorage.removeItem('firebase_token');
-                    localStorage.removeItem('user');
-                }
-            }
+            refreshUser();
             setLoading(false);
         };
 
         validateSession();
+
+        const handleSessionExpired = () => {
+            clearStoredAuthSession();
+            setUser(null);
+            setToken(null);
+        };
+
+        const handleStorageChange = (event) => {
+            if (!event || event.key === 'token' || event.key === 'user' || event.key === null) {
+                refreshUser();
+            }
+        };
+
+        window.addEventListener('auth:session-expired', handleSessionExpired);
+        window.addEventListener('storage', handleStorageChange);
+        return () => {
+            window.removeEventListener('auth:session-expired', handleSessionExpired);
+            window.removeEventListener('storage', handleStorageChange);
+        };
+    }, [refreshUser]);
+
+    const completeSessionLogin = useCallback((userData, authToken) => {
+        if (!authToken || !userData) return false;
+        const slimmed = slimUser(userData);
+        localStorage.setItem('token', authToken);
+        localStorage.setItem('user', JSON.stringify(slimmed));
+        const enriched = hydrateAuthUserFromJwt(authToken, slimmed) || slimmed;
+        setUser(enriched);
+        setToken(authToken);
+        return true;
     }, []);
 
 
-    const login = async (teamCode, password, firebaseToken) => {
+    const login = useCallback(async (teamCode, password, firebaseToken) => {
         try {
             const data = await api.login(teamCode, password, firebaseToken);
             if (data.success) {
                 const userData = data.team;
-                setUser(userData);
-                setToken(data.token);
-                localStorage.setItem('token', data.token);
-                // Store only essential fields — strips large nested arrays
-                localStorage.setItem('user', JSON.stringify(slimUser(userData)));
+                completeSessionLogin(userData, data.token);
                 // Never persist the Firebase token — it's short-lived and should stay in memory
                 return { success: true };
             }
@@ -112,33 +106,32 @@ export const AuthProvider = ({ children }) => {
         } catch (error) {
             return { success: false, message: error.response?.data?.message || 'Login failed' };
         }
-    };
+    }, [completeSessionLogin]);
 
-    const logout = async () => {
+    const logout = useCallback(async () => {
         try {
-            // Optional: Call backend to clear session explicitly for team sessions
             const teamIdentifier = user?.code || user?.teamCode;
-            if (teamIdentifier) await api.logout(teamIdentifier);
+            if (teamIdentifier && token) await api.logout(teamIdentifier);
         } catch (e) {
             console.error("Logout error", e);
         }
+        clearInFlightRequests();
         setUser(null);
         setToken(null);
-        localStorage.removeItem('token');
-        localStorage.removeItem('firebase_token');
-        localStorage.removeItem('user');
+        clearStoredAuthSession();
         // socket disconnect handled by SocketContext reacting to token change or unmounting
-    };
+    }, [user?.code, user?.teamCode, token]);
 
-    const value = {
+    const value = useMemo(() => ({
         user,
         token,
         login,
         logout,
         refreshUser,
+        completeSessionLogin,
         loading,
-        isAuthenticated: !!user
-    };
+        isAuthenticated: Boolean(user && token)
+    }), [user, token, login, logout, refreshUser, completeSessionLogin, loading]);
 
     return (
         <AuthContext.Provider value={value}>

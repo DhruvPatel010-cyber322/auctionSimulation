@@ -1,19 +1,41 @@
 import React, { useState } from 'react';
+import { Navigate, useSearchParams } from 'react-router-dom';
 import { signInWithPopup, GoogleAuthProvider } from 'firebase/auth';
 import { auth } from '../firebase';
-import { Mail, Lock, ArrowRight, LogIn } from 'lucide-react';
+import { Mail, Lock, ArrowRight, LogIn, Clock } from 'lucide-react';
 import api from '../services/api';
-import { API_BASE_URL } from '../config';
+import { useAuth } from '../context/AuthContext';
+
+function extractAuthErrorMessage(err, fallback) {
+    if (err?.response?.data?.message) return err.response.data.message;
+    if (err?.response?.status === 429) {
+        return 'Too many login attempts. Please wait a few minutes and try again.';
+    }
+    if (err?.response?.status === 401) {
+        return 'Invalid credentials or expired session.';
+    }
+    if (!err?.response) {
+        return 'Unable to reach authentication server. Please check your connection.';
+    }
+    return fallback;
+}
 
 const EmailLoginPage = () => {
+    const { user, loading: authLoading } = useAuth();
+    const [searchParams] = useSearchParams();
+    const sessionExpiredReason = searchParams.get('reason') === 'session_expired';
     const [identifier, setIdentifier] = useState(''); // username or email
     const [password, setPassword] = useState('');
     const [error, setError] = useState('');
     const [loading, setLoading] = useState(false);
 
+    if (!authLoading && user?.role === 'admin') {
+        return <Navigate to="/admin" replace />;
+    }
+
     // Called after a successful Firebase Google popup
-    const handleGoogleSuccess = async (user) => {
-        const firebaseToken = await user.getIdToken(true); // force refresh to guarantee fresh Firebase ID token
+    const handleGoogleSuccess = async (fbUser) => {
+        const firebaseToken = await fbUser.getIdToken(true); // force refresh to guarantee fresh Firebase ID token
         try {
             const response = await api.post('/api/v2/auth/login', { firebaseToken }, {
                 headers: { 'Authorization': `Bearer ${firebaseToken}` }
@@ -26,12 +48,12 @@ const EmailLoginPage = () => {
                 localStorage.setItem('user', JSON.stringify(data.user)); // Store user for AuthContext
                 
                 // Hard redirect to force AuthContext to re-mount and pick up the new tokens and user
-                window.location.href = '/main-menu';
+                window.location.href = data.user?.role === 'admin' ? '/admin' : '/main-menu';
             } else {
                 setError(data.message || 'Google Authentication failed on server.');
             }
         } catch (err) {
-            setError('Network error verifying Google login.');
+            setError(extractAuthErrorMessage(err, 'Unable to verify Google login.'));
         }
     };
 
@@ -55,12 +77,12 @@ const EmailLoginPage = () => {
                 localStorage.setItem('user', JSON.stringify(data.user)); // Store user for AuthContext
                 
                 // Hard redirect to force AuthContext to re-mount and pick up the new tokens and user
-                window.location.href = '/main-menu';
+                window.location.href = data.user?.role === 'admin' ? '/admin' : '/main-menu';
             } else {
                 setError(data.message || 'Invalid username or password.');
             }
         } catch (err) {
-            setError('Network error. Please try again.');
+            setError(extractAuthErrorMessage(err, 'Invalid username or password.'));
             console.error(err);
         } finally {
             setLoading(false);
@@ -98,6 +120,13 @@ const EmailLoginPage = () => {
                     <h1 className="text-2xl font-black text-gray-900 mb-1">Welcome Back</h1>
                     <p className="text-gray-500 text-sm">Sign in to access Auction Arena.</p>
                 </div>
+
+                {sessionExpiredReason && !error && (
+                    <div className="mb-5 p-3 bg-amber-50 border border-amber-200 rounded-xl text-amber-800 text-xs font-semibold flex items-center gap-2">
+                        <Clock size={16} className="shrink-0 text-amber-600" />
+                        <span>Your session expired or was signed out. Please sign in again.</span>
+                    </div>
+                )}
 
                 {/* Google Sign-In */}
                 <button

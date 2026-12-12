@@ -112,19 +112,19 @@ const EditTournamentModal = ({
 
     return (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-            <div className="bg-auction-surface border border-white/10 rounded-3xl max-w-2xl w-full p-6 shadow-2xl my-8">
-                <div className="flex items-center justify-between border-b border-white/10 pb-4 mb-5">
+            <div className="bg-admin-card border border-white/10 rounded-2xl max-w-2xl w-full p-6 shadow-2xl my-8">
+                <div className="flex items-center justify-between border-b border-white/[0.08] pb-4 mb-5">
                     <div>
-                        <h3 className="text-xl font-black text-white">Edit Season ({parentName})</h3>
-                        <p className="text-xs text-gray-400 mt-0.5">
-                            Lifecycle Status: <span className="font-bold text-white">{tournament.status}</span> · Phase:{' '}
-                            <span className="font-bold text-amber-300">{tournament.seasonPhase || 'NOT_STARTED'}</span>
+                        <h3 className="text-lg font-bold text-white">Edit Season ({parentName})</h3>
+                        <p className="text-xs text-slate-400 mt-0.5">
+                            Lifecycle Status: <span className="font-semibold text-white">{tournament.status}</span> · Phase:{' '}
+                            <span className="font-semibold text-amber-300">{tournament.seasonPhase || 'NOT_STARTED'}</span>
                         </p>
                     </div>
                     <button
                         type="button"
                         onClick={onClose}
-                        className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-gray-400 hover:text-white transition-colors"
+                        className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white transition-colors"
                     >
                         <X size={18} />
                     </button>

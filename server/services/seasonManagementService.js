@@ -9,6 +9,9 @@ import Team from '../models/Team.js';
 import SeasonPlayer from '../models/SeasonPlayer.js';
 import Player from '../models/Player.js';
 import SeasonUserInteraction from '../models/SeasonUserInteraction.js';
+import User from '../models/User.js';
+import { getLivePointsApiUrl } from '../config/livePointsApi.js';
+import { getSyncState } from './livePointsSync.js';
 import {
     SEASON_PHASES,
     SEASON_PHASE_TO_LIFECYCLE,
@@ -23,6 +26,7 @@ import {
     resolveStoredSeasonPhase,
     computeEffectiveDisplayStatus
 } from './seasonMatchStatusService.js';
+import { AcquisitionError, validateAuctionConfigFields } from '../utils/acquisitionConfig.js';
 
 export class SeasonManagementError extends Error {
     constructor(message, statusCode = 400, details = null) {
@@ -553,7 +557,29 @@ export async function updateParentTournamentMetadata(parentTournamentId, updates
         parent.status = parent.isActive ? 'ACTIVE' : 'INACTIVE';
     }
     if (updates.config && typeof updates.config === 'object') {
-        parent.config = { ...(parent.config?.toObject ? parent.config.toObject() : parent.config || {}), ...updates.config };
+        const existingCfg = parent.config?.toObject ? parent.config.toObject() : (parent.config || {});
+        const mergedCfg = { ...existingCfg, ...updates.config };
+        if (
+            mergedCfg.defaultSelectionMode !== undefined &&
+            !['USER_CHOICE', 'ADMIN_ASSIGN'].includes(mergedCfg.defaultSelectionMode)
+        ) {
+            throw new SeasonManagementError('defaultSelectionMode must be USER_CHOICE or ADMIN_ASSIGN.', 400);
+        }
+        let validatedCfg;
+        try {
+            validatedCfg = validateAuctionConfigFields(updates.config, existingCfg);
+        } catch (err) {
+            if (err instanceof AcquisitionError) {
+                throw new SeasonManagementError(err.message, err.statusCode);
+            }
+            throw err;
+        }
+        parent.config = {
+            ...mergedCfg,
+            leagueType: (mergedCfg.leagueType && String(mergedCfg.leagueType).trim()) || 'IPL',
+            defaultSelectionMode: mergedCfg.defaultSelectionMode || 'USER_CHOICE',
+            ...validatedCfg
+        };
     }
     if (Array.isArray(updates.allowedUserIds)) {
         parent.allowedUserIds = updates.allowedUserIds;
@@ -666,7 +692,8 @@ export async function updateSeasonMetadata(seasonId, updates = {}, adminUser = {
         selectionMode: seasonDoc.selectionMode,
         previousSeasonId: normalizeId(seasonDoc.previousSeasonId),
         nextSeasonId: normalizeId(seasonDoc.nextSeasonId),
-        schedules: seasonDoc.schedules || {}
+        schedules: seasonDoc.schedules || {},
+        auctionConfig: seasonDoc.auctionConfig || {}
     };
 
     if (updates.seasonName !== undefined) {
@@ -730,6 +757,80 @@ export async function updateSeasonMetadata(seasonId, updates = {}, adminUser = {
         }
         seasonDoc.seasonNumber = nextNum;
         targetSeasonNumber = nextNum;
+    }
+
+    if (updates.auctionConfig && typeof updates.auctionConfig === 'object') {
+        const existingAuctionCfg = seasonDoc.auctionConfig?.toObject
+            ? seasonDoc.auctionConfig.toObject()
+            : (seasonDoc.auctionConfig || {});
+        let nextAuctionCfg;
+        try {
+            nextAuctionCfg = validateAuctionConfigFields(updates.auctionConfig, existingAuctionCfg);
+        } catch (err) {
+            if (err instanceof AcquisitionError) {
+                throw new SeasonManagementError(err.message, err.statusCode);
+            }
+            throw err;
+        }
+
+        const currentPhase = resolveStoredSeasonPhase(seasonDoc);
+        const { usesLegacy, auctionState, teams } = await loadScopedRuntimeModels(seasonDoc, deps);
+        const hasSeededTeams = Array.isArray(teams) && teams.length > 0;
+        const isAuctionWaiting = !auctionState || auctionState.status === 'WAITING';
+
+        if (
+            updates.auctionConfig.defaultPurse !== undefined &&
+            Number(nextAuctionCfg.defaultPurse) !== Number(existingAuctionCfg.defaultPurse ?? 120) &&
+            (hasSeededTeams || currentPhase !== SEASON_PHASES.NOT_STARTED || !isAuctionWaiting)
+        ) {
+            throw new SeasonManagementError(
+                'Initial purse cannot be changed after teams have been seeded or season activities have begun; existing team purses are never altered.',
+                409
+            );
+        }
+
+        const structuralChanged =
+            Number(nextAuctionCfg.maxSquadSize) !== Number(existingAuctionCfg.maxSquadSize ?? 25) ||
+            Number(nextAuctionCfg.maxOverseas) !== Number(existingAuctionCfg.maxOverseas ?? 8);
+        if (
+            structuralChanged &&
+            (currentPhase !== SEASON_PHASES.NOT_STARTED || !isAuctionWaiting || Boolean(seasonDoc.retentionLocked))
+        ) {
+            throw new SeasonManagementError(
+                'Squad limits (Max Squad Size and Max Overseas) can only be updated before retention lock and auction start.',
+                409
+            );
+        }
+
+        if (auctionState?.rtmState?.active || auctionState?.status === 'RESOLVING') {
+            throw new SeasonManagementError(
+                'Auction timing settings cannot be changed while a turn resolution or RTM decision is in progress.',
+                409
+            );
+        }
+
+        seasonDoc.auctionConfig = {
+            ...existingAuctionCfg,
+            bidDuration: nextAuctionCfg.bidDuration,
+            transitionDuration: nextAuctionCfg.transitionDuration,
+            defaultPurse: nextAuctionCfg.defaultPurse,
+            maxSquadSize: nextAuctionCfg.maxSquadSize,
+            maxOverseas: nextAuctionCfg.maxOverseas,
+            minSquadSize: nextAuctionCfg.minSquadSize,
+            maxPurseCeiling: nextAuctionCfg.maxPurseCeiling
+        };
+
+        // Keep WAITING auction state bidDuration aligned without touching any active timer deadline
+        if (auctionState && auctionState.status === 'WAITING' && updates.auctionConfig.bidDuration !== undefined) {
+            const AuctionStateModel = usesLegacy
+                ? (deps.AuctionState || AuctionState)
+                : (deps.SeasonAuctionState || SeasonAuctionState);
+            const scopeFilter = usesLegacy ? {} : { seasonId: seasonDoc._id };
+            await AuctionStateModel.findOneAndUpdate(
+                { ...scopeFilter, status: 'WAITING' },
+                { $set: { bidDuration: nextAuctionCfg.bidDuration } }
+            );
+        }
     }
 
     if (updates.schedules && typeof updates.schedules === 'object') {
@@ -804,7 +905,8 @@ export async function updateSeasonMetadata(seasonId, updates = {}, adminUser = {
             selectionMode: seasonDoc.selectionMode,
             previousSeasonId: normalizeId(seasonDoc.previousSeasonId),
             nextSeasonId: normalizeId(seasonDoc.nextSeasonId),
-            schedules: seasonDoc.schedules
+            schedules: seasonDoc.schedules,
+            auctionConfig: seasonDoc.auctionConfig
         }
     });
 
@@ -1506,5 +1608,322 @@ export async function recordSeasonEndedPromptAction(seasonId, action, user = {},
         nextSeasonJoined: Boolean(nextSeasonMembership),
         nextSeasonHasTeam: Boolean(nextSeasonMembership?.teamCode),
         viewMode: action === 'VIEW_PREVIOUS_SEASON' ? 'READ_ONLY' : 'ENTER_NEW_SEASON'
+    };
+}
+
+// ── Read-Only Admin Activity Logs & System Settings Status ────────────────────
+
+const SENSITIVE_KEY_PATTERN = /(password|passhash|secret|token|jwt|apikey|api_key|mongo|uri|firebase|credential|private|authorization|cookie)/i;
+
+/**
+ * Recursively redacts sensitive keys from read-only audit snapshots so secrets,
+ * JWTs, credentials, or DB URIs can never leak through Activity Logs.
+ */
+export function redactSensitiveAuditValue(value, depth = 0) {
+    if (value === null || value === undefined) return value;
+    if (depth > 5) return '[Truncated]';
+    if (Array.isArray(value)) {
+        return value.map((item) => redactSensitiveAuditValue(item, depth + 1));
+    }
+    if (value instanceof Date) {
+        return value.toISOString();
+    }
+    if (typeof value === 'object') {
+        const sanitized = {};
+        for (const [key, val] of Object.entries(value)) {
+            if (SENSITIVE_KEY_PATTERN.test(key)) {
+                sanitized[key] = '[REDACTED]';
+            } else {
+                sanitized[key] = redactSensitiveAuditValue(val, depth + 1);
+            }
+        }
+        return sanitized;
+    }
+    if (typeof value === 'string' && value.length > 500) {
+        return `${value.slice(0, 500)}…`;
+    }
+    return value;
+}
+
+/**
+ * Aggregates read-only administrative activity entries across Parent Tournaments
+ * and Child Seasons (`Tournament.auditLog`, `Season.auditLog`, `Season.phaseHistory`,
+ * `Season.rtmLockSummaries`). Never mutates or deletes any audit entry.
+ */
+export async function getAdminActivityLogs(filters = {}, deps = {}) {
+    const TournamentModel = deps.Tournament || Tournament;
+    const SeasonModel = deps.Season || Season;
+    const UserModel = deps.User || User;
+
+    const filterTournamentId = filters.tournamentId ? String(filters.tournamentId).trim() : '';
+    const filterSeasonId = filters.seasonId ? String(filters.seasonId).trim() : '';
+    const filterAction = filters.action ? String(filters.action).trim().toUpperCase() : '';
+    const filterActor = filters.actor ? String(filters.actor).trim().toLowerCase() : '';
+    const dateFrom = filters.dateFrom ? new Date(filters.dateFrom) : null;
+    const dateTo = filters.dateTo ? new Date(filters.dateTo) : null;
+    const validFrom = dateFrom && !Number.isNaN(dateFrom.getTime()) ? dateFrom : null;
+    const validTo = dateTo && !Number.isNaN(dateTo.getTime()) ? dateTo : null;
+    const rawLimit = Number(filters.limit || 200);
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(500, Math.floor(rawLimit)) : 200;
+
+    const [parents, seasons] = await Promise.all([
+        TournamentModel.find({})
+            .select('_id name slug status auditLog')
+            .lean(),
+        SeasonModel.find({})
+            .select('_id tournamentId seasonNumber seasonName status seasonPhase auditLog phaseHistory rtmLockSummaries')
+            .lean()
+    ]);
+
+    const parentById = new Map(parents.map((p) => [String(p._id), p]));
+    const seasonById = new Map(seasons.map((s) => [String(s._id), s]));
+
+    // Collect referenced admin user IDs cleanly without loading passwords or tokens
+    const actorIds = new Set();
+    for (const p of parents) {
+        for (const entry of p.auditLog || []) {
+            if (entry?.adminId && hasObjectId(entry.adminId)) actorIds.add(String(entry.adminId));
+        }
+    }
+    for (const s of seasons) {
+        for (const entry of s.auditLog || []) {
+            if (entry?.adminId && hasObjectId(entry.adminId)) actorIds.add(String(entry.adminId));
+        }
+        for (const ph of s.phaseHistory || []) {
+            if (ph?.adminId && hasObjectId(ph.adminId)) actorIds.add(String(ph.adminId));
+        }
+    }
+
+    const actorUsers = actorIds.size > 0
+        ? await UserModel.find({ _id: { $in: Array.from(actorIds) } })
+            .select('_id name username email role')
+            .lean()
+        : [];
+    const actorMap = new Map(actorUsers.map((u) => [String(u._id), u]));
+
+    const formatActor = (adminId) => {
+        if (!adminId) return { id: null, label: 'System / Unknown', email: null };
+        const idStr = String(adminId);
+        const u = actorMap.get(idStr);
+        if (!u) return { id: idStr, label: `Admin (${idStr.slice(-6)})`, email: null };
+        return {
+            id: idStr,
+            label: u.username || u.name || u.email || `Admin (${idStr.slice(-6)})`,
+            email: u.email || null
+        };
+    };
+
+    const records = [];
+
+    for (const p of parents) {
+        const pid = String(p._id);
+        for (let idx = 0; idx < (p.auditLog || []).length; idx += 1) {
+            const entry = p.auditLog[idx];
+            const actor = formatActor(entry?.adminId);
+            records.push({
+                id: `tournament-audit:${pid}:${entry?._id || idx}`,
+                source: 'TOURNAMENT_AUDIT',
+                tournamentId: pid,
+                tournamentName: p.name,
+                seasonId: null,
+                seasonNumber: null,
+                seasonName: null,
+                operation: entry?.operation || 'TOURNAMENT_EVENT',
+                reason: entry?.reason || '',
+                affectedCollection: entry?.affectedCollection || 'Tournament',
+                affectedIds: Array.isArray(entry?.affectedIds) ? entry.affectedIds.map(String) : [],
+                actorId: actor.id,
+                actorLabel: actor.label,
+                actorEmail: actor.email,
+                before: redactSensitiveAuditValue(entry?.before ?? null),
+                after: redactSensitiveAuditValue(entry?.after ?? null),
+                timestamp: entry?.timestamp || null
+            });
+        }
+    }
+
+    for (const s of seasons) {
+        const sid = String(s._id);
+        const pid = s.tournamentId ? String(s.tournamentId) : null;
+        const parent = pid ? parentById.get(pid) : null;
+        const sNum = getSeasonNumber(s);
+        const sLabel = s.seasonName || `Season ${sNum}`;
+
+        for (let idx = 0; idx < (s.auditLog || []).length; idx += 1) {
+            const entry = s.auditLog[idx];
+            const actor = formatActor(entry?.adminId);
+            records.push({
+                id: `season-audit:${sid}:${entry?._id || idx}`,
+                source: 'SEASON_AUDIT',
+                tournamentId: pid,
+                tournamentName: parent?.name || 'Parent Tournament',
+                seasonId: sid,
+                seasonNumber: sNum,
+                seasonName: sLabel,
+                operation: entry?.operation || 'SEASON_EVENT',
+                reason: entry?.reason || '',
+                affectedCollection: entry?.affectedCollection || 'Season',
+                affectedIds: Array.isArray(entry?.affectedIds) ? entry.affectedIds.map(String) : [],
+                actorId: actor.id,
+                actorLabel: actor.label,
+                actorEmail: actor.email,
+                before: redactSensitiveAuditValue(entry?.before ?? null),
+                after: redactSensitiveAuditValue(entry?.after ?? null),
+                timestamp: entry?.timestamp || null
+            });
+        }
+
+        // Include phaseHistory entries only if an equivalent SEASON_PHASE_CHANGE wasn't already captured at the exact timestamp
+        const existingPhaseTimestamps = new Set(
+            (s.auditLog || [])
+                .filter((a) => a?.operation === 'SEASON_PHASE_CHANGE' && a?.timestamp)
+                .map((a) => `${new Date(a.timestamp).getTime()}:${a?.after?.seasonPhase || ''}`)
+        );
+
+        for (let idx = 0; idx < (s.phaseHistory || []).length; idx += 1) {
+            const ph = s.phaseHistory[idx];
+            const tsKey = ph?.timestamp ? `${new Date(ph.timestamp).getTime()}:${ph?.toPhase || ''}` : '';
+            if (tsKey && existingPhaseTimestamps.has(tsKey)) continue;
+            const actor = formatActor(ph?.adminId);
+            records.push({
+                id: `phase-history:${sid}:${ph?._id || idx}`,
+                source: 'PHASE_HISTORY',
+                tournamentId: pid,
+                tournamentName: parent?.name || 'Parent Tournament',
+                seasonId: sid,
+                seasonNumber: sNum,
+                seasonName: sLabel,
+                operation: 'SEASON_PHASE_CHANGE',
+                reason: ph?.reason || `Phase transitioned ${ph?.fromPhase || 'N/A'} -> ${ph?.toPhase || 'N/A'}`,
+                affectedCollection: 'Season',
+                affectedIds: [sid],
+                actorId: actor.id,
+                actorLabel: actor.label,
+                actorEmail: actor.email,
+                before: { seasonPhase: ph?.fromPhase || null, status: ph?.fromStatus || null },
+                after: { seasonPhase: ph?.toPhase || null, status: ph?.toStatus || null },
+                timestamp: ph?.timestamp || null
+            });
+        }
+
+        for (let idx = 0; idx < (s.rtmLockSummaries || []).length; idx += 1) {
+            const lockEntry = s.rtmLockSummaries[idx];
+            records.push({
+                id: `rtm-lock:${sid}:${lockEntry?._id || idx}`,
+                source: 'RTM_LOCK_SUMMARY',
+                tournamentId: pid,
+                tournamentName: parent?.name || 'Parent Tournament',
+                seasonId: sid,
+                seasonNumber: sNum,
+                seasonName: sLabel,
+                operation: 'RETENTION_RTM_LOCK_SNAPSHOT',
+                reason: `Retention locked & RTM cards allocated for ${lockEntry?.teamCode || 'Team'}`,
+                affectedCollection: 'SeasonTeam',
+                affectedIds: [sid],
+                actorId: null,
+                actorLabel: 'Retention Lock Workflow',
+                actorEmail: null,
+                before: null,
+                after: redactSensitiveAuditValue({
+                    teamCode: lockEntry?.teamCode,
+                    retainedCount: lockEntry?.retainedCount,
+                    unusedRetentionSlots: lockEntry?.unusedRetentionSlots,
+                    baseRtmCards: lockEntry?.baseRtmCards,
+                    adminBonusRtmCards: lockEntry?.adminBonusRtmCards,
+                    finalRtmCards: lockEntry?.finalRtmCards
+                }),
+                timestamp: lockEntry?.lockedAt || null
+            });
+        }
+    }
+
+    const filtered = records
+        .filter((rec) => {
+            if (filterTournamentId && String(rec.tournamentId || '') !== filterTournamentId) return false;
+            if (filterSeasonId && String(rec.seasonId || '') !== filterSeasonId) return false;
+            if (filterAction && !String(rec.operation || '').toUpperCase().includes(filterAction)) return false;
+            if (filterActor) {
+                const hay = `${rec.actorLabel || ''} ${rec.actorEmail || ''} ${rec.actorId || ''}`.toLowerCase();
+                if (!hay.includes(filterActor)) return false;
+            }
+            if (validFrom && (!rec.timestamp || new Date(rec.timestamp) < validFrom)) return false;
+            if (validTo) {
+                const endOfDay = new Date(validTo);
+                endOfDay.setHours(23, 59, 59, 999);
+                if (!rec.timestamp || new Date(rec.timestamp) > endOfDay) return false;
+            }
+            return true;
+        })
+        .sort((a, b) => {
+            const ta = a.timestamp ? new Date(a.timestamp).getTime() : 0;
+            const tb = b.timestamp ? new Date(b.timestamp).getTime() : 0;
+            return tb - ta;
+        });
+
+    const availableActions = Array.from(new Set(records.map((r) => r.operation))).sort();
+    const totalMatching = filtered.length;
+    const logs = filtered.slice(0, limit).map((rec) => {
+        if (rec.seasonId && !rec.seasonName) {
+            const sDoc = seasonById.get(rec.seasonId);
+            if (sDoc) {
+                rec.seasonName = sDoc.seasonName || `Season ${getSeasonNumber(sDoc)}`;
+            }
+        }
+        return rec;
+    });
+
+    return {
+        logs,
+        totalMatching,
+        totalAvailable: records.length,
+        availableActions
+    };
+}
+
+/**
+ * Returns non-sensitive configuration status and runtime overview for Admin Settings.
+ * Strictly excludes all credentials, database URIs, JWT secrets, API URLs, and .env secrets.
+ */
+export async function getAdminSystemSettingsStatus(deps = {}) {
+    const TournamentModel = deps.Tournament || Tournament;
+    const SeasonModel = deps.Season || Season;
+    const syncStateFn = deps.getSyncState || getSyncState;
+    const urlCheckFn = deps.getLivePointsApiUrl || getLivePointsApiUrl;
+
+    let livePointsApiConfigured = false;
+    try {
+        urlCheckFn();
+        livePointsApiConfigured = true;
+    } catch {
+        livePointsApiConfigured = false;
+    }
+
+    const syncState = syncStateFn();
+    const [parentTournamentsCount, seasonsCount, activeSeasonsCount] = await Promise.all([
+        TournamentModel.countDocuments({}),
+        SeasonModel.countDocuments({}),
+        SeasonModel.countDocuments({ status: { $nin: ['CLOSED', 'ARCHIVED'] } })
+    ]);
+
+    return {
+        readOnly: true,
+        pointsApi: {
+            livePointsApiConfigured,
+            isLiveSyncRunning: Boolean(syncState?.isLive),
+            activeMatchCount: Array.isArray(syncState?.activeMatches) ? syncState.activeMatches.length : 0,
+            lastUpdatedAt: syncState?.lastUpdatedAt || null
+        },
+        systemInfo: {
+            nodeVersion: process.version,
+            environment: process.env.NODE_ENV || 'development',
+            databaseConnected: mongoose.connection?.readyState === 1,
+            dream11Separated: true,
+            jwtConfigured: Boolean(process.env.JWT_SECRET),
+            hierarchyCounts: {
+                parentTournaments: parentTournamentsCount,
+                seasons: seasonsCount,
+                activeSeasons: activeSeasonsCount
+            }
+        }
     };
 }
