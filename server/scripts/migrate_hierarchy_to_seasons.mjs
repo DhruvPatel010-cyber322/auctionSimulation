@@ -71,9 +71,11 @@ export const REPLACEMENT_INDEX_SPECS = [
     { collection: 'seasons', keys: { isDefaultLegacy: 1 }, options: { name: 'isDefaultLegacy_1', unique: true, partialFilterExpression: { isDefaultLegacy: true } } },
     { collection: 'seasonteams', keys: { seasonId: 1, code: 1 }, options: { name: 'seasonId_1_code_1', unique: true } },
     { collection: 'seasonteams', keys: { tournamentId: 1, season: 1, code: 1 }, options: { name: 'tournamentId_1_season_1_code_1' } },
-    { collection: 'seasonplayers', keys: { seasonId: 1, masterPlayerId: 1 }, options: { name: 'seasonId_1_masterPlayerId_1', unique: true } },
+    { collection: 'seasonplayers', keys: { seasonId: 1, globalPlayerId: 1 }, options: { name: 'seasonId_1_globalPlayerId_1', unique: true, partialFilterExpression: { globalPlayerId: { $type: 'objectId' } } } },
+    { collection: 'seasonplayers', keys: { seasonId: 1, masterPlayerId: 1 }, options: { name: 'seasonId_1_masterPlayerId_1', unique: true, partialFilterExpression: { masterPlayerId: { $type: 'objectId' } } } },
     { collection: 'seasonplayers', keys: { seasonId: 1, status: 1 }, options: { name: 'seasonId_1_status_1' } },
     { collection: 'seasonplayers', keys: { seasonId: 1, soldToTeam: 1 }, options: { name: 'seasonId_1_soldToTeam_1' } },
+    { collection: 'seasonplayers', keys: { seasonId: 1, soldToTeam: 1, hasBeenTraded: 1 }, options: { name: 'seasonId_1_soldToTeam_1_hasBeenTraded_1' } },
     { collection: 'seasonplayers', keys: { tournamentId: 1, seasonId: 1 }, options: { name: 'tournamentId_1_seasonId_1' } },
     { collection: 'seasonauctionstates', keys: { seasonId: 1 }, options: { name: 'seasonId_1', unique: true } },
     { collection: 'seasontrades', keys: { seasonId: 1, status: 1 }, options: { name: 'seasonId_1_status_1' } },
@@ -109,17 +111,275 @@ function sameId(a, b) {
     return (a ? String(a) : null) === (b ? String(b) : null);
 }
 
+const VALID_SEASON_STATUSES = new Set(['OPEN', 'ACTIVE', 'RUNNING', 'CLOSED', 'ARCHIVED']);
+
+function resolveHistoricalStatusAndPhase(sourceDoc = {}, override = null) {
+    const rawStatus = String(override?.status ?? sourceDoc?.status ?? 'OPEN').trim().toUpperCase();
+    let status = VALID_SEASON_STATUSES.has(rawStatus)
+        ? rawStatus
+        : (rawStatus === 'COMPLETED' ? 'CLOSED' : 'OPEN');
+
+    const explicitPhase = override?.seasonPhase ?? sourceDoc?.seasonPhase ?? null;
+    const endedAt = override?.endedAt !== undefined ? override.endedAt : (sourceDoc?.endedAt || null);
+    const endedBy = override?.endedBy !== undefined ? override.endedBy : (sourceDoc?.endedBy || null);
+    const isEnded = status === 'CLOSED' || status === 'ARCHIVED' || Boolean(endedAt) || Boolean(sourceDoc?.isEnded);
+
+    if (rawStatus === 'COMPLETED' && !sourceDoc?.status) {
+        status = 'CLOSED';
+    }
+
+    const seasonPhase = explicitPhase || (isEnded ? 'SEASON_ENDED' : 'NOT_STARTED');
+    return { status, seasonPhase, endedAt, endedBy };
+}
+
+function buildSeasonDocFromSource(sourceDoc, {
+    seasonId,
+    parentId,
+    seasonNum,
+    isLegacyS1,
+    override = null
+}) {
+    const { status, seasonPhase, endedAt, endedBy } = resolveHistoricalStatusAndPhase(sourceDoc, override);
+    const createdYear = sourceDoc?.createdAt ? new Date(sourceDoc.createdAt).getFullYear() : new Date().getFullYear();
+
+    const seasonDoc = {
+        _id: seasonId,
+        tournamentId: parentId,
+        seasonNumber: seasonNum,
+        seasonName: override?.seasonName || sourceDoc?.seasonName || `Season ${seasonNum}`,
+        seasonYear: override?.seasonYear || sourceDoc?.seasonYear || createdYear,
+        description: sourceDoc?.description || '',
+        accessCode: override?.accessCode || sourceDoc?.accessCode || crypto.randomBytes(3).toString('hex').toUpperCase(),
+        selectionMode: sourceDoc?.selectionMode || sourceDoc?.config?.defaultSelectionMode || 'USER_CHOICE',
+        createdBy: sourceDoc?.createdBy || null,
+        status,
+        seasonPhase,
+        isDefaultLegacy: isLegacyS1,
+        usesLegacyCollections: isLegacyS1,
+        previousSeasonId: sourceDoc?.previousTournamentId || null,
+        nextSeasonId: sourceDoc?.nextTournamentId || null,
+        isPlayingXILocked: Boolean(sourceDoc?.isPlayingXILocked),
+        isCaptaincyLocked: Boolean(sourceDoc?.isCaptaincyLocked),
+        currentWeek: Number(sourceDoc?.currentWeek || 1),
+        weekStartTime: sourceDoc?.weekStartTime || null,
+        weekData: sourceDoc?.weekData || [],
+        retentionLocked: Boolean(sourceDoc?.retentionLocked),
+        retentionConversionAppliedAt: sourceDoc?.retentionConversionAppliedAt || null,
+        rtmLockSummaries: sourceDoc?.rtmLockSummaries || [],
+        retentionConfig: sourceDoc?.retentionConfig || { maxRetentions: null, baseRtmCards: null, pricingMode: null, predefinedSlotPrices: [] },
+        schedules: sourceDoc?.schedules || {},
+        announcements: sourceDoc?.announcements || [],
+        phaseUpdatedAt: sourceDoc?.phaseUpdatedAt || null,
+        phaseUpdatedBy: sourceDoc?.phaseUpdatedBy || null,
+        phaseHistory: sourceDoc?.phaseHistory || [],
+        endedAt,
+        endedBy,
+        allowedUserIds: sourceDoc?.allowedUserIds || [],
+        auditLog: sourceDoc?.auditLog || [],
+        createdAt: sourceDoc?.createdAt || new Date(),
+        updatedAt: new Date()
+    };
+
+    if (sourceDoc?.auctionConfig) {
+        seasonDoc.auctionConfig = sourceDoc.auctionConfig;
+    }
+    return seasonDoc;
+}
+
+async function getCollectionIndexesSafe(col) {
+    if (typeof col.indexes === 'function') {
+        return await col.indexes();
+    }
+    if (typeof col.listIndexes === 'function') {
+        const res = await col.listIndexes();
+        return typeof res?.toArray === 'function' ? await res.toArray() : res;
+    }
+    return [];
+}
+
+function stableJson(val) {
+    if (val === null || typeof val !== 'object') return JSON.stringify(val);
+    if (Array.isArray(val)) return `[${val.map(stableJson).join(',')}]`;
+    const keys = Object.keys(val).sort();
+    return `{${keys.map(k => `${JSON.stringify(k)}:${stableJson(val[k])}`).join(',')}}`;
+}
+
+/**
+ * Collects positive database evidence for any already-converted parent tournament
+ * (`isParentTournament: true`) that currently has 0 child `Season` documents,
+ * plus any existing `Season`s whose records still lack `seasonId`.
+ * NEVER associates empty parent tournaments with legacy data without positive evidence.
+ */
+export async function collectParentRecoveryEvidence(
+    db,
+    parentDocs = [],
+    existingSeasons = [],
+    existingState = null,
+    groupingOverrides = null
+) {
+    const seasonsByParent = new Map();
+    const seasonById = new Map();
+    for (const s of existingSeasons) {
+        seasonById.set(String(s._id), s);
+        const pid = String(s.tournamentId);
+        if (!seasonsByParent.has(pid)) seasonsByParent.set(pid, []);
+        seasonsByParent.get(pid).push(s);
+    }
+
+    const emptyParents = parentDocs.filter(p => (seasonsByParent.get(String(p._id))?.length || 0) === 0);
+    const byParentId = {};
+    const orphanSeasonBackfills = [];
+    let hasUnbackfilledRecords = false;
+
+    const allTuDocs = await db.collection('tournamentusers').find({}).toArray();
+    const scopedByCol = new Map();
+    for (const colName of SEASON_SCOPED_COLLECTIONS) {
+        scopedByCol.set(colName, await db.collection(colName).find({}).toArray());
+    }
+    const flatBackups = await db.collection('legacy_flat_tournaments_backup').find({}).toArray();
+    const legacyTeamsCount = (await db.collection('teams').find({}).toArray()).length;
+    const legacyPlayersCount = (await db.collection('players').find({}).toArray()).length;
+    const legacyAuctionCount = (await db.collection('auctionstates').find({}).toArray()).length;
+    const legacyTradesCount = (await db.collection('trades').find({}).toArray()).length;
+    const hasLegacyCollections = (legacyTeamsCount + legacyPlayersCount + legacyAuctionCount + legacyTradesCount) > 0;
+
+    // Detect existing seasons whose legacy flat refs still lack seasonId
+    for (const s of existingSeasons) {
+        const sidStr = String(s._id);
+        const missingTu = allTuDocs.some(tu => String(tu.tournament) === sidStr && !tu.seasonId);
+        let missingScoped = false;
+        for (const docs of scopedByCol.values()) {
+            if (docs.some(d => String(d.tournamentId) === sidStr && !d.seasonId)) {
+                missingScoped = true;
+                break;
+            }
+        }
+        if (missingTu || missingScoped) {
+            hasUnbackfilledRecords = true;
+            orphanSeasonBackfills.push({
+                oldFlatTournamentId: s._id,
+                seasonId: s._id,
+                parentTournamentId: s.tournamentId,
+                seasonNumber: Number(s.seasonNumber || 1)
+            });
+        }
+    }
+
+    const stateBackfills = Array.isArray(existingState?.childBackfills) ? existingState.childBackfills : [];
+    const backupById = new Map(flatBackups.map(b => [String(b._id), b]));
+
+    const positiveParentCandidates = [];
+
+    for (const p of emptyParents) {
+        const pidStr = String(p._id);
+        const override = groupingOverrides?.[pidStr] || null;
+        const explicitOverride = Boolean(
+            override && (override.recoverMissingSeason === true || override.seasonNumber !== undefined || override.isDefaultLegacy === true)
+        );
+
+        const matchingTu = allTuDocs.filter(
+            tu => String(tu.tournament) === pidStr && (!tu.seasonId || !seasonById.has(String(tu.seasonId)))
+        );
+        const matchingScoped = [];
+        for (const [colName, docs] of scopedByCol.entries()) {
+            for (const d of docs) {
+                if (String(d.tournamentId) === pidStr && (!d.seasonId || !seasonById.has(String(d.seasonId)))) {
+                    matchingScoped.push({ colName, doc: d });
+                }
+            }
+        }
+
+        const stateBf = stateBackfills.find(
+            bf => String(bf.parentTournamentId) === pidStr && !seasonById.has(String(bf.seasonId))
+        ) || null;
+
+        let backupDoc = backupById.get(pidStr) || null;
+        if (!backupDoc && stateBf?.recoveryBackupId) {
+            backupDoc = backupById.get(String(stateBf.recoveryBackupId)) || null;
+        }
+        if (!backupDoc && stateBf?.oldFlatTournamentId) {
+            backupDoc = backupById.get(String(stateBf.oldFlatTournamentId)) || null;
+        }
+        if (!backupDoc && Array.isArray(p.auditLog)) {
+            for (const entry of p.auditLog) {
+                if (Array.isArray(entry?.affectedIds)) {
+                    const hit = entry.affectedIds.find(aid => backupById.has(String(aid)));
+                    if (hit) {
+                        backupDoc = backupById.get(String(hit)) || null;
+                        break;
+                    }
+                }
+            }
+        }
+
+        const hasDbEvidence = matchingTu.length > 0 || matchingScoped.length > 0 || Boolean(stateBf) || Boolean(backupDoc);
+        const hasPositiveEvidence = explicitOverride || hasDbEvidence;
+
+        const evidenceReasons = [];
+        if (explicitOverride) evidenceReasons.push('EXPLICIT_OVERRIDE');
+        if (matchingTu.length > 0) evidenceReasons.push(`TOURNAMENT_USERS(${matchingTu.length})`);
+        if (matchingScoped.length > 0) evidenceReasons.push(`SEASON_SCOPED_RECORDS(${matchingScoped.length})`);
+        if (stateBf) evidenceReasons.push('MIGRATION_STATE_BACKFILL');
+        if (backupDoc) evidenceReasons.push('FLAT_TOURNAMENT_BACKUP');
+
+        const preferredSeasonId = stateBf?.seasonId
+            || (backupDoc && String(backupDoc._id) !== pidStr ? backupDoc._id : null);
+
+        const entry = {
+            parentId: p._id,
+            hasPositiveEvidence,
+            evidenceReasons,
+            matchingTuCount: matchingTu.length,
+            matchingScopedCount: matchingScoped.length,
+            backupDoc,
+            stateBackfill: stateBf,
+            preferredSeasonId,
+            override,
+            hasUnbackfilledRecords: matchingTu.some(tu => !tu.seasonId) || matchingScoped.some(m => !m.doc.seasonId),
+            soleHistoricalLegacyClaim: false
+        };
+
+        byParentId[pidStr] = entry;
+        if (hasPositiveEvidence) {
+            positiveParentCandidates.push(entry);
+            if (entry.hasUnbackfilledRecords) hasUnbackfilledRecords = true;
+        }
+    }
+
+    // Mark soleHistoricalLegacyClaim ONLY when legacy singleton data exists, no Season owns it yet,
+    // and exactly ONE empty parent with positive non-scoped DB evidence has a non-conflicting legacy claim
+    const legacyAlreadyOwned = existingSeasons.some(s => s.isDefaultLegacy === true || s.usesLegacyCollections === true);
+    if (hasLegacyCollections && !legacyAlreadyOwned) {
+        const legacyCandidates = positiveParentCandidates.filter(c =>
+            c.override?.isDefaultLegacy !== false &&
+            (!c.backupDoc || c.backupDoc.isDefaultLegacy !== false) &&
+            c.matchingScopedCount === 0
+        );
+        if (legacyCandidates.length === 1) {
+            legacyCandidates[0].soleHistoricalLegacyClaim = true;
+        }
+    }
+
+    return {
+        byParentId,
+        orphanSeasonBackfills,
+        hasUnbackfilledRecords,
+        hasLegacyCollections
+    };
+}
+
 /**
  * Pure deterministic planner: groups legacy flat tournament documents into
  * Parent Tournaments + Child Seasons without mutating inputs.
- * Optional `groupingOverrides` (explicit `{ [flatId]: { parentKey, parentName, seasonNumber } }`)
- * allows admin-approved grouping of unlinked editions without guessing by name.
+ * Also plans safe missing-season recovery ONLY for already-converted Parent Tournaments
+ * that have positive evidence in `recoveryEvidence` or `groupingOverrides`.
  */
 export function planHierarchyMigration(
     flatDocs = [],
     existingParentTournaments = [],
     existingSeasons = [],
-    groupingOverrides = null
+    groupingOverrides = null,
+    recoveryEvidence = null
 ) {
     const byId = new Map(flatDocs.map(d => [String(d._id), d]));
     const existingSeasonById = new Map(existingSeasons.map(s => [String(s._id), s]));
@@ -253,52 +513,34 @@ export function planHierarchyMigration(
                 seasonNum = Number(existingSeason.seasonNumber);
             }
 
+            const overrideForDoc = groupingOverrides?.[String(oldDoc._id)] || null;
             let isLegacyS1 = false;
-            if (oldDoc.isDefaultLegacy === true) {
+            if (oldDoc.isDefaultLegacy === true || overrideForDoc?.isDefaultLegacy === true) {
                 isLegacyS1 = true;
                 legacyAssigned = true;
-            } else if (!hasExplicitLegacy && !legacyAssigned && oldDoc.isDefaultLegacy !== false && seasonNum === 1 && !oldDoc.retentionConfig?.pricingMode) {
+            } else if (
+                !hasExplicitLegacy &&
+                !legacyAssigned &&
+                oldDoc.isDefaultLegacy !== false &&
+                overrideForDoc?.isDefaultLegacy !== false &&
+                seasonNum === 1 &&
+                !oldDoc.retentionConfig?.pricingMode
+            ) {
                 isLegacyS1 = true;
                 legacyAssigned = true;
             }
 
-            const seasonDoc = {
-                _id: oldDoc._id,
-                tournamentId: parentId,
-                seasonNumber: seasonNum,
-                seasonName: oldDoc.seasonName || `Season ${seasonNum}`,
-                seasonYear: oldDoc.createdAt ? new Date(oldDoc.createdAt).getFullYear() : new Date().getFullYear(),
-                description: oldDoc.description || '',
-                accessCode: oldDoc.accessCode || crypto.randomBytes(3).toString('hex').toUpperCase(),
-                selectionMode: oldDoc.selectionMode || 'USER_CHOICE',
-                createdBy: oldDoc.createdBy || null,
-                status: oldDoc.status || 'OPEN',
-                seasonPhase: oldDoc.seasonPhase || (oldDoc.status === 'CLOSED' ? 'SEASON_ENDED' : 'NOT_STARTED'),
-                isDefaultLegacy: isLegacyS1,
-                usesLegacyCollections: isLegacyS1,
-                previousSeasonId: oldDoc.previousTournamentId || null,
-                nextSeasonId: oldDoc.nextTournamentId || null,
-                isPlayingXILocked: Boolean(oldDoc.isPlayingXILocked),
-                isCaptaincyLocked: Boolean(oldDoc.isCaptaincyLocked),
-                currentWeek: Number(oldDoc.currentWeek || 1),
-                weekStartTime: oldDoc.weekStartTime || null,
-                weekData: oldDoc.weekData || [],
-                retentionLocked: Boolean(oldDoc.retentionLocked),
-                retentionConversionAppliedAt: oldDoc.retentionConversionAppliedAt || null,
-                rtmLockSummaries: oldDoc.rtmLockSummaries || [],
-                retentionConfig: oldDoc.retentionConfig || { maxRetentions: null, baseRtmCards: null, pricingMode: null, predefinedSlotPrices: [] },
-                schedules: oldDoc.schedules || {},
-                announcements: oldDoc.announcements || [],
-                phaseUpdatedAt: oldDoc.phaseUpdatedAt || null,
-                phaseUpdatedBy: oldDoc.phaseUpdatedBy || null,
-                phaseHistory: oldDoc.phaseHistory || [],
-                endedAt: oldDoc.endedAt || null,
-                endedBy: oldDoc.endedBy || null,
-                allowedUserIds: oldDoc.allowedUserIds || [],
-                auditLog: oldDoc.auditLog || [],
-                createdAt: oldDoc.createdAt || new Date(),
-                updatedAt: new Date()
-            };
+            const { status, seasonPhase, endedAt, endedBy } = resolveHistoricalStatusAndPhase(oldDoc, overrideForDoc);
+            const seasonDoc = buildSeasonDocFromSource(
+                { ...oldDoc, status, seasonPhase, endedAt, endedBy },
+                {
+                    seasonId: oldDoc._id,
+                    parentId,
+                    seasonNum,
+                    isLegacyS1,
+                    override: overrideForDoc
+                }
+            );
 
             if (!existingSeason) {
                 seasonInserts.push(seasonDoc);
@@ -313,7 +555,98 @@ export function planHierarchyMigration(
         }
     }
 
-    return { parentInserts, seasonInserts, childBackfills, conflicts };
+    // Safely recover missing Child Season 1 ONLY for already-converted Parent Tournaments with positive evidence
+    const unlinkedEmptyParentIds = [];
+    const recoveredParentIds = [];
+    const seasonsByParent = new Map();
+    for (const s of [...existingSeasons, ...seasonInserts]) {
+        const pid = String(s.tournamentId);
+        if (!seasonsByParent.has(pid)) seasonsByParent.set(pid, []);
+        seasonsByParent.get(pid).push(s);
+    }
+
+    for (const parentDoc of existingParentTournaments) {
+        const pidStr = String(parentDoc._id);
+        if ((seasonsByParent.get(pidStr)?.length || 0) > 0) continue;
+
+        const ev = recoveryEvidence?.byParentId?.[pidStr] || null;
+        const override = groupingOverrides?.[pidStr] || ev?.override || null;
+        const hasPositive = Boolean(
+            ev?.hasPositiveEvidence ||
+            (override && (override.recoverMissingSeason === true || override.seasonNumber !== undefined || override.isDefaultLegacy === true))
+        );
+
+        if (!hasPositive) {
+            unlinkedEmptyParentIds.push(parentDoc._id);
+            continue;
+        }
+
+        const existingLegacyOwner = existingSeasons.find(s => s.isDefaultLegacy === true || s.usesLegacyCollections === true)
+            || seasonInserts.find(s => s.isDefaultLegacy === true || s.usesLegacyCollections === true);
+        if (override?.isDefaultLegacy === true && existingLegacyOwner && !sameId(existingLegacyOwner.tournamentId, parentDoc._id)) {
+            conflicts.push(
+                `Cannot mark recovered Season for parent ${parentDoc._id} (${parentDoc.name}) as isDefaultLegacy because Season ${existingLegacyOwner._id} already owns legacy status`
+            );
+            continue;
+        }
+
+        let isLegacyS1 = false;
+        if (!existingLegacyOwner && !legacyAssigned) {
+            if (override?.isDefaultLegacy === true || ev?.backupDoc?.isDefaultLegacy === true || ev?.soleHistoricalLegacyClaim === true) {
+                isLegacyS1 = true;
+                legacyAssigned = true;
+            }
+        }
+
+        const sourceDoc = ev?.backupDoc || parentDoc;
+        const seasonNum = Number(override?.seasonNumber ?? ev?.backupDoc?.season ?? 1);
+        const seasonId = ev?.preferredSeasonId || new mongoose.Types.ObjectId();
+
+        // Check existing Season collision by ID or (tournamentId, seasonNumber)
+        if (existingSeasonById.has(String(seasonId))) {
+            continue;
+        }
+
+        const seasonDoc = buildSeasonDocFromSource(sourceDoc, {
+            seasonId,
+            parentId: parentDoc._id,
+            seasonNum,
+            isLegacyS1,
+            override: {
+                seasonName: override?.seasonName || ev?.backupDoc?.seasonName || `${parentDoc.name} Season ${seasonNum}`,
+                ...override
+            }
+        });
+
+        seasonInserts.push(seasonDoc);
+        recoveredParentIds.push(parentDoc._id);
+        childBackfills.push({
+            oldFlatTournamentId: parentDoc._id,
+            seasonId,
+            parentTournamentId: parentDoc._id,
+            seasonNumber: seasonNum,
+            isParentRecovery: true,
+            ...(ev?.backupDoc ? { recoveryBackupId: ev.backupDoc._id } : {})
+        });
+    }
+
+    // Append orphan backfills for already-created seasons whose old flat ID still needs seasonId backfill
+    if (Array.isArray(recoveryEvidence?.orphanSeasonBackfills)) {
+        for (const ob of recoveryEvidence.orphanSeasonBackfills) {
+            if (!childBackfills.some(bf => String(bf.seasonId) === String(ob.seasonId))) {
+                childBackfills.push(ob);
+            }
+        }
+    }
+
+    return {
+        parentInserts,
+        seasonInserts,
+        childBackfills,
+        conflicts,
+        recoveredParentIds,
+        unlinkedEmptyParentIds
+    };
 }
 
 function validateBackupMatchesRaw(existingBackup, rawDoc) {
@@ -353,9 +686,22 @@ export async function executeHierarchyMigration({
     const flatDocs = allTourDocs.filter(d => d.isParentTournament !== true);
     const parentDocs = allTourDocs.filter(d => d.isParentTournament === true);
     const existingSeasons = await seasonsCol.find({}).toArray();
-
-    const plan = planHierarchyMigration(flatDocs, parentDocs, existingSeasons, groupingOverrides);
     const existingState = await stateCol.findOne({ _id: MIGRATION_STATE_ID });
+    const recoveryEvidence = await collectParentRecoveryEvidence(
+        db,
+        parentDocs,
+        existingSeasons,
+        existingState,
+        groupingOverrides
+    );
+
+    const plan = planHierarchyMigration(
+        flatDocs,
+        parentDocs,
+        existingSeasons,
+        groupingOverrides,
+        recoveryEvidence
+    );
 
     if (plan.conflicts.length > 0) {
         throw new Error(`Migration conflict detected: ${plan.conflicts.join('; ')}`);
@@ -371,8 +717,11 @@ export async function executeHierarchyMigration({
         }
     }
 
+    const recoveredParentsCount = plan.recoveredParentIds?.length || 0;
+    const unlinkedEmptyParentsCount = plan.unlinkedEmptyParentIds?.length || 0;
+
     logger.log(
-        `[Migration Plan] flatDocs=${flatDocs.length}, newParents=${plan.parentInserts.length}, newSeasons=${plan.seasonInserts.length}, backfills=${plan.childBackfills.length}, priorState=${existingState?.stage || 'NONE'}`
+        `[Migration Plan] flatDocs=${flatDocs.length}, newParents=${plan.parentInserts.length}, newSeasons=${plan.seasonInserts.length}, recoveredParents=${recoveredParentsCount}, unlinkedEmptyParents=${unlinkedEmptyParentsCount}, backfills=${plan.childBackfills.length}, priorState=${existingState?.stage || 'NONE'}`
     );
 
     if (!execute) {
@@ -393,14 +742,44 @@ export async function executeHierarchyMigration({
             ? flatDocs.map(d => d._id)
             : (existingState?.flatIds || []);
 
+    const nothingPending =
+        flatDocs.length === 0 &&
+        plan.parentInserts.length === 0 &&
+        plan.seasonInserts.length === 0 &&
+        !recoveryEvidence.hasUnbackfilledRecords;
+
+    if (existingState?.stage === 'COMPLETED' && nothingPending && stopAfterStage === null && stopAfterCreateIndexCount === null && stopAfterDropIndexCount === null) {
+        logger.log('[Migration] Already COMPLETED with no pending work; nothing to do.');
+        return { executed: false, stage: 'COMPLETED', idempotent: true, plan, droppedIndexes: [] };
+    }
+
+    const inMiddleResume = existingState && ['STAGE_1_DONE', 'STAGE_2_NEW_INDEXES_DONE', 'STAGE_3_OLD_INDEXES_DROPPED'].includes(existingState.stage);
+    const needsStage1 =
+        !inMiddleResume ||
+        plan.parentInserts.length > 0 ||
+        plan.seasonInserts.length > 0 ||
+        recoveryEvidence.hasUnbackfilledRecords;
+
     // ── STAGE 1 (Transaction): Backup + Seed Parents/Seasons + Backfill ONLY seasonId ──
-    if (!existingState || existingState.stage === 'FAILED' || flatDocs.length > 0) {
+    if (needsStage1) {
         const session1 = await startSession();
         try {
             await session1.withTransaction(async () => {
                 if (flatDocs.length > 0) {
                     for (const raw of flatDocs) {
                         await backupCol.updateOne({ _id: raw._id }, { $setOnInsert: raw }, { upsert: true, session: session1 });
+                    }
+                }
+                for (const bf of activeBackfills) {
+                    if (bf.isParentRecovery) {
+                        const parentSnap = parentDocs.find(p => sameId(p._id, bf.parentTournamentId));
+                        if (parentSnap) {
+                            await backupCol.updateOne(
+                                { _id: parentSnap._id },
+                                { $setOnInsert: parentSnap },
+                                { upsert: true, session: session1 }
+                            );
+                        }
                     }
                 }
 
@@ -496,54 +875,82 @@ export async function executeHierarchyMigration({
         }
     }
 
+    const stageAfter1 = needsStage1 ? 'STAGE_1_DONE' : existingState.stage;
+
     if (stopAfterStage === 1) {
         return { executed: true, stage: 'STAGE_1_DONE', plan };
     }
 
     // ── STAGE 2 (Additive DDL, outside txn): Create new seasonId-scoped indexes ──
+    const needsStage2 = !['STAGE_2_NEW_INDEXES_DONE', 'STAGE_3_OLD_INDEXES_DROPPED'].includes(stageAfter1) || needsStage1;
     let createdIdxCount = 0;
-    for (const spec of REPLACEMENT_INDEX_SPECS) {
-        await db.collection(spec.collection).createIndex(spec.keys, spec.options);
-        createdIdxCount += 1;
-        if (stopAfterCreateIndexCount !== null && createdIdxCount >= stopAfterCreateIndexCount) {
-            throw new Error(`Simulated crash after creating ${createdIdxCount} replacement index(es).`);
+    if (needsStage2) {
+        for (const spec of REPLACEMENT_INDEX_SPECS) {
+            const col = db.collection(spec.collection);
+            try {
+                await col.createIndex(spec.keys, spec.options);
+            } catch (idxErr) {
+                const isSpecConflict = idxErr?.code === 85 || idxErr?.code === 86 || /Index(?:Options|KeySpecs)Conflict/i.test(String(idxErr?.message));
+                if (isSpecConflict && spec.options?.partialFilterExpression && spec.collection === 'seasonplayers') {
+                    const existingIndexes = await getCollectionIndexesSafe(col);
+                    const matchingKeyIdx = existingIndexes.find(ix =>
+                        stableJson(ix.key) === stableJson(spec.keys) && !ix.partialFilterExpression
+                    );
+                    if (matchingKeyIdx) {
+                        await col.dropIndex(matchingKeyIdx.name);
+                        await col.createIndex(spec.keys, spec.options);
+                    } else {
+                        throw idxErr;
+                    }
+                } else {
+                    throw idxErr;
+                }
+            }
+            createdIdxCount += 1;
+            if (stopAfterCreateIndexCount !== null && createdIdxCount >= stopAfterCreateIndexCount) {
+                throw new Error(`Simulated crash after creating ${createdIdxCount} replacement index(es).`);
+            }
         }
+        await stateCol.updateOne(
+            { _id: MIGRATION_STATE_ID },
+            { $set: { stage: 'STAGE_2_NEW_INDEXES_DONE', updatedAt: new Date() } },
+            { upsert: true }
+        );
     }
-    await stateCol.updateOne(
-        { _id: MIGRATION_STATE_ID },
-        { $set: { stage: 'STAGE_2_NEW_INDEXES_DONE', updatedAt: new Date() } },
-        { upsert: true }
-    );
 
     if (stopAfterStage === 2) {
         return { executed: true, stage: 'STAGE_2_NEW_INDEXES_DONE', plan };
     }
 
     // ── STAGE 3 (Targeted DDL, outside txn): Drop ONLY the 7 obsolete flat unique indexes + add post-drop non-unique indexes ──
+    const stageAfter2 = needsStage2 ? 'STAGE_2_NEW_INDEXES_DONE' : stageAfter1;
+    const needsStage3 = stageAfter2 !== 'STAGE_3_OLD_INDEXES_DROPPED';
     const droppedIndexes = [];
-    let droppedAttemptCount = 0;
-    for (const [colName, idxName] of OBSOLETE_FLAT_UNIQUE_INDEXES) {
-        try {
-            await db.collection(colName).dropIndex(idxName);
-            droppedIndexes.push(`${colName}.${idxName}`);
-            logger.log(`[Index] Dropped superseded index ${colName}.${idxName}`);
-        } catch {
-            // Index or namespace may already be absent
+    if (needsStage3) {
+        let droppedAttemptCount = 0;
+        for (const [colName, idxName] of OBSOLETE_FLAT_UNIQUE_INDEXES) {
+            try {
+                await db.collection(colName).dropIndex(idxName);
+                droppedIndexes.push(`${colName}.${idxName}`);
+                logger.log(`[Index] Dropped superseded index ${colName}.${idxName}`);
+            } catch {
+                // Index or namespace may already be absent
+            }
+            droppedAttemptCount += 1;
+            if (stopAfterDropIndexCount !== null && droppedAttemptCount >= stopAfterDropIndexCount) {
+                throw new Error(`Simulated crash after processing ${droppedAttemptCount} obsolete index drop(s).`);
+            }
         }
-        droppedAttemptCount += 1;
-        if (stopAfterDropIndexCount !== null && droppedAttemptCount >= stopAfterDropIndexCount) {
-            throw new Error(`Simulated crash after processing ${droppedAttemptCount} obsolete index drop(s).`);
+        for (const spec of POST_DROP_INDEX_SPECS) {
+            await db.collection(spec.collection).createIndex(spec.keys, spec.options);
         }
-    }
-    for (const spec of POST_DROP_INDEX_SPECS) {
-        await db.collection(spec.collection).createIndex(spec.keys, spec.options);
-    }
 
-    await stateCol.updateOne(
-        { _id: MIGRATION_STATE_ID },
-        { $set: { stage: 'STAGE_3_OLD_INDEXES_DROPPED', droppedIndexes, updatedAt: new Date() } },
-        { upsert: true }
-    );
+        await stateCol.updateOne(
+            { _id: MIGRATION_STATE_ID },
+            { $set: { stage: 'STAGE_3_OLD_INDEXES_DROPPED', droppedIndexes, updatedAt: new Date() } },
+            { upsert: true }
+        );
+    }
 
     if (stopAfterStage === 3) {
         return { executed: true, stage: 'STAGE_3_OLD_INDEXES_DROPPED', plan, droppedIndexes };

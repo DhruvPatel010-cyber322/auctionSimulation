@@ -41,6 +41,7 @@ import {
 
 export const CONFLICTING_REPLACEMENT_INDEXES = [
     ['seasonteams', 'seasonId_1_code_1'],
+    ['seasonplayers', 'seasonId_1_globalPlayerId_1'],
     ['seasonplayers', 'seasonId_1_masterPlayerId_1'],
     ['seasonauctionstates', 'seasonId_1'],
     ['seasonuserinteractions', 'userId_1_seasonId_1'],
@@ -182,7 +183,8 @@ export async function executeHierarchyRollback({
 
     const childBackfills = Array.isArray(stateDoc.childBackfills) ? stateDoc.childBackfills : [];
     const flatIds = Array.isArray(stateDoc.flatIds) ? stateDoc.flatIds : [];
-    if (flatIds.length === 0 || childBackfills.length === 0) {
+    const hasParentRecovery = childBackfills.some(bf => bf.isParentRecovery);
+    if ((flatIds.length === 0 && !hasParentRecovery) || childBackfills.length === 0) {
         throw new Error('Rollback aborted: migration state is missing flatIds or childBackfills.');
     }
 
@@ -197,7 +199,13 @@ export async function executeHierarchyRollback({
     }
 
     const seasonIds = childBackfills.map(bf => bf.seasonId);
+    const recoveredParentIds = new Set(
+        childBackfills.filter(bf => bf.isParentRecovery).map(bf => String(bf.parentTournamentId))
+    );
     const parentIds = [...new Set(childBackfills.map(bf => bf.parentTournamentId).filter(Boolean))];
+    const newlyCreatedParentIds = parentIds.filter(pid => !recoveredParentIds.has(String(pid)));
+    const trueFlatIds = flatIds.filter(fid => !recoveredParentIds.has(String(fid)));
+    const trueFlatBackupDocs = flatBackupDocs.filter(doc => !recoveredParentIds.has(String(doc._id)));
     const oldFlatIds = [...new Set(childBackfills.map(bf => bf.oldFlatTournamentId).filter(Boolean))];
 
     // Verify all affected tournamentusers records have valid backups
@@ -248,7 +256,7 @@ export async function executeHierarchyRollback({
     }
 
     logger.log(
-        `[Rollback Plan] flatRestore=${flatBackupDocs.length}, parentDelete=${parentIds.length}, seasonDelete=${seasonIds.length}, membershipsRestore=${tuBackupMap.size}, scopedRestore=${scopedBackupMap.size}, priorStage=${stateDoc.stage}`
+        `[Rollback Plan] flatRestore=${trueFlatBackupDocs.length}, parentDelete=${newlyCreatedParentIds.length}, seasonDelete=${seasonIds.length}, membershipsRestore=${tuBackupMap.size}, scopedRestore=${scopedBackupMap.size}, priorStage=${stateDoc.stage}`
     );
 
     if (!execute) {
@@ -257,8 +265,8 @@ export async function executeHierarchyRollback({
             executed: false,
             stage: stateDoc.stage,
             plan: {
-                flatRestore: flatBackupDocs.length,
-                parentDelete: parentIds.length,
+                flatRestore: trueFlatBackupDocs.length,
+                parentDelete: newlyCreatedParentIds.length,
                 seasonDelete: seasonIds.length,
                 membershipsRestore: tuBackupMap.size,
                 scopedRestore: scopedBackupMap.size
@@ -306,7 +314,7 @@ export async function executeHierarchyRollback({
     const session2 = await startSession();
     try {
         await session2.withTransaction(async () => {
-            for (const rawDoc of flatBackupDocs) {
+            for (const rawDoc of trueFlatBackupDocs) {
                 await tournamentsCol.updateOne(
                     { _id: rawDoc._id },
                     { $setOnInsert: rawDoc },
@@ -314,9 +322,9 @@ export async function executeHierarchyRollback({
                 );
             }
 
-            if (parentIds.length > 0) {
+            if (newlyCreatedParentIds.length > 0) {
                 await tournamentsCol.deleteMany(
-                    { _id: { $in: parentIds }, isParentTournament: true },
+                    { _id: { $in: newlyCreatedParentIds }, isParentTournament: true },
                     { session: session2 }
                 );
             }
@@ -388,13 +396,15 @@ export async function executeHierarchyRollback({
     }
 
     // ── STAGE 4: Verify restoration before removing migration state & migration-created backups ──
-    for (const fid of flatIds) {
+    for (const fid of trueFlatIds) {
         const restored = await tournamentsCol.findOne({ _id: fid, isParentTournament: { $ne: true } });
         if (!restored) {
             throw new Error(`Rollback verification failed: flat tournament ${fid} not restored.`);
         }
     }
-    const remainingParents = await tournamentsCol.countDocuments({ _id: { $in: parentIds }, isParentTournament: true });
+    const remainingParents = newlyCreatedParentIds.length > 0
+        ? await tournamentsCol.countDocuments({ _id: { $in: newlyCreatedParentIds }, isParentTournament: true })
+        : 0;
     const remainingSeasons = await seasonsCol.countDocuments({ _id: { $in: seasonIds } });
     if (remainingParents > 0 || remainingSeasons > 0) {
         throw new Error(`Rollback verification failed: remaining parents=${remainingParents}, seasons=${remainingSeasons}.`);
@@ -404,7 +414,8 @@ export async function executeHierarchyRollback({
         throw new Error('Simulated crash before Rollback Stage 4 cleanup.');
     }
 
-    await flatBackupCol.deleteMany({ _id: { $in: flatIds } });
+    const backupDeleteIds = [...new Set([...flatIds, ...parentIds])];
+    await flatBackupCol.deleteMany({ _id: { $in: backupDeleteIds } });
     await tuBackupCol.deleteMany({ oldFlatTournamentId: { $in: oldFlatIds } });
     await scopedBackupCol.deleteMany({ oldFlatTournamentId: { $in: oldFlatIds } });
     await stateCol.deleteOne({ _id: MIGRATION_STATE_ID });
