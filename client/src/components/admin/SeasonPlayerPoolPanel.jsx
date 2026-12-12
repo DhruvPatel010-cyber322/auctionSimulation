@@ -1,11 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
-    Users,
     Plus,
     Trash2,
     Search,
-    Lock,
     CheckCircle2,
     AlertTriangle,
     RefreshCw,
@@ -33,7 +31,6 @@ const SeasonPlayerPoolPanel = ({ seasonId, onPoolChanged }) => {
     const [feedback, setFeedback] = useState(null);
     const [statusFilter, setStatusFilter] = useState('ALL');
 
-    // Add from Global Master modal state
     const [showPickerModal, setShowPickerModal] = useState(false);
     const [globalCatalog, setGlobalCatalog] = useState([]);
     const [globalStats, setGlobalStats] = useState(null);
@@ -45,7 +42,6 @@ const SeasonPlayerPoolPanel = ({ seasonId, onPoolChanged }) => {
     const [selectedIds, setSelectedIds] = useState(new Set());
     const [addingPlayers, setAddingPlayers] = useState(false);
 
-    // Edit season-specific base price modal / remove confirm
     const [editingPlayer, setEditingPlayer] = useState(null);
     const [editBasePrice, setEditBasePrice] = useState('');
     const [editSet, setEditSet] = useState('');
@@ -243,18 +239,17 @@ const SeasonPlayerPoolPanel = ({ seasonId, onPoolChanged }) => {
                         <img
                             src={row.image}
                             alt={row.name}
-                            className="w-8 h-8 rounded-lg object-cover border border-white/10"
+                            className="w-8 h-8 rounded-lg object-cover border border-[#E2E8F0]"
                         />
                     ) : (
-                        <div className="w-8 h-8 rounded-lg bg-admin-navy border border-white/10 flex items-center justify-center text-[10px] font-bold text-admin-green">
+                        <div className="w-8 h-8 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] flex items-center justify-center text-xs font-semibold text-[#059669]">
                             {String(row.name || 'P').slice(0, 2).toUpperCase()}
                         </div>
                     )}
                     <div>
-                        <p className="text-xs font-bold text-white">{row.name}</p>
-                        <p className="text-[11px] text-slate-400">
-                            {row.country} • {row.role}
-                            {row.globalPlayerCode ? ` • ${row.globalPlayerCode}` : ''}
+                        <p className="font-medium text-[#111827]">{row.name}</p>
+                        <p className="text-xs text-[#64748B]">
+                            {row.country} · {row.role}
                         </p>
                     </div>
                 </div>
@@ -282,10 +277,10 @@ const SeasonPlayerPoolPanel = ({ seasonId, onPoolChanged }) => {
             key: 'basePrice',
             label: 'Season Base / Set',
             render: (row) => (
-                <span className="text-xs text-slate-200 tabular-nums">
-                    ₹{Number(row.basePrice || 0).toFixed(2)} Cr • Set {row.set ?? 1}
+                <span className="text-sm text-[#111827] tabular-nums">
+                    ₹{Number(row.basePrice || 0).toFixed(2)} Cr · Set {row.set ?? 1}
                     {row.seasonBasePrice !== null && row.seasonBasePrice !== undefined && (
-                        <span className="ml-1 text-[10px] text-amber-300">(Override)</span>
+                        <span className="ml-1.5 text-xs text-[#D97706]">(Override)</span>
                     )}
                 </span>
             )
@@ -308,10 +303,10 @@ const SeasonPlayerPoolPanel = ({ seasonId, onPoolChanged }) => {
                             handleToggleEligibility(row);
                         }}
                         className={cn(
-                            'px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors disabled:opacity-60',
+                            'px-2.5 py-1 rounded-md text-xs font-medium border transition-colors disabled:opacity-60',
                             row.auctionEligible !== false
-                                ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
-                                : 'bg-slate-600/20 border-white/10 text-slate-400'
+                                ? 'bg-emerald-50 border-emerald-200 text-[#059669]'
+                                : 'bg-slate-100 border-[#E2E8F0] text-[#64748B]'
                         )}
                     >
                         {row.auctionEligible !== false ? 'Eligible' : 'Held Back'}
@@ -321,11 +316,11 @@ const SeasonPlayerPoolPanel = ({ seasonId, onPoolChanged }) => {
         },
         {
             key: 'actions',
-            label: 'Manage',
+            label: '',
             align: 'right',
             render: (row) => {
                 if (poolData?.isLegacySeasonOne || poolData?.isClosedOrArchived) {
-                    return <span className="text-[11px] text-slate-500">Locked</span>;
+                    return <span className="text-xs text-[#64748B]">Locked</span>;
                 }
                 const canEditOverrides = ['AVAILABLE', 'UNSOLD'].includes(row.status || 'AVAILABLE') && !row.isRetained;
                 const canRemove = poolData?.canRemovePlayers && (row.status || 'AVAILABLE') === 'AVAILABLE' && !row.isRetained;
@@ -348,7 +343,7 @@ const SeasonPlayerPoolPanel = ({ seasonId, onPoolChanged }) => {
                                             : ''
                                     );
                                 }}
-                                className="px-2 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-semibold text-slate-200"
+                                className="px-2.5 py-1 rounded-lg bg-white hover:bg-[#F8FAFC] border border-[#E2E8F0] text-xs font-medium text-[#111827]"
                             >
                                 Price/Set
                             </button>
@@ -360,7 +355,7 @@ const SeasonPlayerPoolPanel = ({ seasonId, onPoolChanged }) => {
                                     e.stopPropagation();
                                     setRemovingPlayer(row);
                                 }}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-[11px] font-semibold text-red-300"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-red-50 border border-[#E2E8F0] hover:border-red-200 text-xs font-medium text-[#DC2626]"
                             >
                                 <Trash2 size={11} /> Remove
                             </button>
@@ -372,39 +367,31 @@ const SeasonPlayerPoolPanel = ({ seasonId, onPoolChanged }) => {
     ];
 
     return (
-        <div className="bg-admin-card border border-white/[0.08] rounded-2xl p-6 space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-4">
-                <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-admin-green/15 border border-admin-green/30 flex items-center justify-center text-admin-green">
-                        <Users size={18} />
+        <div className="space-y-4">
+            <div className="bg-white border border-[#E2E8F0] rounded-lg p-5 flex flex-wrap items-center justify-between gap-4">
+                <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="text-base font-semibold text-[#111827]">Season Player Pool</h3>
+                        <StatusBadge label={`${poolData?.totalPlayers ?? 0} Players`} variant="green" />
+                        {poolData?.isLegacySeasonOne && <StatusBadge label="Legacy S1 Read-Only" variant="gold" />}
                     </div>
-                    <div>
-                        <div className="flex flex-wrap items-center gap-2">
-                            <h3 className="text-base font-bold text-white">Season Player Pool</h3>
-                            <StatusBadge label={`${poolData?.totalPlayers ?? 0} Players`} variant="green" />
-                            {poolData?.isLegacySeasonOne && <StatusBadge label="Legacy S1 Read-Only" variant="gold" />}
-                            {poolData?.auctionStarted && !poolData?.isLegacySeasonOne && (
-                                <StatusBadge label="Auction Started — Removal Locked" variant="gold" />
-                            )}
-                        </div>
-                        <p className="text-xs text-slate-400">
-                            Season-specific instances referencing Global Player Master. Auction outcomes, points, and ownership stay strictly isolated to this season.
-                        </p>
-                    </div>
+                    <p className="text-xs text-[#64748B] mt-0.5">
+                        Season-isolated player list referencing Global Player Master.
+                    </p>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
                     <Link
                         to="/admin/players"
-                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-slate-200"
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white hover:bg-[#F8FAFC] border border-[#E2E8F0] text-xs font-medium text-[#111827]"
                     >
-                        <Globe size={14} /> Global Master
+                        <Globe size={14} className="text-[#64748B]" /> Global Master
                     </Link>
                     <button
                         type="button"
                         onClick={loadPool}
                         disabled={loading}
-                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-slate-200"
+                        className="p-2 rounded-lg bg-white hover:bg-[#F8FAFC] border border-[#E2E8F0] text-[#64748B]"
                     >
                         <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
                     </button>
@@ -412,7 +399,7 @@ const SeasonPlayerPoolPanel = ({ seasonId, onPoolChanged }) => {
                         <button
                             type="button"
                             onClick={openGlobalPicker}
-                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-admin-green hover:bg-emerald-400 text-slate-950 text-xs font-bold"
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#059669] hover:bg-[#047857] text-white text-xs font-medium"
                         >
                             <Plus size={14} /> Add from Global Master
                         </button>
@@ -421,7 +408,7 @@ const SeasonPlayerPoolPanel = ({ seasonId, onPoolChanged }) => {
             </div>
 
             {error && (
-                <div className="p-3 rounded-xl bg-red-500/15 border border-red-500/30 text-red-200 text-xs flex items-center gap-2">
+                <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-[#DC2626] text-xs flex items-center gap-2">
                     <AlertTriangle size={15} />
                     <span>{error}</span>
                 </div>
@@ -430,10 +417,10 @@ const SeasonPlayerPoolPanel = ({ seasonId, onPoolChanged }) => {
             {feedback && (
                 <div
                     className={cn(
-                        'p-3 rounded-xl border text-xs font-semibold flex items-center gap-2',
+                        'p-3 rounded-lg border text-xs font-medium flex items-center gap-2',
                         feedback.success
-                            ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-200'
-                            : 'bg-red-500/15 border-red-500/30 text-red-200'
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                            : 'bg-red-50 border-red-200 text-[#DC2626]'
                     )}
                 >
                     {feedback.success ? <CheckCircle2 size={15} /> : <AlertTriangle size={15} />}
@@ -441,33 +428,33 @@ const SeasonPlayerPoolPanel = ({ seasonId, onPoolChanged }) => {
                 </div>
             )}
 
-            {/* Status filter pills */}
-            <div className="flex flex-wrap items-center gap-2">
-                {['ALL', 'AVAILABLE', 'SOLD', 'RETAINED', 'UNSOLD'].map((st) => (
-                    <button
-                        key={st}
-                        type="button"
-                        onClick={() => setStatusFilter(st)}
-                        className={cn(
-                            'px-3 py-1 rounded-xl text-[11px] font-semibold border transition-colors',
-                            statusFilter === st
-                                ? 'bg-admin-green/15 border-admin-green/40 text-admin-green'
-                                : 'bg-admin-navy border-white/10 text-slate-400 hover:text-white'
-                        )}
-                    >
-                        {st} {st === 'ALL' ? `(${poolData?.totalPlayers ?? 0})` : `(${poolData?.statusCounts?.[st] ?? 0})`}
-                    </button>
-                ))}
-            </div>
-
             <DataTable
                 columns={columns}
                 data={displayedPlayers}
                 keyField="_id"
                 searchable
-                searchPlaceholder="Search players in this season pool..."
+                searchPlaceholder="Search players in season pool..."
                 searchKeys={['name', 'country', 'role', 'globalPlayerCode']}
                 loading={loading}
+                headerActions={
+                    <div className="flex flex-wrap items-center gap-1 bg-white border border-[#E2E8F0] rounded-lg p-0.5">
+                        {['ALL', 'AVAILABLE', 'SOLD', 'RETAINED', 'UNSOLD'].map((st) => (
+                            <button
+                                key={st}
+                                type="button"
+                                onClick={() => setStatusFilter(st)}
+                                className={cn(
+                                    'px-2 py-1 rounded-md text-xs font-medium transition-colors',
+                                    statusFilter === st
+                                        ? 'bg-[#059669] text-white'
+                                        : 'text-[#64748B] hover:text-[#111827]'
+                                )}
+                            >
+                                {st} {st === 'ALL' ? `(${poolData?.totalPlayers ?? 0})` : `(${poolData?.statusCounts?.[st] ?? 0})`}
+                            </button>
+                        ))}
+                    </div>
+                }
                 emptyTitle="No Players in Season Pool Yet"
                 emptyDescription={
                     poolData?.canAddPlayers
@@ -476,67 +463,59 @@ const SeasonPlayerPoolPanel = ({ seasonId, onPoolChanged }) => {
                 }
             />
 
-            {/* Add Players from Global Master Modal */}
             {showPickerModal && (
                 <div
-                    className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+                    className="fixed inset-0 z-50 bg-slate-900/45 flex items-center justify-center p-4"
                     role="dialog"
                     aria-modal="true"
                 >
-                    <div className="bg-admin-card border border-white/10 rounded-2xl max-w-4xl w-full p-6 shadow-2xl space-y-4 max-h-[88vh] flex flex-col">
-                        <div className="flex items-start justify-between gap-3 shrink-0">
+                    <div className="bg-white border border-[#E2E8F0] rounded-xl max-w-4xl w-full p-6 shadow-xl space-y-4 max-h-[88vh] flex flex-col">
+                        <div className="flex items-start justify-between gap-3 shrink-0 pb-3 border-b border-[#E2E8F0]">
                             <div>
-                                <p className="text-[11px] font-bold uppercase tracking-wider text-admin-green">
-                                    Global Player Master Selection
-                                </p>
-                                <h3 className="text-lg font-bold text-white">Add Players to Child Season Pool</h3>
+                                <h3 className="text-base font-semibold text-[#111827]">Add Players from Global Master</h3>
+                                <p className="text-xs text-[#64748B]">Select players to include in this season auction pool.</p>
                             </div>
                             <button
                                 type="button"
                                 onClick={() => setShowPickerModal(false)}
-                                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5"
+                                className="p-1.5 rounded-lg text-[#64748B] hover:text-[#111827] hover:bg-[#F8FAFC]"
                             >
                                 <XIcon size={16} />
                             </button>
                         </div>
 
-                        {/* Picker Filters */}
                         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
                             <div className="relative flex-1 min-w-[200px]">
-                                <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                                <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[#64748B]" />
                                 <input
                                     type="text"
                                     value={pickerSearch}
                                     onChange={(e) => setPickerSearch(e.target.value)}
                                     placeholder="Search global player name or GPM ID..."
-                                    className="w-full pl-9 pr-3 py-2 rounded-xl bg-admin-navy border border-white/10 text-xs text-white"
+                                    className="w-full h-9 pl-9 pr-3 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-sm text-[#111827]"
                                 />
                             </div>
                             <select
                                 value={pickerCountry}
                                 onChange={(e) => setPickerCountry(e.target.value)}
-                                className="px-3 py-2 rounded-xl bg-admin-navy border border-white/10 text-xs text-white"
+                                className="h-9 px-3 rounded-lg bg-white border border-[#E2E8F0] text-xs text-[#111827]"
                             >
                                 <option value="ALL">All Countries</option>
                                 {(globalStats?.countries || []).map((c) => (
-                                    <option key={c} value={c}>
-                                        {c}
-                                    </option>
+                                    <option key={c} value={c}>{c}</option>
                                 ))}
                             </select>
                             <select
                                 value={pickerRole}
                                 onChange={(e) => setPickerRole(e.target.value)}
-                                className="px-3 py-2 rounded-xl bg-admin-navy border border-white/10 text-xs text-white"
+                                className="h-9 px-3 rounded-lg bg-white border border-[#E2E8F0] text-xs text-[#111827]"
                             >
                                 <option value="ALL">All Roles</option>
                                 {(globalStats?.roles || ['Batsman', 'Bowler', 'All-Rounder', 'Wicket Keeper']).map((r) => (
-                                    <option key={r} value={r}>
-                                        {r}
-                                    </option>
+                                    <option key={r} value={r}>{r}</option>
                                 ))}
                             </select>
-                            <label className="inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer px-2">
+                            <label className="inline-flex items-center gap-1.5 text-xs text-[#64748B] cursor-pointer px-2">
                                 <input
                                     type="checkbox"
                                     checked={showInactiveInPicker}
@@ -546,18 +525,17 @@ const SeasonPlayerPoolPanel = ({ seasonId, onPoolChanged }) => {
                             </label>
                         </div>
 
-                        {/* Bulk Action Bar */}
-                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300 bg-admin-navy/60 border border-white/[0.06] rounded-xl px-3.5 py-2 shrink-0">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#64748B] bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg px-3.5 py-2 shrink-0">
                             <span>
-                                {eligibleVisibleIds.length} addable in view •{' '}
-                                <strong className="text-admin-green">{selectedIds.size}</strong> selected
+                                {eligibleVisibleIds.length} addable ·{' '}
+                                <strong className="text-[#059669]">{selectedIds.size}</strong> selected
                             </span>
                             <div className="flex items-center gap-2">
                                 <button
                                     type="button"
                                     onClick={handleSelectAllVisible}
                                     disabled={eligibleVisibleIds.length === 0}
-                                    className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-semibold disabled:opacity-40"
+                                    className="px-2.5 py-1 rounded bg-white hover:bg-slate-50 border border-[#E2E8F0] text-xs font-medium text-[#111827] disabled:opacity-40"
                                 >
                                     Select Visible ({eligibleVisibleIds.length})
                                 </button>
@@ -565,19 +543,18 @@ const SeasonPlayerPoolPanel = ({ seasonId, onPoolChanged }) => {
                                     type="button"
                                     onClick={() => setSelectedIds(new Set())}
                                     disabled={selectedIds.size === 0}
-                                    className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-semibold disabled:opacity-40"
+                                    className="px-2.5 py-1 rounded bg-white hover:bg-slate-50 border border-[#E2E8F0] text-xs font-medium text-[#64748B] disabled:opacity-40"
                                 >
                                     Clear
                                 </button>
                             </div>
                         </div>
 
-                        {/* Scrollable Catalog List */}
-                        <div className="flex-1 overflow-y-auto divide-y divide-white/[0.06] bg-admin-navy/40 border border-white/[0.07] rounded-xl">
+                        <div className="flex-1 overflow-y-auto divide-y divide-[#E2E8F0] border border-[#E2E8F0] rounded-lg">
                             {pickerLoading ? (
-                                <div className="p-8 text-center text-xs text-slate-400">Loading global catalog...</div>
+                                <div className="p-8 text-center text-xs text-[#64748B]">Loading global catalog...</div>
                             ) : filteredPickerPlayers.length === 0 ? (
-                                <div className="p-8 text-center text-xs text-slate-400">No matching global players.</div>
+                                <div className="p-8 text-center text-xs text-[#64748B]">No matching global players.</div>
                             ) : (
                                 filteredPickerPlayers.map((gp) => {
                                     const alreadyInPool = existingGlobalIdSet.has(String(gp._id));
@@ -590,33 +567,32 @@ const SeasonPlayerPoolPanel = ({ seasonId, onPoolChanged }) => {
                                             onClick={() => !disabled && toggleSelectId(gp._id)}
                                             className={cn(
                                                 'px-4 py-2.5 flex items-center justify-between gap-3 transition-colors',
-                                                disabled ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer hover:bg-white/[0.04]'
+                                                disabled ? 'opacity-55 cursor-not-allowed' : 'cursor-pointer hover:bg-[#F8FAFC]'
                                             )}
                                         >
                                             <div className="flex items-center gap-3 min-w-0">
-                                                <div className="text-slate-300 shrink-0">
+                                                <div className="shrink-0">
                                                     {checked ? (
-                                                        <CheckSquare size={16} className="text-admin-green" />
+                                                        <CheckSquare size={16} className="text-[#059669]" />
                                                     ) : (
-                                                        <Square size={16} className="text-slate-500" />
+                                                        <Square size={16} className="text-[#94A3B8]" />
                                                     )}
                                                 </div>
                                                 <div className="min-w-0">
-                                                    <p className="text-xs font-bold text-white truncate">
+                                                    <p className="text-xs font-medium text-[#111827] truncate">
                                                         {gp.name}{' '}
-                                                        <span className="font-mono text-[10px] text-admin-green">
+                                                        <span className="font-mono text-[11px] text-[#64748B]">
                                                             ({gp.globalPlayerId})
                                                         </span>
                                                     </p>
-                                                    <p className="text-[11px] text-slate-400">
-                                                        {gp.country} • {gp.role} • ₹{Number(gp.basePrice || 0).toFixed(2)} Cr
+                                                    <p className="text-[11px] text-[#64748B]">
+                                                        {gp.country} · {gp.role} · ₹{Number(gp.basePrice || 0).toFixed(2)} Cr
                                                     </p>
                                                 </div>
                                             </div>
-
                                             <div className="flex items-center gap-1.5 shrink-0">
-                                                {alreadyInPool && <StatusBadge label="Already Added" variant="blue" />}
-                                                {isInactive && <StatusBadge label="Inactive Warning" variant="gold" />}
+                                                {alreadyInPool && <StatusBadge label="Added" variant="blue" />}
+                                                {isInactive && <StatusBadge label="Inactive" variant="gold" />}
                                             </div>
                                         </div>
                                     );
@@ -624,11 +600,11 @@ const SeasonPlayerPoolPanel = ({ seasonId, onPoolChanged }) => {
                             )}
                         </div>
 
-                        <div className="flex items-center justify-end gap-2.5 pt-1 shrink-0">
+                        <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-[#E2E8F0] shrink-0">
                             <button
                                 type="button"
                                 onClick={() => setShowPickerModal(false)}
-                                className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-slate-300"
+                                className="px-4 py-2 rounded-lg bg-white hover:bg-[#F8FAFC] border border-[#E2E8F0] text-sm font-medium text-[#111827]"
                             >
                                 Cancel
                             </button>
@@ -636,7 +612,7 @@ const SeasonPlayerPoolPanel = ({ seasonId, onPoolChanged }) => {
                                 type="button"
                                 disabled={selectedIds.size === 0 || addingPlayers}
                                 onClick={handleAddSelected}
-                                className="px-5 py-2 rounded-xl bg-admin-green hover:bg-emerald-400 disabled:opacity-40 text-slate-950 text-xs font-bold"
+                                className="px-4 py-2 rounded-lg bg-[#059669] hover:bg-[#047857] disabled:opacity-40 text-white text-sm font-medium"
                             >
                                 {addingPlayers ? 'Adding...' : `Add Selected (${selectedIds.size})`}
                             </button>
@@ -645,28 +621,25 @@ const SeasonPlayerPoolPanel = ({ seasonId, onPoolChanged }) => {
                 </div>
             )}
 
-            {/* Season Override Modal */}
             {editingPlayer && (
                 <div
-                    className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+                    className="fixed inset-0 z-50 bg-slate-900/45 flex items-center justify-center p-4"
                     role="dialog"
                     aria-modal="true"
                 >
                     <form
                         onSubmit={handleSaveSettingsModal}
-                        className="bg-admin-card border border-white/10 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4"
+                        className="bg-white border border-[#E2E8F0] rounded-xl max-w-md w-full p-6 shadow-xl space-y-4"
                     >
-                        <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-start justify-between gap-2 pb-3 border-b border-[#E2E8F0]">
                             <div>
-                                <h4 className="text-base font-bold text-white">Season Override: {editingPlayer.name}</h4>
-                                <p className="text-xs text-slate-400">
-                                    Applies only to this child season without changing Global Master.
-                                </p>
+                                <h4 className="text-base font-semibold text-[#111827]">Season Override: {editingPlayer.name}</h4>
+                                <p className="text-xs text-[#64748B]">Applies only to this child season without changing Global Master.</p>
                             </div>
                             <button
                                 type="button"
                                 onClick={() => setEditingPlayer(null)}
-                                className="p-1 text-slate-400 hover:text-white"
+                                className="p-1 text-[#64748B] hover:text-[#111827]"
                             >
                                 <XIcon size={16} />
                             </button>
@@ -674,26 +647,26 @@ const SeasonPlayerPoolPanel = ({ seasonId, onPoolChanged }) => {
 
                         <div className="grid grid-cols-2 gap-3">
                             <label className="block space-y-1">
-                                <span className="text-[11px] font-semibold text-slate-400">Season Base Price (₹ Cr)</span>
+                                <span className="text-xs font-medium text-[#64748B]">Base Price (₹ Cr)</span>
                                 <input
                                     type="number"
                                     step="0.05"
                                     min="0"
                                     value={editBasePrice}
                                     onChange={(e) => setEditBasePrice(e.target.value)}
-                                    placeholder="Blank = use Global default"
-                                    className="w-full px-3 py-2 rounded-xl bg-admin-navy border border-white/10 text-xs text-white"
+                                    placeholder="Global default"
+                                    className="w-full px-3 py-2 rounded-lg bg-white border border-[#E2E8F0] text-sm text-[#111827]"
                                 />
                             </label>
                             <label className="block space-y-1">
-                                <span className="text-[11px] font-semibold text-slate-400">Season Auction Set</span>
+                                <span className="text-xs font-medium text-[#64748B]">Auction Set</span>
                                 <input
                                     type="number"
                                     min="0"
                                     value={editSet}
                                     onChange={(e) => setEditSet(e.target.value)}
-                                    placeholder="Blank = use Global default"
-                                    className="w-full px-3 py-2 rounded-xl bg-admin-navy border border-white/10 text-xs text-white"
+                                    placeholder="Global default"
+                                    className="w-full px-3 py-2 rounded-lg bg-white border border-[#E2E8F0] text-sm text-[#111827]"
                                 />
                             </label>
                         </div>
@@ -702,14 +675,14 @@ const SeasonPlayerPoolPanel = ({ seasonId, onPoolChanged }) => {
                             <button
                                 type="button"
                                 onClick={() => setEditingPlayer(null)}
-                                className="px-4 py-2 rounded-xl bg-white/5 border border-white/10 text-xs font-semibold text-slate-300"
+                                className="px-4 py-2 rounded-lg bg-white border border-[#E2E8F0] text-sm font-medium text-[#111827]"
                             >
                                 Cancel
                             </button>
                             <button
                                 type="submit"
                                 disabled={savingPlayerSettings}
-                                className="px-4 py-2 rounded-xl bg-admin-green text-slate-950 text-xs font-bold"
+                                className="px-4 py-2 rounded-lg bg-[#059669] hover:bg-[#047857] text-white text-sm font-medium"
                             >
                                 {savingPlayerSettings ? 'Saving...' : 'Save Overrides'}
                             </button>
@@ -718,12 +691,11 @@ const SeasonPlayerPoolPanel = ({ seasonId, onPoolChanged }) => {
                 </div>
             )}
 
-            {/* Remove from Upcoming Pool Confirm */}
             <ConfirmDialog
                 open={Boolean(removingPlayer)}
                 variant="danger"
                 title={`Remove "${removingPlayer?.name}" from Season Pool?`}
-                description="Removes this player cleanly from this upcoming season only. The Global Player Master record and all other seasons remain untouched."
+                description="Removes this player cleanly from this upcoming season only. Global Player Master and other seasons remain untouched."
                 confirmLabel="Remove Player"
                 loading={removingBusy}
                 onConfirm={handleConfirmRemove}

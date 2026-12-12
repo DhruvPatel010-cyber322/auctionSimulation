@@ -2,15 +2,11 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
     Gavel,
-    Users,
-    CheckCircle2,
-    Ban,
     RefreshCw,
     AlertTriangle,
+    CheckCircle2,
     ArrowLeft,
     RotateCcw,
-    X as XIcon,
-    Radio,
     Search
 } from 'lucide-react';
 import { useAdminContext } from '../../components/admin/AdminContext';
@@ -29,8 +25,10 @@ import {
     endTurn,
     requeuePlayer
 } from '../../services/api';
-import StatCard from '../../components/admin/StatCard';
+import PageHeader from '../../components/admin/PageHeader';
 import StatusBadge from '../../components/admin/StatusBadge';
+import Tabs from '../../components/admin/Tabs';
+import DetailDrawer from '../../components/admin/DetailDrawer';
 import ConfirmDialog from '../../components/admin/ConfirmDialog';
 import EmptyState from '../../components/admin/EmptyState';
 import LoadingState from '../../components/admin/LoadingState';
@@ -41,7 +39,7 @@ import RtmAuctionPanel from '../../components/RtmAuctionPanel';
 import { toCr } from '../../utils/formatCurrency';
 
 const AuctionManagementPage = () => {
-    const { selectedParent, selectedSeason, selectedSeasonId } = useAdminContext();
+    const { selectedSeason, selectedSeasonId } = useAdminContext();
     const { socket, isConnected } = useSocket();
 
     const [auctionState, setAuctionState] = useState(null);
@@ -53,14 +51,12 @@ const AuctionManagementPage = () => {
     const [submittingAction, setSubmittingAction] = useState(null);
     const [error, setError] = useState('');
     const [successMsg, setSuccessMsg] = useState('');
+    const [activeSecondaryTab, setActiveSecondaryTab] = useState('BIDS');
 
-    // Session event log (real-time Socket.IO events received while viewing this season)
     const [activityLog, setActivityLog] = useState([]);
-
-    // Confirmation modals & Unsold Queue drawer
     const [confirmUnsold, setConfirmUnsold] = useState(false);
-    const [forceSellConfirm, setForceSellConfirm] = useState(null); // { teamCode, amountCr }
-    const [showUnsoldModal, setShowUnsoldModal] = useState(false);
+    const [forceSellConfirm, setForceSellConfirm] = useState(null);
+    const [showUnsoldDrawer, setShowUnsoldDrawer] = useState(false);
     const [unsoldSearch, setUnsoldSearch] = useState('');
 
     const activeSeason = seasonDetail || selectedSeason;
@@ -115,16 +111,17 @@ const AuctionManagementPage = () => {
     }, [selectedSeasonId]);
 
     useEffect(() => {
-        setActivityLog([]);
-        setSuccessMsg('');
+        const t = setTimeout(() => {
+            setActivityLog([]);
+            setSuccessMsg('');
+        }, 0);
         loadAuctionWorkspace();
+        return () => clearTimeout(t);
     }, [loadAuctionWorkspace]);
 
-    // Season-scoped Socket.IO subscription with cleanup & reconnect refresh
     useEffect(() => {
         if (!socket || !selectedSeasonId) return;
 
-        // Server season:join_admin_room already emits a fresh auction:sync payload
         const joinRoomAndSync = () => {
             socket.emit('season:join_admin_room', selectedSeasonId);
         };
@@ -137,12 +134,12 @@ const AuctionManagementPage = () => {
 
         const handleAuctionStart = (data) => {
             if (data?.seasonId && String(data.seasonId) !== String(selectedSeasonId)) return;
-            appendEventLog('NOMINATED', `${data?.currentPlayer?.name || 'Player'} placed on the block at ₹${toCr(data?.currentBid || 0)} Cr`);
+            appendEventLog('NOMINATED', `${data?.currentPlayer?.name || 'Player'} at ₹${toCr(data?.currentBid || 0)} Cr`);
         };
 
         const handleBidPlaced = (data) => {
             if (data?.seasonId && String(data.seasonId) !== String(selectedSeasonId)) return;
-            appendEventLog('BID', `New bid placed: ₹${toCr(data?.amount || 0)} Cr`);
+            appendEventLog('BID', `Bid placed: ₹${toCr(data?.amount || 0)} Cr`);
         };
 
         const handlePlayerSold = (data) => {
@@ -185,7 +182,7 @@ const AuctionManagementPage = () => {
         const handleSetCompleted = (data) => {
             if (data?.seasonId && String(data.seasonId) !== String(selectedSeasonId)) return;
             const s = data?.setState;
-            appendEventLog('SET_DONE', `Set ${s?.currentSetNumber} (${s?.currentSetName || ''}) completed — Sold ${s?.soldCount || 0}, Unsold ${s?.unsoldCount || 0}`);
+            appendEventLog('SET_DONE', `Set ${s?.currentSetNumber} completed — Sold ${s?.soldCount || 0}, Unsold ${s?.unsoldCount || 0}`);
         };
 
         joinRoomAndSync();
@@ -244,6 +241,11 @@ const AuctionManagementPage = () => {
         return { total: players.length, available, sold, unsold };
     }, [players]);
 
+    const recentSales = useMemo(
+        () => players.filter((p) => p.status === 'SOLD').slice(0, 20),
+        [players]
+    );
+
     const unsoldList = useMemo(() => {
         const list = players.filter((p) => p.status === 'UNSOLD');
         if (!unsoldSearch.trim()) return list;
@@ -277,14 +279,14 @@ const AuctionManagementPage = () => {
         return (
             <EmptyState
                 icon={Gavel}
-                title="No Child Season Selected"
-                description="Select a Parent Tournament and Child Season in the Context Bar above to manage its auction."
+                title="No Season Selected"
+                description="Select a tournament and season from the top header to run the live auction."
                 action={
                     <Link
                         to="/admin/tournaments"
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-admin-green/15 border border-admin-green/30 text-admin-green text-xs font-semibold"
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#059669] text-white text-sm font-medium"
                     >
-                        <ArrowLeft size={14} /> Open Tournament Directory
+                        <ArrowLeft size={14} /> Open Tournaments
                     </Link>
                 }
             />
@@ -294,70 +296,61 @@ const AuctionManagementPage = () => {
     const teams = auctionState?.teams || [];
     const maxSquad = activeSeason?.auctionConfig?.maxSquadSize ?? 25;
     const maxOverseas = activeSeason?.auctionConfig?.maxOverseas ?? 8;
+    const bidHistory = auctionState?.bidHistory || [];
+
+    const secondaryTabs = [
+        { id: 'BIDS', label: 'Current Bids', count: bidHistory.length },
+        { id: 'TEAMS', label: 'Team Purses', count: teams.length },
+        { id: 'SALES', label: 'Recent Sales', count: recentSales.length },
+        { id: 'ACTIVITY', label: 'Live Events', count: activityLog.length }
+    ];
 
     return (
         <div className="space-y-6">
-            {/* Header */}
-            <div className="bg-admin-card border border-white/[0.08] rounded-2xl p-6 flex flex-wrap items-center justify-between gap-4">
-                <div>
-                    <div className="flex flex-wrap items-center gap-2 mb-1">
-                        <StatusBadge label={selectedParent?.name || 'Tournament'} variant="blue" />
-                        <StatusBadge
-                            label={activeSeason?.seasonName || `Season ${seasonNumber}`}
-                            variant="green"
-                        />
-                        <StatusBadge
-                            label={isConnected ? 'Socket Connected' : 'Socket Disconnected'}
-                            variant={isConnected ? 'green' : 'gold'}
-                            pulse={isConnected}
-                        />
-                        {isEndedOrClosed && <StatusBadge label="Read-Only Season" variant="danger" />}
-                    </div>
-                    <h2 className="text-xl font-bold text-white tracking-tight">Live Auction Management</h2>
-                    <p className="text-xs text-slate-400 mt-0.5">
-                        Scoped room <code className="text-slate-300">season:{selectedSeasonId}</code> · Season 1 legacy &amp; Season 2+ isolated collections preserved.
-                    </p>
-                </div>
-
-                <button
-                    type="button"
-                    onClick={loadAuctionWorkspace}
-                    disabled={loading}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-slate-200 disabled:opacity-50"
-                >
-                    <RefreshCw size={14} className={loading ? 'animate-spin' : ''} /> Sync State
-                </button>
-            </div>
+            <PageHeader
+                title="Live Auction Console"
+                description={`Pool: ${playerCounts.available} available · ${playerCounts.sold} sold · ${playerCounts.unsold} unsold (${playerCounts.total} total)`}
+                badge={
+                    <StatusBadge
+                        label={isConnected ? 'Live Connected' : 'Disconnected'}
+                        variant={isConnected ? 'green' : 'gold'}
+                        pulse={isConnected}
+                    />
+                }
+                actions={
+                    <button
+                        type="button"
+                        onClick={loadAuctionWorkspace}
+                        disabled={loading}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white hover:bg-[#F8FAFC] border border-[#E2E8F0] text-sm font-medium text-[#111827] disabled:opacity-50"
+                    >
+                        <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
+                        <span>Sync</span>
+                    </button>
+                }
+            />
 
             {error && (
-                <div className="p-4 rounded-2xl bg-red-500/15 border border-red-500/30 text-red-200 text-xs font-semibold flex items-center gap-2">
-                    <AlertTriangle size={16} className="shrink-0" />
+                <div className="p-4 rounded-lg bg-red-50 border border-red-200 text-[#DC2626] text-xs font-medium flex items-center gap-2">
+                    <AlertTriangle size={15} className="shrink-0" />
                     <span>{error}</span>
                 </div>
             )}
 
             {successMsg && (
-                <div className="p-4 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-200 text-xs font-semibold flex items-center gap-2">
-                    <CheckCircle2 size={16} className="shrink-0" />
+                <div className="p-4 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-medium flex items-center gap-2">
+                    <CheckCircle2 size={15} className="shrink-0" />
                     <span>{successMsg}</span>
                 </div>
             )}
 
-            {/* KPI Row */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                <StatCard label="Total Pool" value={playerCounts.total} subtext="Players in season" icon={Users} accent="blue" />
-                <StatCard label="Available" value={playerCounts.available} subtext="Waiting in sets" icon={Gavel} accent="green" />
-                <StatCard label="Sold" value={playerCounts.sold} subtext="Signed to squads" icon={CheckCircle2} accent="gold" />
-                <StatCard label="Unsold" value={playerCounts.unsold} subtext="Eligible to requeue" icon={Ban} accent="danger" />
-            </div>
-
             {loading && !auctionState ? (
-                <LoadingState label="Syncing season auction state..." />
+                <LoadingState label="Syncing auction console..." />
             ) : (
                 <>
-                    {/* Player Stage & Control Deck */}
+                    {/* Main Stage + Right Control Deck */}
                     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                        <div className="lg:col-span-8 space-y-6">
+                        <div className="lg:col-span-8 space-y-5">
                             <AuctionPlayerPanel
                                 auctionState={auctionState}
                                 currentPlayer={auctionState?.currentPlayer}
@@ -365,7 +358,6 @@ const AuctionManagementPage = () => {
                                 highestBidder={auctionState?.highestBidder}
                             />
 
-                            {/* Season 2+ RTM Protection & Live Panel */}
                             {seasonNumber >= 2 && (rtmState?.active || rtmState?.phase === 'COMPLETED') && (
                                 <RtmAuctionPanel
                                     tournamentId={selectedSeasonId}
@@ -376,58 +368,6 @@ const AuctionManagementPage = () => {
                                     onCompletedRefresh={loadAuctionWorkspace}
                                 />
                             )}
-
-                            {/* Live Bid History / Session Socket Activity */}
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                <div className="bg-admin-card border border-white/[0.08] rounded-2xl p-5 space-y-3">
-                                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300">
-                                        Current Round Bid History
-                                    </h3>
-                                    {(auctionState?.bidHistory || []).length === 0 ? (
-                                        <p className="text-xs text-slate-500 italic">No bids placed for current player.</p>
-                                    ) : (
-                                        <div className="space-y-2 max-h-48 overflow-y-auto">
-                                            {auctionState.bidHistory.map((b, idx) => (
-                                                <div
-                                                    key={idx}
-                                                    className="px-3 py-2 rounded-xl bg-admin-navy-light border border-white/[0.06] flex items-center justify-between text-xs"
-                                                >
-                                                    <span className="font-semibold text-white">{b.team}</span>
-                                                    <span className="font-bold text-admin-green tabular-nums">
-                                                        ₹{toCr(b.amount)} Cr
-                                                    </span>
-                                                </div>
-                                            ))}
-                                        </div>
-                                    )}
-                                </div>
-
-                                <div className="bg-admin-card border border-white/[0.08] rounded-2xl p-5 space-y-3">
-                                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
-                                        <Radio size={12} className="text-admin-green" /> Live Session Activity
-                                    </h3>
-                                    {activityLog.length === 0 ? (
-                                        <p className="text-xs text-slate-500 italic">
-                                            Listening for Socket.IO auction events in season {selectedSeasonId}...
-                                        </p>
-                                    ) : (
-                                        <div className="space-y-2 max-h-48 overflow-y-auto">
-                                            {activityLog.map((ev) => (
-                                                <div
-                                                    key={ev.id}
-                                                    className="px-3 py-2 rounded-xl bg-admin-navy-light border border-white/[0.06] text-xs"
-                                                >
-                                                    <div className="flex items-center justify-between">
-                                                        <span className="font-semibold text-admin-green">{ev.type}</span>
-                                                        <span className="text-[10px] text-slate-500 tabular-nums">{ev.time}</span>
-                                                    </div>
-                                                    <p className="text-slate-300 mt-0.5">{ev.message}</p>
-                                                </div>
-                                            ))}
-                                        </div>
-                                    )}
-                                </div>
-                            </div>
                         </div>
 
                         <div className="lg:col-span-4">
@@ -467,24 +407,90 @@ const AuctionManagementPage = () => {
                                 onRequestForceSell={(teamCode, amountCr) =>
                                     setForceSellConfirm({ teamCode, amountCr })
                                 }
-                                onOpenUnsoldModal={() => setShowUnsoldModal(true)}
+                                onOpenUnsoldModal={() => setShowUnsoldDrawer(true)}
                             />
                         </div>
                     </div>
 
-                    {/* Team Purse & Squad Table */}
-                    <div className="space-y-3">
-                        <h3 className="text-base font-bold text-white">Team Purse &amp; Squad Availability</h3>
-                        <TeamPurseTable teams={teams} maxSquad={maxSquad} maxOverseas={maxOverseas} />
+                    {/* Progressive Disclosure Tabs for Secondary Auction Info */}
+                    <div className="space-y-4">
+                        <Tabs tabs={secondaryTabs} activeTab={activeSecondaryTab} onChange={setActiveSecondaryTab} />
+
+                        {activeSecondaryTab === 'BIDS' && (
+                            <div className="bg-white border border-[#E2E8F0] rounded-lg divide-y divide-[#E2E8F0]">
+                                {bidHistory.length === 0 ? (
+                                    <p className="p-6 text-center text-xs text-[#64748B]">
+                                        No bids recorded for the active player yet.
+                                    </p>
+                                ) : (
+                                    bidHistory.map((b, idx) => (
+                                        <div key={idx} className="px-4 py-3 flex items-center justify-between text-sm">
+                                            <span className="font-medium text-[#111827]">{b.team}</span>
+                                            <span className="font-semibold text-[#059669] tabular-nums">
+                                                ₹{toCr(b.amount)} Cr
+                                            </span>
+                                        </div>
+                                    ))
+                                )}
+                            </div>
+                        )}
+
+                        {activeSecondaryTab === 'TEAMS' && (
+                            <TeamPurseTable teams={teams} maxSquad={maxSquad} maxOverseas={maxOverseas} />
+                        )}
+
+                        {activeSecondaryTab === 'SALES' && (
+                            <div className="bg-white border border-[#E2E8F0] rounded-lg divide-y divide-[#E2E8F0]">
+                                {recentSales.length === 0 ? (
+                                    <p className="p-6 text-center text-xs text-[#64748B]">
+                                        No players sold in this season yet.
+                                    </p>
+                                ) : (
+                                    recentSales.map((p) => (
+                                        <div key={p._id} className="px-4 py-3 flex items-center justify-between text-sm">
+                                            <div>
+                                                <span className="font-medium text-[#111827]">{p.name}</span>
+                                                <span className="text-xs text-[#64748B] ml-2">{p.role}</span>
+                                            </div>
+                                            <div className="flex items-center gap-3">
+                                                <StatusBadge label={p.soldToTeam || 'SOLD'} variant="blue" />
+                                                <span className="font-semibold text-[#059669] tabular-nums">
+                                                    ₹{toCr(p.soldPrice ?? 0)} Cr
+                                                </span>
+                                            </div>
+                                        </div>
+                                    ))
+                                )}
+                            </div>
+                        )}
+
+                        {activeSecondaryTab === 'ACTIVITY' && (
+                            <div className="bg-white border border-[#E2E8F0] rounded-lg divide-y divide-[#E2E8F0]">
+                                {activityLog.length === 0 ? (
+                                    <p className="p-6 text-center text-xs text-[#64748B]">
+                                        Listening for Socket.IO auction events in this season...
+                                    </p>
+                                ) : (
+                                    activityLog.map((ev) => (
+                                        <div key={ev.id} className="px-4 py-3 flex items-center justify-between gap-4 text-xs">
+                                            <div>
+                                                <span className="font-semibold text-[#059669] mr-2">{ev.type}</span>
+                                                <span className="text-[#111827]">{ev.message}</span>
+                                            </div>
+                                            <span className="text-[#64748B] tabular-nums shrink-0">{ev.time}</span>
+                                        </div>
+                                    ))
+                                )}
+                            </div>
+                        )}
                     </div>
                 </>
             )}
 
-            {/* Mark Unsold Confirm Dialog */}
             <ConfirmDialog
                 open={confirmUnsold}
                 title="Mark Current Player Unsold?"
-                description={`Marks "${auctionState?.currentPlayer?.name || 'Current Player'}" as UNSOLD and clears the active round.`}
+                description={`Marks "${auctionState?.currentPlayer?.name || 'Current Player'}" as UNSOLD and closes the active round.`}
                 confirmLabel="Mark UNSOLD"
                 variant="danger"
                 loading={submittingAction === 'unsold'}
@@ -495,7 +501,6 @@ const AuctionManagementPage = () => {
                 onCancel={() => setConfirmUnsold(false)}
             />
 
-            {/* Force Sell Confirm Dialog */}
             <ConfirmDialog
                 open={Boolean(forceSellConfirm)}
                 title="Confirm Force Sale"
@@ -515,77 +520,52 @@ const AuctionManagementPage = () => {
                 onCancel={() => setForceSellConfirm(null)}
             />
 
-            {/* Dark-Themed Unsold Players Queue Modal */}
-            {showUnsoldModal && (
-                <div
-                    className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
-                    role="dialog"
-                    aria-modal="true"
-                >
-                    <div className="bg-admin-card border border-white/10 rounded-2xl max-w-2xl w-full max-h-[85vh] flex flex-col shadow-2xl overflow-hidden">
-                        <div className="p-5 border-b border-white/[0.08] flex items-center justify-between gap-3">
-                            <div>
-                                <h3 className="text-base font-bold text-white">
-                                    Unsold Players Queue ({playerCounts.unsold})
-                                </h3>
-                                <p className="text-xs text-slate-400">
-                                    Requeue unsold players back into the AVAILABLE pool for this season.
-                                </p>
-                            </div>
-                            <button
-                                type="button"
-                                onClick={() => setShowUnsoldModal(false)}
-                                className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white"
-                            >
-                                <XIcon size={16} />
-                            </button>
-                        </div>
-
-                        <div className="p-4 border-b border-white/[0.06] bg-admin-navy-light/50">
-                            <div className="relative">
-                                <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                                <input
-                                    type="text"
-                                    value={unsoldSearch}
-                                    onChange={(e) => setUnsoldSearch(e.target.value)}
-                                    placeholder="Search unsold players..."
-                                    className="w-full pl-9 pr-3.5 py-2 rounded-xl bg-admin-navy border border-white/10 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-admin-green/60"
-                                />
-                            </div>
-                        </div>
-
-                        <div className="p-4 overflow-y-auto space-y-2.5 flex-1">
-                            {unsoldList.length === 0 ? (
-                                <p className="text-center text-xs text-slate-500 py-8 italic">
-                                    No unsold players match your search in this season.
-                                </p>
-                            ) : (
-                                unsoldList.map((p) => (
-                                    <div
-                                        key={p._id}
-                                        className="p-3.5 rounded-xl bg-admin-navy-light border border-white/[0.07] flex items-center justify-between gap-3"
-                                    >
-                                        <div className="min-w-0">
-                                            <p className="text-sm font-semibold text-white truncate">{p.name}</p>
-                                            <p className="text-xs text-slate-400 tabular-nums">
-                                                {p.role} · {p.country} · Base ₹{toCr(p.basePrice ?? 0)} Cr
-                                            </p>
-                                        </div>
-                                        <button
-                                            type="button"
-                                            disabled={isEndedOrClosed || Boolean(submittingAction)}
-                                            onClick={() => handleRequeue(p)}
-                                            className="px-3 py-1.5 rounded-xl bg-admin-green/15 hover:bg-admin-green/25 border border-admin-green/30 text-admin-green text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-40 shrink-0"
-                                        >
-                                            <RotateCcw size={12} /> Requeue
-                                        </button>
-                                    </div>
-                                ))
-                            )}
-                        </div>
+            <DetailDrawer
+                open={showUnsoldDrawer}
+                title={`Unsold Players Queue (${playerCounts.unsold})`}
+                subtitle="Requeue unsold players back into the AVAILABLE pool for this season."
+                onClose={() => setShowUnsoldDrawer(false)}
+            >
+                <div className="space-y-4">
+                    <div className="relative">
+                        <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[#64748B]" />
+                        <input
+                            type="text"
+                            value={unsoldSearch}
+                            onChange={(e) => setUnsoldSearch(e.target.value)}
+                            placeholder="Search unsold players..."
+                            className="w-full h-9 pl-9 pr-3 rounded-lg bg-white border border-[#E2E8F0] text-sm text-[#111827] placeholder-[#94A3B8] focus:outline-none focus:border-[#059669]"
+                        />
                     </div>
+
+                    {unsoldList.length === 0 ? (
+                        <p className="text-center text-xs text-[#64748B] py-8">
+                            No unsold players match your filter.
+                        </p>
+                    ) : (
+                        <div className="divide-y divide-[#E2E8F0] border border-[#E2E8F0] rounded-lg">
+                            {unsoldList.map((p) => (
+                                <div key={p._id} className="p-3.5 flex items-center justify-between gap-3">
+                                    <div className="min-w-0">
+                                        <p className="text-sm font-medium text-[#111827] truncate">{p.name}</p>
+                                        <p className="text-xs text-[#64748B] tabular-nums">
+                                            {p.role} · {p.country} · Base ₹{toCr(p.basePrice ?? 0)} Cr
+                                        </p>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        disabled={isEndedOrClosed || Boolean(submittingAction)}
+                                        onClick={() => handleRequeue(p)}
+                                        className="px-3 py-1.5 rounded-lg bg-white hover:bg-emerald-50 border border-[#E2E8F0] text-[#059669] text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-40 shrink-0"
+                                    >
+                                        <RotateCcw size={12} /> Requeue
+                                    </button>
+                                </div>
+                            ))}
+                        </div>
+                    )}
                 </div>
-            )}
+            </DetailDrawer>
         </div>
     );
 };

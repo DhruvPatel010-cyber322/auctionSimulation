@@ -11,14 +11,18 @@ export default {
                 'auction-secondary': '#f59e0b', // Premium Gold
                 'auction-bg': '#020617', // Very dark blue/black for backgrounds
                 'auction-surface': '#1e293b', // Lighter slate for cards
-                'admin-navy': '#070D1A', // Main dark navy sidebar
-                'admin-navy-light': '#0B1324', // Secondary navy header/surfaces
-                'admin-bg': '#0F172A', // Content background
-                'admin-card': '#162033', // Card & table surface
-                'admin-green': '#10B981', // Primary sports-inspired green accent
-                'admin-gold': '#F59E0B', // Secondary championship gold
-                'admin-danger': '#EF4444', // Danger / destructive
-                'admin-info': '#3B82F6', // Info / status
+                'admin-sidebar': '#111827', // Dark charcoal left navigation
+                'admin-navy': '#111827', // Legacy alias matching sidebar
+                'admin-navy-light': '#1F2937', // Secondary sidebar / dark surface alias
+                'admin-bg': '#F8FAFC', // Clean light admin canvas background
+                'admin-card': '#FFFFFF', // Crisp white card & table surfaces
+                'admin-border': '#E2E8F0', // Subtle slate divider/border
+                'admin-text': '#111827', // Primary high-contrast dark text
+                'admin-muted': '#64748B', // Secondary slate label text
+                'admin-green': '#059669', // Primary emerald action accent
+                'admin-gold': '#D97706', // Warning / championship accent
+                'admin-danger': '#DC2626', // Accessible danger accent
+                'admin-info': '#2563EB', // Accessible info accent
             }
         },
     },

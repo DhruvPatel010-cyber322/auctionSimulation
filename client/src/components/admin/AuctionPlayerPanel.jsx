@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Clock, Gavel, Globe, User, Coins, CheckCircle2, Layers } from 'lucide-react';
+import { Clock, Gavel, Globe, User, CheckCircle2, Layers } from 'lucide-react';
 import StatusBadge from './StatusBadge';
 import { toCr } from '../../utils/formatCurrency';
 import { cn } from '../../lib/utils';
@@ -103,22 +103,22 @@ const AdminTimerBadge = React.memo(({ auctionState, fallbackTimer = 0, fallbackT
     return (
         <div
             className={cn(
-                'px-4 py-2 rounded-xl border flex items-center gap-2.5 tabular-nums',
+                'flex items-center gap-2 px-3.5 py-2 rounded-lg border tabular-nums',
                 isLowTimer
-                    ? 'bg-red-500/15 border-red-500/40 text-red-300'
-                    : isPaused
-                    ? 'bg-amber-500/15 border-amber-500/30 text-amber-300'
+                    ? 'bg-red-50 border-red-200 text-[#DC2626]'
                     : isTransition
-                    ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
-                    : 'bg-admin-navy border-white/10 text-white'
+                    ? 'bg-emerald-50 border-emerald-200 text-[#059669]'
+                    : isPaused
+                    ? 'bg-amber-50 border-amber-200 text-[#D97706]'
+                    : 'bg-[#F8FAFC] border-[#E2E8F0] text-[#111827]'
             )}
         >
-            <Clock size={16} />
-            <div className="text-right">
-                <p className="text-[9px] uppercase tracking-wider opacity-75">
-                    {isTransition ? (isPausedTransition ? 'Transition Paused' : 'Next Player') : 'Bid Timer'}
+            <Clock size={15} />
+            <div className="text-right leading-none">
+                <p className="text-[10px] uppercase tracking-wider text-[#64748B] font-medium">
+                    {isTransition ? 'Next Player' : 'Countdown'}
                 </p>
-                <span className="text-xl font-bold leading-none">{activeTimerVal}s</span>
+                <p className="text-lg font-semibold mt-0.5">{activeTimerVal}s</p>
             </div>
         </div>
     );
@@ -156,34 +156,24 @@ const AuctionPlayerPanel = ({
     const pct = totalSet > 0 ? Math.min(100, Math.round((processedSet / totalSet) * 100)) : 0;
 
     return (
-        <div className="bg-admin-card border border-white/[0.08] rounded-2xl p-6 space-y-5">
-            {/* Status & Timer Header */}
-            <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-white/[0.07]">
-                <div className="flex items-center gap-2.5">
-                    <div className="w-9 h-9 rounded-xl bg-admin-green/15 border border-admin-green/30 flex items-center justify-center text-admin-green">
-                        <Gavel size={17} />
-                    </div>
-                    <div>
-                        <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                            Live Auction Stage
-                        </p>
-                        <div className="mt-0.5 flex flex-wrap items-center gap-2">
-                            <StatusBadge label={status} variant={statusVariant} pulse={isActive} />
-                            <StatusBadge
-                                label={auctionState?.automationMode === 'AUTO_SET' ? 'AUTO SET' : 'MANUAL'}
-                                variant={auctionState?.automationMode === 'AUTO_SET' ? 'green' : 'blue'}
-                            />
-                            {setState.currentSetNumber != null && (
-                                <StatusBadge
-                                    label={`Set ${setState.currentSetNumber}: ${setState.currentSetName || ''}`}
-                                    variant="neutral"
-                                />
-                            )}
-                            {auctionState?.rtmState?.active && (
-                                <StatusBadge label="RTM Pending" variant="gold" pulse />
-                            )}
-                        </div>
-                    </div>
+        <div className="bg-white border border-[#E2E8F0] rounded-lg p-6 space-y-5">
+            {/* Stage Status & Prominent Timer */}
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#E2E8F0]">
+                <div className="flex items-center gap-2.5 flex-wrap">
+                    <StatusBadge label={status} variant={statusVariant} pulse={isActive} />
+                    <StatusBadge
+                        label={auctionState?.automationMode === 'AUTO_SET' ? 'AUTO SET' : 'MANUAL'}
+                        variant={auctionState?.automationMode === 'AUTO_SET' ? 'green' : 'blue'}
+                    />
+                    {setState.currentSetNumber != null && (
+                        <StatusBadge
+                            label={`Set ${setState.currentSetNumber}: ${setState.currentSetName || ''}`}
+                            variant="neutral"
+                        />
+                    )}
+                    {auctionState?.rtmState?.active && (
+                        <StatusBadge label="RTM Pending" variant="gold" pulse />
+                    )}
                 </div>
 
                 <AdminTimerBadge
@@ -193,21 +183,21 @@ const AuctionPlayerPanel = ({
                 />
             </div>
 
-            {/* Set Progress Ribbon */}
+            {/* Compact Set Progress Bar */}
             {setState.currentSetNumber != null && totalSet > 0 && (
-                <div className="p-3.5 rounded-xl bg-admin-navy-light border border-white/[0.07] space-y-2.5">
+                <div className="p-3.5 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <span className="font-semibold text-white inline-flex items-center gap-1.5">
-                            <Layers size={13} className="text-admin-green" />
+                        <span className="font-semibold text-[#111827] inline-flex items-center gap-1.5">
+                            <Layers size={13} className="text-[#059669]" />
                             Set {setState.currentSetNumber} — {setState.currentSetName}
                         </span>
-                        <span className="text-slate-300 tabular-nums font-medium">
-                            {processedSet} / {totalSet} Processed · Sold {setState.soldCount || 0} · Unsold {setState.unsoldCount || 0} · Remaining {setState.remainingPlayersCount || 0}
+                        <span className="text-[#64748B] tabular-nums">
+                            {processedSet}/{totalSet} processed · {setState.soldCount || 0} sold · {setState.unsoldCount || 0} unsold · {setState.remainingPlayersCount || 0} left
                         </span>
                     </div>
-                    <div className="h-2 rounded-full bg-admin-navy overflow-hidden border border-white/[0.05]">
+                    <div className="h-1.5 rounded-full bg-slate-200 overflow-hidden">
                         <div
-                            className="h-full bg-admin-green transition-all duration-300"
+                            className="h-full bg-[#059669] transition-all duration-300"
                             style={{ width: `${pct}%` }}
                         />
                     </div>
@@ -216,12 +206,12 @@ const AuctionPlayerPanel = ({
 
             {/* Result Transition Banner */}
             {isTransition && setState.lastResult?.playerName && (
-                <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex flex-wrap items-center justify-between gap-3">
+                <div className="p-4 rounded-lg bg-emerald-50 border border-emerald-200 flex flex-wrap items-center justify-between gap-3">
                     <div>
-                        <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-300">
-                            Result Recorded · Nominating Next Player Soon
+                        <p className="text-[11px] font-semibold text-emerald-700 uppercase tracking-wider">
+                            Result Recorded · Nominating Next Player
                         </p>
-                        <p className="text-sm font-bold text-white mt-0.5">
+                        <p className="text-sm font-semibold text-[#111827] mt-0.5">
                             {setState.lastResult.playerName} —{' '}
                             {setState.lastResult.outcome === 'SOLD'
                                 ? `SOLD to ${setState.lastResult.winningTeamName || setState.lastResult.winningTeamCode} for ₹${toCr(setState.lastResult.finalPrice)} Cr${setState.lastResult.viaRtm ? ' (RTM)' : ''}`
@@ -237,23 +227,23 @@ const AuctionPlayerPanel = ({
 
             {/* Completed Set Summary Banner */}
             {isSetCompleted && (
-                <div className="p-4 rounded-xl bg-blue-500/10 border border-blue-500/30 space-y-2.5">
+                <div className="p-4 rounded-lg bg-blue-50 border border-blue-200 space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-xs font-bold text-blue-200 inline-flex items-center gap-1.5">
-                            <CheckCircle2 size={15} className="text-admin-green" />
+                        <span className="text-xs font-semibold text-[#111827] inline-flex items-center gap-1.5">
+                            <CheckCircle2 size={14} className="text-[#059669]" />
                             Set {setState.currentSetNumber} ({setState.currentSetName}) Completed
                         </span>
-                        <StatusBadge label="Waiting for Admin: Start Next Set" variant="gold" />
+                        <StatusBadge label="Start Next Set" variant="gold" />
                     </div>
-                    <p className="text-xs text-slate-300 tabular-nums">
-                        Processed {setState.processedPlayersCount || 0} players · Sold: {setState.soldCount || 0} · Unsold: {setState.unsoldCount || 0}
+                    <p className="text-xs text-[#64748B] tabular-nums">
+                        Processed {setState.processedPlayersCount || 0} · Sold: {setState.soldCount || 0} · Unsold: {setState.unsoldCount || 0}
                     </p>
                     {Array.isArray(setState.completedResults) && setState.completedResults.length > 0 && (
-                        <div className="max-h-32 overflow-y-auto space-y-1 pt-1">
+                        <div className="max-h-28 overflow-y-auto space-y-1 pt-1">
                             {setState.completedResults.map((r, idx) => (
-                                <div key={`${r.playerId}-${idx}`} className="flex items-center justify-between text-xs px-2.5 py-1.5 rounded-lg bg-admin-navy/80 border border-white/[0.05]">
-                                    <span className="text-white font-medium">{r.playerName}</span>
-                                    <span className={r.outcome === 'SOLD' ? 'text-admin-green font-semibold tabular-nums' : 'text-red-300 font-semibold'}>
+                                <div key={`${r.playerId}-${idx}`} className="flex items-center justify-between text-xs px-2.5 py-1.5 rounded bg-white border border-[#E2E8F0]">
+                                    <span className="text-[#111827] font-medium">{r.playerName}</span>
+                                    <span className={r.outcome === 'SOLD' ? 'text-[#059669] font-semibold tabular-nums' : 'text-[#DC2626] font-semibold'}>
                                         {r.outcome === 'SOLD' ? `${r.winningTeamCode} · ₹${toCr(r.finalPrice)} Cr` : 'UNSOLD'}
                                     </span>
                                 </div>
@@ -265,30 +255,30 @@ const AuctionPlayerPanel = ({
 
             {/* Current Player Showcase */}
             {currentPlayer ? (
-                <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-center">
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-center">
                     <div className="md:col-span-4 flex justify-center">
                         {currentPlayer.image ? (
                             <img
                                 src={currentPlayer.image}
                                 alt={currentPlayer.name}
-                                className="w-36 h-36 rounded-2xl object-cover bg-admin-navy border border-white/10"
+                                className="w-36 h-36 rounded-xl object-cover bg-[#F8FAFC] border border-[#E2E8F0]"
                             />
                         ) : (
-                            <div className="w-36 h-36 rounded-2xl bg-admin-navy border border-white/10 flex items-center justify-center text-slate-500">
-                                <User size={44} />
+                            <div className="w-36 h-36 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] flex items-center justify-center text-[#94A3B8]">
+                                <User size={42} />
                             </div>
                         )}
                     </div>
 
                     <div className="md:col-span-8 space-y-4">
                         <div>
-                            <h3 className="text-2xl font-bold text-white tracking-tight">
+                            <h3 className="text-2xl font-semibold text-[#111827] tracking-tight">
                                 {currentPlayer.name}
                             </h3>
-                            <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-slate-300">
+                            <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-[#64748B]">
                                 <StatusBadge label={currentPlayer.role || 'Player'} variant="blue" />
-                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-admin-navy border border-white/10 text-xs">
-                                    <Globe size={11} className="text-slate-400" />
+                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#F8FAFC] border border-[#E2E8F0] text-xs text-[#111827]">
+                                    <Globe size={11} className="text-[#64748B]" />
                                     {currentPlayer.country || 'Unknown'}
                                 </span>
                                 {(currentPlayer.isOverseas || (currentPlayer.country && currentPlayer.country !== 'India' && currentPlayer.country !== 'IND')) && (
@@ -298,34 +288,33 @@ const AuctionPlayerPanel = ({
                         </div>
 
                         <div className="grid grid-cols-3 gap-3">
-                            <div className="p-3 rounded-xl bg-admin-navy-light border border-white/[0.06]">
-                                <p className="text-[10px] uppercase tracking-wider text-slate-400">Base Price</p>
-                                <p className="text-sm font-bold text-slate-200 tabular-nums mt-0.5">
+                            <div className="p-3 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0]">
+                                <p className="text-[11px] font-medium text-[#64748B]">Base Price</p>
+                                <p className="text-sm font-semibold text-[#111827] tabular-nums mt-0.5">
                                     ₹{toCr(currentPlayer.basePrice ?? 0)} Cr
                                 </p>
                             </div>
-                            <div className="p-3 rounded-xl bg-admin-navy-light border border-admin-green/25">
-                                <p className="text-[10px] uppercase tracking-wider text-slate-400 flex items-center gap-1">
-                                    <Coins size={10} className="text-admin-green" /> Current Bid
-                                </p>
-                                <p className="text-lg font-bold text-admin-green tabular-nums mt-0.5">
+                            <div className="p-3 rounded-lg bg-emerald-50/70 border border-emerald-200">
+                                <p className="text-[11px] font-medium text-[#059669]">Current Bid</p>
+                                <p className="text-lg font-semibold text-[#059669] tabular-nums mt-0.5">
                                     ₹{toCr(currentBid)} Cr
                                 </p>
                             </div>
-                            <div className="p-3 rounded-xl bg-admin-navy-light border border-white/[0.06]">
-                                <p className="text-[10px] uppercase tracking-wider text-slate-400">Highest Bidder</p>
-                                <p className="text-sm font-bold text-admin-gold truncate mt-0.5">
-                                    {highestBidder?.name || highestBidder?.id || 'No Bids Yet'}
+                            <div className="p-3 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0]">
+                                <p className="text-[11px] font-medium text-[#64748B]">Highest Bidder</p>
+                                <p className="text-sm font-semibold text-[#111827] truncate mt-0.5">
+                                    {highestBidder?.name || highestBidder?.id || 'No Bids'}
                                 </p>
                             </div>
                         </div>
                     </div>
                 </div>
             ) : (
-                <div className="py-10 text-center space-y-2 bg-admin-navy-light/50 rounded-2xl border border-dashed border-white/10">
-                    <p className="text-sm font-semibold text-slate-300">No player currently on the block</p>
-                    <p className="text-xs text-slate-500">
-                        Select a set and click Start Selected Set or Start Next Set in the Control Panel.
+                <div className="py-12 text-center space-y-2 bg-[#F8FAFC] rounded-lg border border-dashed border-[#E2E8F0]">
+                    <Gavel size={20} className="mx-auto text-[#64748B]" />
+                    <p className="text-sm font-medium text-[#111827]">No player on the block</p>
+                    <p className="text-xs text-[#64748B]">
+                        Use the Control Deck to start an automatic set or manual round.
                     </p>
                 </div>
             )}
@@ -334,4 +323,3 @@ const AuctionPlayerPanel = ({
 };
 
 export default AuctionPlayerPanel;
-

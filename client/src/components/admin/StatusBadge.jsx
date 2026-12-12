@@ -1,19 +1,23 @@
 import React from 'react';
 import { cn } from '../../lib/utils';
-import { getSeasonPhaseMeta, LIFECYCLE_BADGE_CLASSES } from '../../utils/seasonStatus';
+import { getSeasonPhaseMeta } from '../../utils/seasonStatus';
 
 const VARIANT_CLASSES = {
-    green: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
-    gold: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
-    blue: 'bg-blue-500/15 text-blue-300 border-blue-500/30',
-    danger: 'bg-red-500/15 text-red-300 border-red-500/30',
-    neutral: 'bg-slate-500/15 text-slate-300 border-slate-500/30'
+    green: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+    gold: 'bg-amber-50 text-amber-700 border-amber-200',
+    blue: 'bg-blue-50 text-blue-700 border-blue-200',
+    danger: 'bg-red-50 text-red-700 border-red-200',
+    neutral: 'bg-slate-100 text-slate-700 border-slate-200'
 };
 
-/**
- * Unified sports-dashboard badge supporting season phases, technical lifecycle statuses,
- * and semantic variants.
- */
+const LIGHT_LIFECYCLE_CLASSES = {
+    OPEN: 'bg-sky-50 text-sky-700 border-sky-200',
+    ACTIVE: 'bg-blue-50 text-blue-700 border-blue-200',
+    RUNNING: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+    CLOSED: 'bg-red-50 text-red-700 border-red-200',
+    ARCHIVED: 'bg-slate-100 text-slate-600 border-slate-200'
+};
+
 const StatusBadge = ({
     label,
     phase = null,
@@ -28,16 +32,16 @@ const StatusBadge = ({
     if (phase) {
         const meta = getSeasonPhaseMeta(phase);
         resolvedLabel = resolvedLabel || meta.label;
-        badgeClass = meta.badgeClass;
+        badgeClass = meta.lightBadgeClass || meta.badgeClass;
     } else if (lifecycle) {
         resolvedLabel = resolvedLabel || lifecycle;
-        badgeClass = LIFECYCLE_BADGE_CLASSES[lifecycle] || VARIANT_CLASSES.neutral;
+        badgeClass = LIGHT_LIFECYCLE_CLASSES[lifecycle] || VARIANT_CLASSES.neutral;
     }
 
     return (
         <span
             className={cn(
-                'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold tracking-wide border whitespace-nowrap',
+                'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium border whitespace-nowrap',
                 badgeClass,
                 className
             )}

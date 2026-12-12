@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
     LayoutDashboard,
@@ -16,7 +16,7 @@ import {
     LogOut,
     ChevronLeft,
     ChevronRight,
-    Sliders,
+    ChevronDown,
     Globe,
     X
 } from 'lucide-react';
@@ -34,67 +34,80 @@ const AdminSidebar = ({
     const navigate = useNavigate();
     const { logout } = useAuth();
     const { selectedParentId, selectedSeasonId } = useAdminContext();
+    const [collapsedGroups, setCollapsedGroups] = useState({});
 
-    const seasonRoute = selectedParentId
-        ? `/admin/tournaments/${selectedParentId}/seasons`
-        : selectedSeasonId
+    const toggleGroup = (label) => {
+        setCollapsedGroups((prev) => ({ ...prev, [label]: !prev[label] }));
+    };
+
+    const seasonRoute = selectedSeasonId
         ? `/admin/seasons/${selectedSeasonId}`
+        : selectedParentId
+        ? `/admin/tournaments/${selectedParentId}/seasons`
         : '/admin/tournaments';
 
     const navGroups = [
         {
-            label: 'OVERVIEW',
+            label: 'Workspace',
+            visible: true,
             items: [
                 {
                     id: 'dashboard',
-                    label: 'Dashboard',
+                    label: 'Overview',
                     to: '/admin',
                     icon: LayoutDashboard,
                     isActive: (path) => path === '/admin'
-                }
-            ]
-        },
-        {
-            label: 'TOURNAMENT',
-            items: [
-                {
-                    id: 'tournaments',
-                    label: 'Tournament Management',
-                    to: '/admin/tournaments',
-                    icon: Trophy,
-                    isActive: (path) => path === '/admin/tournaments'
                 },
                 {
-                    id: 'seasons',
-                    label: 'Season Management',
-                    to: seasonRoute,
-                    icon: Layers,
+                    id: 'tournaments',
+                    label: 'Tournaments',
+                    to: '/admin/tournaments',
+                    icon: Trophy,
                     isActive: (path) =>
-                        path.startsWith('/admin/seasons') ||
-                        /^\/admin\/tournaments\/[^/]+\/seasons/.test(path) ||
-                        /^\/admin\/tournaments\/[^/]+\/season$/.test(path)
-                }
+                        path === '/admin/tournaments' ||
+                        /^\/admin\/tournaments\/[^/]+\/seasons/.test(path)
+                },
+                ...(selectedSeasonId
+                    ? [
+                          {
+                              id: 'seasons',
+                              label: 'Season Workspace',
+                              to: seasonRoute,
+                              icon: Layers,
+                              isActive: (path) =>
+                                  path.startsWith('/admin/seasons') ||
+                                  /^\/admin\/tournaments\/[^/]+\/season$/.test(path)
+                          }
+                      ]
+                    : [])
             ]
         },
         {
-            label: 'OPERATIONS',
+            label: 'Season Management',
+            visible: Boolean(selectedSeasonId),
             items: [
-                { id: 'users', label: 'User Management', to: '/admin/users', icon: Users },
-                { id: 'teams', label: 'Team Management', to: '/admin/teams', icon: Shield },
-                { id: 'players', label: 'Global Player Management', to: '/admin/players', icon: Globe },
-                { id: 'auction', label: 'Auction Management', to: '/admin/auction', icon: Gavel },
+                { id: 'auction', label: 'Live Auction', to: '/admin/auction', icon: Gavel },
+                { id: 'teams', label: 'Teams', to: '/admin/teams', icon: Shield },
                 { id: 'retention', label: 'Retention & RTM', to: '/admin/retention', icon: Repeat },
-                { id: 'trades', label: 'Trade Monitor', to: '/admin/trades', icon: ArrowLeftRight },
-                { id: 'points', label: 'Points & Leaderboard', to: '/admin/points', icon: BarChart3 },
-                { id: 'schedule', label: 'Matches & Schedule', to: '/admin/schedule', icon: CalendarDays }
+                { id: 'trades', label: 'Trades', to: '/admin/trades', icon: ArrowLeftRight }
             ]
         },
         {
-            label: 'SYSTEM',
+            label: 'Competition',
+            visible: Boolean(selectedSeasonId),
             items: [
+                { id: 'schedule', label: 'Match Schedule', to: '/admin/schedule', icon: CalendarDays },
+                { id: 'points', label: 'Points & Leaderboard', to: '/admin/points', icon: BarChart3 }
+            ]
+        },
+        {
+            label: 'Administration',
+            visible: true,
+            items: [
+                { id: 'players', label: 'Global Players', to: '/admin/players', icon: Globe },
+                { id: 'users', label: 'Users', to: '/admin/users', icon: Users },
                 { id: 'logs', label: 'Activity Logs', to: '/admin/logs', icon: ScrollText },
-                { id: 'settings', label: 'Settings', to: '/admin/settings', icon: Settings },
-                { id: 'operations', label: 'Operations Console', to: '/admin/operations', icon: Sliders }
+                { id: 'settings', label: 'Settings', to: '/admin/settings', icon: Settings }
             ]
         }
     ];
@@ -107,111 +120,140 @@ const AdminSidebar = ({
         }
     };
 
-    const renderNavContent = (isMobile = false) => (
-        <div className="flex flex-col h-full bg-admin-navy border-r border-white/[0.07] text-slate-200 select-none">
-            <div className="h-16 px-4 flex items-center justify-between border-b border-white/[0.07] shrink-0">
-                <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-9 h-9 rounded-xl bg-admin-green/15 border border-admin-green/35 flex items-center justify-center text-admin-green shrink-0">
-                        <Trophy size={18} />
-                    </div>
-                    {(!collapsed || isMobile) && (
-                        <div className="min-w-0">
-                            <p className="text-xs font-extrabold tracking-wider text-white uppercase truncate">
-                                Cricket Ops
-                            </p>
-                            <p className="text-[10px] font-semibold tracking-widest text-admin-green uppercase truncate">
-                                League Admin
-                            </p>
+    const renderNavContent = (isMobile = false) => {
+        const showLabels = !collapsed || isMobile;
+
+        return (
+            <div className="flex flex-col h-full bg-[#111827] text-slate-300 border-r border-slate-800 select-none">
+                {/* Brand Header */}
+                <div className="h-16 px-4 flex items-center justify-between border-b border-slate-800/80 shrink-0">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="w-8 h-8 rounded-lg bg-[#059669] flex items-center justify-center text-white shrink-0">
+                            <Trophy size={16} />
                         </div>
+                        {showLabels && (
+                            <div className="min-w-0">
+                                <p className="text-sm font-semibold text-white tracking-tight truncate">
+                                    IPL Fantasy
+                                </p>
+                                <p className="text-[11px] font-medium text-slate-400 truncate">
+                                    Admin Console
+                                </p>
+                            </div>
+                        )}
+                    </div>
+
+                    {isMobile ? (
+                        <button
+                            type="button"
+                            onClick={onCloseMobile}
+                            className="p-1.5 rounded-md text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+                            aria-label="Close navigation"
+                        >
+                            <X size={18} />
+                        </button>
+                    ) : (
+                        <button
+                            type="button"
+                            onClick={onToggleCollapse}
+                            className="hidden lg:inline-flex p-1.5 rounded-md text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+                            aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+                            title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+                        >
+                            {collapsed ? <ChevronRight size={16} /> : <ChevronLeft size={16} />}
+                        </button>
                     )}
                 </div>
 
-                {isMobile ? (
-                    <button
-                        type="button"
-                        onClick={onCloseMobile}
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5"
-                        aria-label="Close navigation"
-                    >
-                        <X size={18} />
-                    </button>
-                ) : (
-                    <button
-                        type="button"
-                        onClick={onToggleCollapse}
-                        className="hidden lg:inline-flex p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5 transition-colors"
-                        aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-                        title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-                    >
-                        {collapsed ? <ChevronRight size={16} /> : <ChevronLeft size={16} />}
-                    </button>
-                )}
-            </div>
+                {/* Navigation Groups */}
+                <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5" aria-label="Admin Navigation">
+                    {navGroups
+                        .filter((g) => g.visible)
+                        .map((group) => {
+                            const isGroupCollapsed = Boolean(collapsedGroups[group.label]) && showLabels;
+                            return (
+                                <div key={group.label}>
+                                    {showLabels && (
+                                        <button
+                                            type="button"
+                                            onClick={() => toggleGroup(group.label)}
+                                            className="w-full px-2.5 mb-1.5 flex items-center justify-between text-[11px] font-medium uppercase tracking-wider text-slate-400 hover:text-slate-200 transition-colors"
+                                        >
+                                            <span>{group.label}</span>
+                                            <ChevronDown
+                                                size={12}
+                                                className={cn(
+                                                    'transition-transform duration-150',
+                                                    isGroupCollapsed && '-rotate-90'
+                                                )}
+                                            />
+                                        </button>
+                                    )}
+                                    {!isGroupCollapsed && (
+                                        <div className="space-y-0.5">
+                                            {group.items.map((item) => {
+                                                const Icon = item.icon;
+                                                const active = item.isActive
+                                                    ? item.isActive(location.pathname)
+                                                    : location.pathname === item.to;
 
-            <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5" aria-label="Admin Navigation">
-                {navGroups.map((group) => (
-                    <div key={group.label}>
-                        {(!collapsed || isMobile) && (
-                            <p className="px-3 mb-2 text-[10px] font-bold uppercase tracking-widest text-slate-500">
-                                {group.label}
-                            </p>
-                        )}
-                        <div className="space-y-1">
-                            {group.items.map((item) => {
-                                const Icon = item.icon;
-                                const active = item.isActive
-                                    ? item.isActive(location.pathname)
-                                    : location.pathname === item.to;
+                                                return (
+                                                    <NavLink
+                                                        key={item.id}
+                                                        to={item.to}
+                                                        onClick={() => isMobile && onCloseMobile?.()}
+                                                        title={!showLabels ? item.label : undefined}
+                                                        className={cn(
+                                                            'flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[13px] font-medium transition-colors',
+                                                            active
+                                                                ? 'bg-[#059669] text-white'
+                                                                : 'text-slate-300 hover:text-white hover:bg-slate-800/70',
+                                                            !showLabels && 'justify-center px-2'
+                                                        )}
+                                                    >
+                                                        <Icon size={16} className="shrink-0" aria-hidden="true" />
+                                                        {showLabels && <span className="truncate">{item.label}</span>}
+                                                    </NavLink>
+                                                );
+                                            })}
+                                        </div>
+                                    )}
+                                </div>
+                            );
+                        })}
 
-                                return (
-                                    <NavLink
-                                        key={item.id}
-                                        to={item.to}
-                                        onClick={() => isMobile && onCloseMobile?.()}
-                                        title={collapsed && !isMobile ? item.label : undefined}
-                                        className={cn(
-                                            'flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-semibold transition-all border',
-                                            active
-                                                ? 'bg-admin-green/15 text-admin-green border-admin-green/30 shadow-sm'
-                                                : 'text-slate-400 border-transparent hover:text-white hover:bg-white/[0.04]',
-                                            collapsed && !isMobile && 'justify-center px-2'
-                                        )}
-                                    >
-                                        <Icon size={17} className="shrink-0" aria-hidden="true" />
-                                        {(!collapsed || isMobile) && (
-                                            <span className="truncate">{item.label}</span>
-                                        )}
-                                    </NavLink>
-                                );
-                            })}
+                    {showLabels && !selectedSeasonId && (
+                        <div className="mx-1 p-3 rounded-lg bg-slate-800/60 border border-slate-700/60 text-xs text-slate-400 leading-relaxed">
+                            Select or create a season to unlock Auction, Teams, Retention, Trades, Schedule, and Points navigation.
                         </div>
-                    </div>
-                ))}
-            </nav>
-
-            <div className="p-3 border-t border-white/[0.07] shrink-0">
-                <button
-                    type="button"
-                    onClick={handleLogout}
-                    title={collapsed && !isMobile ? 'Logout' : undefined}
-                    className={cn(
-                        'w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-semibold text-slate-400 hover:text-red-300 hover:bg-red-500/10 border border-transparent hover:border-red-500/20 transition-all',
-                        collapsed && !isMobile && 'justify-center px-2'
                     )}
-                >
-                    <LogOut size={16} className="shrink-0" aria-hidden="true" />
-                    {(!collapsed || isMobile) && <span>Sign Out</span>}
-                </button>
+                </nav>
+
+                {/* Sign Out */}
+                <div className="p-3 border-t border-slate-800/80 shrink-0">
+                    <button
+                        type="button"
+                        onClick={handleLogout}
+                        title={!showLabels ? 'Sign Out' : undefined}
+                        className={cn(
+                            'w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[13px] font-medium text-slate-300 hover:text-red-300 hover:bg-slate-800 transition-colors',
+                            !showLabels && 'justify-center px-2'
+                        )}
+                    >
+                        <LogOut size={16} className="shrink-0" aria-hidden="true" />
+                        {showLabels && <span>Sign Out</span>}
+                    </button>
+                </div>
             </div>
-        </div>
-    );
+        );
+    };
 
     return (
         <>
             <aside
                 className={cn(
-                    'hidden lg:block shrink-0 transition-all duration-200 sticky top-0 h-screen z-30',
-                    collapsed ? 'w-[72px]' : 'w-64'
+                    'hidden lg:block shrink-0 transition-all duration-150 sticky top-0 h-screen z-30',
+                    collapsed ? 'w-16' : 'w-60'
                 )}
             >
                 {renderNavContent(false)}
@@ -220,11 +262,11 @@ const AdminSidebar = ({
             {mobileOpen && (
                 <div className="fixed inset-0 z-50 lg:hidden flex">
                     <div
-                        className="fixed inset-0 bg-black/70 backdrop-blur-sm"
+                        className="fixed inset-0 bg-slate-900/50"
                         onClick={onCloseMobile}
                         aria-hidden="true"
                     />
-                    <div className="relative w-72 max-w-[85vw] h-full z-10 shadow-2xl">
+                    <div className="relative w-64 max-w-[85vw] h-full z-10 shadow-xl">
                         {renderNavContent(true)}
                     </div>
                 </div>

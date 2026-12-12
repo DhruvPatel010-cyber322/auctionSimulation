@@ -4,9 +4,6 @@ import { cn } from '../../lib/utils';
 import EmptyState from './EmptyState';
 import LoadingState from './LoadingState';
 
-/**
- * Reusable dark-surface data table with search filtering, tabular numbers, and responsive scroll.
- */
 const DataTable = ({
     columns = [],
     data = [],
@@ -14,6 +11,7 @@ const DataTable = ({
     searchable = false,
     searchPlaceholder = 'Search records...',
     searchKeys = [],
+    headerActions = null,
     loading = false,
     emptyTitle = 'No data available',
     emptyDescription = 'No matching records were found.',
@@ -35,25 +33,33 @@ const DataTable = ({
     }, [data, searchable, query, searchKeys, columns]);
 
     return (
-        <div className={cn('bg-admin-card border border-white/[0.08] rounded-2xl overflow-hidden', className)}>
-            {searchable && (
-                <div className="p-4 border-b border-white/[0.06] bg-admin-navy-light/50 flex items-center justify-between gap-3">
-                    <div className="relative flex-1 max-w-sm">
-                        <Search
-                            size={15}
-                            className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"
-                        />
-                        <input
-                            type="text"
-                            value={query}
-                            onChange={(e) => setQuery(e.target.value)}
-                            placeholder={searchPlaceholder}
-                            className="w-full pl-9 pr-3.5 py-2 rounded-xl bg-admin-navy border border-white/10 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-admin-green/60"
-                        />
+        <div className={cn('bg-white border border-[#E2E8F0] rounded-lg overflow-hidden', className)}>
+            {(searchable || headerActions) && (
+                <div className="px-4 py-3 border-b border-[#E2E8F0] bg-[#F8FAFC]/60 flex flex-wrap items-center justify-between gap-3">
+                    {searchable ? (
+                        <div className="relative flex-1 min-w-[200px] max-w-sm">
+                            <Search
+                                size={14}
+                                className="absolute left-3 top-1/2 -translate-y-1/2 text-[#64748B] pointer-events-none"
+                            />
+                            <input
+                                type="text"
+                                value={query}
+                                onChange={(e) => setQuery(e.target.value)}
+                                placeholder={searchPlaceholder}
+                                className="w-full h-9 pl-9 pr-3 rounded-lg bg-white border border-[#E2E8F0] text-sm text-[#111827] placeholder-[#94A3B8] focus:outline-none focus:border-[#059669]"
+                            />
+                        </div>
+                    ) : (
+                        <div />
+                    )}
+
+                    <div className="flex items-center gap-3">
+                        {headerActions}
+                        <span className="text-xs font-medium text-[#64748B] tabular-nums">
+                            {filteredData.length} {filteredData.length === 1 ? 'record' : 'records'}
+                        </span>
                     </div>
-                    <span className="text-[11px] font-medium text-slate-400 tabular-nums">
-                        {filteredData.length} {filteredData.length === 1 ? 'record' : 'records'}
-                    </span>
                 </div>
             )}
 
@@ -67,12 +73,12 @@ const DataTable = ({
                 <div className="overflow-x-auto">
                     <table className="w-full text-left border-collapse">
                         <thead>
-                            <tr className="bg-admin-navy-light/70 border-b border-white/[0.07]">
+                            <tr className="bg-[#F8FAFC] border-b border-[#E2E8F0]">
                                 {columns.map((col) => (
                                     <th
                                         key={col.key || col.label}
                                         className={cn(
-                                            'px-4 py-3 text-[11px] font-semibold uppercase tracking-wider text-slate-400 whitespace-nowrap',
+                                            'px-4 py-3 text-xs font-medium text-[#64748B] whitespace-nowrap',
                                             col.align === 'right' && 'text-right',
                                             col.align === 'center' && 'text-center',
                                             col.headerClassName
@@ -83,13 +89,13 @@ const DataTable = ({
                                 ))}
                             </tr>
                         </thead>
-                        <tbody className="divide-y divide-white/[0.06]">
+                        <tbody className="divide-y divide-[#E2E8F0]">
                             {filteredData.map((row, idx) => (
                                 <tr
                                     key={row?.[keyField] ?? idx}
                                     onClick={onRowClick ? () => onRowClick(row) : undefined}
                                     className={cn(
-                                        'transition-colors hover:bg-white/[0.03]',
+                                        'transition-colors hover:bg-[#F8FAFC]',
                                         onRowClick && 'cursor-pointer'
                                     )}
                                 >
@@ -97,7 +103,7 @@ const DataTable = ({
                                         <td
                                             key={col.key || col.label}
                                             className={cn(
-                                                'px-4 py-3 text-sm text-slate-200 whitespace-nowrap',
+                                                'px-4 py-3 text-sm text-[#111827] whitespace-nowrap',
                                                 col.numeric && 'tabular-nums',
                                                 col.align === 'right' && 'text-right',
                                                 col.align === 'center' && 'text-center',

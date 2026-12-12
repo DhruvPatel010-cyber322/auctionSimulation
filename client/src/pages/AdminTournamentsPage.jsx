@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Trophy, Plus, Edit2, Layers, Archive, RotateCcw, AlertTriangle } from 'lucide-react';
 import { useAdminContext } from '../components/admin/AdminContext';
+import PageHeader from '../components/admin/PageHeader';
 import DataTable from '../components/admin/DataTable';
 import StatusBadge from '../components/admin/StatusBadge';
 import EmptyState from '../components/admin/EmptyState';
@@ -21,7 +22,7 @@ const AdminTournamentsPage = () => {
     const [statusFilter, setStatusFilter] = useState('ALL');
     const [showCreateModal, setShowCreateModal] = useState(false);
     const [editingTournament, setEditingTournament] = useState(null);
-    const [statusTarget, setStatusTarget] = useState(null); // { tournament, nextStatus }
+    const [statusTarget, setStatusTarget] = useState(null);
     const [statusReason, setStatusReason] = useState('');
     const [updatingStatus, setUpdatingStatus] = useState(false);
     const [actionError, setActionError] = useState('');
@@ -61,29 +62,20 @@ const AdminTournamentsPage = () => {
                             <img
                                 src={t.logo}
                                 alt={t.name}
-                                className="w-9 h-9 rounded-xl object-cover border border-white/10 shrink-0"
+                                className="w-9 h-9 rounded-lg object-cover border border-[#E2E8F0] shrink-0"
                             />
                         ) : (
-                            <div className="w-9 h-9 rounded-xl bg-admin-navy border border-white/10 flex items-center justify-center text-admin-gold shrink-0">
+                            <div className="w-9 h-9 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] flex items-center justify-center text-[#059669] shrink-0">
                                 <Trophy size={16} />
                             </div>
                         )}
                         <div className="min-w-0">
-                            <p className="font-semibold text-white truncate max-w-[200px]">{t.name}</p>
-                            <p className="text-[11px] font-mono text-slate-400 truncate max-w-[180px]">
-                                {t.slug || '—'}
-                            </p>
+                            <p className="font-semibold text-[#111827] truncate max-w-[220px]">{t.name}</p>
+                            {t.description && (
+                                <p className="text-xs text-[#64748B] truncate max-w-[260px]">{t.description}</p>
+                            )}
                         </div>
                     </div>
-                )
-            },
-            {
-                key: 'description',
-                label: 'Description',
-                render: (t) => (
-                    <span className="text-xs text-slate-400 truncate block max-w-[240px]">
-                        {t.description || '—'}
-                    </span>
                 )
             },
             {
@@ -104,41 +96,40 @@ const AdminTournamentsPage = () => {
                 label: 'Seasons',
                 numeric: true,
                 render: (t) => (
-                    <span className="text-xs text-slate-200 tabular-nums">
+                    <span className="text-sm text-[#111827] tabular-nums">
                         {t.seasonsCount ?? (t.seasons || []).length} total{' '}
-                        <span className="text-slate-400">({t.activeSeasonsCount ?? 0} active)</span>
+                        <span className="text-xs text-[#64748B]">({t.activeSeasonsCount ?? 0} active)</span>
                     </span>
                 )
             },
             {
                 key: 'updatedAt',
-                label: 'Created / Updated',
+                label: 'Updated',
                 render: (t) => (
-                    <div className="text-[11px] text-slate-400 tabular-nums">
-                        <div>Created: {formatDisplayDate(t.createdAt)}</div>
-                        <div>Updated: {formatDisplayDate(t.updatedAt)}</div>
-                    </div>
+                    <span className="text-xs text-[#64748B] tabular-nums">
+                        {formatDisplayDate(t.updatedAt || t.createdAt)}
+                    </span>
                 )
             },
             {
                 key: 'actions',
-                label: 'Actions',
+                label: '',
                 align: 'right',
                 render: (t) => {
                     const st = t.status || 'ACTIVE';
                     return (
-                        <div className="inline-flex items-center gap-1.5">
+                        <div className="inline-flex items-center gap-2">
                             <button
                                 type="button"
                                 onClick={() => navigate(`/admin/tournaments/${t._id}/seasons`)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-admin-green/15 hover:bg-admin-green/25 border border-admin-green/30 text-admin-green text-xs font-semibold transition-colors"
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#059669] hover:bg-[#047857] text-white text-xs font-medium transition-colors"
                             >
-                                <Layers size={12} /> Open Seasons
+                                <Layers size={13} /> Open Seasons
                             </button>
                             <button
                                 type="button"
                                 onClick={() => setEditingTournament(t)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 text-xs font-semibold transition-colors"
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white hover:bg-[#F8FAFC] border border-[#E2E8F0] text-[#111827] text-xs font-medium transition-colors"
                             >
                                 <Edit2 size={12} /> Edit
                             </button>
@@ -149,8 +140,8 @@ const AdminTournamentsPage = () => {
                                         setActionError('');
                                         setStatusTarget({ tournament: t, nextStatus: 'ARCHIVED' });
                                     }}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/25 text-amber-300 text-xs font-semibold transition-colors"
-                                    title="Archive tournament (non-destructive)"
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white hover:bg-amber-50 border border-[#E2E8F0] text-[#64748B] hover:text-[#D97706] text-xs font-medium transition-colors"
+                                    title="Archive tournament"
                                 >
                                     <Archive size={12} /> Archive
                                 </button>
@@ -161,7 +152,7 @@ const AdminTournamentsPage = () => {
                                         setActionError('');
                                         setStatusTarget({ tournament: t, nextStatus: 'ACTIVE' });
                                     }}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-blue-500/10 hover:bg-blue-500/20 border border-blue-500/25 text-blue-300 text-xs font-semibold transition-colors"
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white hover:bg-emerald-50 border border-[#E2E8F0] text-[#059669] text-xs font-medium transition-colors"
                                 >
                                     <RotateCcw size={12} /> Restore
                                 </button>
@@ -176,50 +167,27 @@ const AdminTournamentsPage = () => {
 
     return (
         <div className="space-y-6">
-            {/* Top Bar */}
-            <div className="bg-admin-card border border-white/[0.08] rounded-2xl p-6 flex flex-wrap items-center justify-between gap-4">
-                <div>
-                    <h2 className="text-xl font-bold text-white tracking-tight">Parent Tournament Directory</h2>
-                    <p className="mt-1 text-sm text-slate-400">
-                        Each parent tournament represents an independent IPL league series containing multiple isolated seasons.
-                    </p>
-                </div>
-
-                <button
-                    type="button"
-                    onClick={() => setShowCreateModal(true)}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-admin-green hover:bg-emerald-600 text-slate-950 text-xs font-bold transition-colors"
-                >
-                    <Plus size={15} />
-                    <span>Create Parent Tournament</span>
-                </button>
-            </div>
+            <PageHeader
+                title="Tournaments"
+                description="Parent league containers holding independent child seasons."
+                actions={
+                    <button
+                        type="button"
+                        onClick={() => setShowCreateModal(true)}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#059669] hover:bg-[#047857] text-white text-sm font-medium transition-colors"
+                    >
+                        <Plus size={16} />
+                        <span>Create Tournament</span>
+                    </button>
+                }
+            />
 
             {(error || actionError) && (
-                <div className="p-4 rounded-2xl bg-red-500/15 border border-red-500/30 text-red-200 text-xs font-semibold flex items-center gap-2">
-                    <AlertTriangle size={16} className="shrink-0" />
+                <div className="p-4 rounded-lg bg-red-50 border border-red-200 text-[#DC2626] text-xs font-medium flex items-center gap-2">
+                    <AlertTriangle size={15} className="shrink-0" />
                     <span>{actionError || error}</span>
                 </div>
             )}
-
-            {/* Status Filter Pills */}
-            <div className="flex flex-wrap items-center gap-2">
-                {STATUS_FILTERS.map((st) => (
-                    <button
-                        key={st}
-                        type="button"
-                        onClick={() => setStatusFilter(st)}
-                        className={cn(
-                            'px-3.5 py-1.5 rounded-xl text-xs font-semibold border transition-colors',
-                            statusFilter === st
-                                ? 'bg-admin-green/15 text-admin-green border-admin-green/35'
-                                : 'bg-admin-card text-slate-400 border-white/[0.08] hover:text-white'
-                        )}
-                    >
-                        {st}
-                    </button>
-                ))}
-            </div>
 
             {!loading && parentTournaments.length === 0 ? (
                 <EmptyState
@@ -230,9 +198,9 @@ const AdminTournamentsPage = () => {
                         <button
                             type="button"
                             onClick={() => setShowCreateModal(true)}
-                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-admin-green hover:bg-emerald-600 text-slate-950 text-xs font-bold"
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#059669] hover:bg-[#047857] text-white text-sm font-medium"
                         >
-                            <Plus size={14} /> Create First Tournament
+                            <Plus size={15} /> Create First Tournament
                         </button>
                     }
                 />
@@ -242,10 +210,29 @@ const AdminTournamentsPage = () => {
                     data={filteredTournaments}
                     loading={loading}
                     searchable
-                    searchPlaceholder="Search by tournament name, slug, or description..."
+                    searchPlaceholder="Search tournaments..."
                     searchKeys={['name', 'slug', 'description', 'status']}
+                    headerActions={
+                        <div className="flex items-center gap-1 bg-white border border-[#E2E8F0] rounded-lg p-0.5">
+                            {STATUS_FILTERS.map((st) => (
+                                <button
+                                    key={st}
+                                    type="button"
+                                    onClick={() => setStatusFilter(st)}
+                                    className={cn(
+                                        'px-2.5 py-1 rounded-md text-xs font-medium transition-colors',
+                                        statusFilter === st
+                                            ? 'bg-[#059669] text-white'
+                                            : 'text-[#64748B] hover:text-[#111827]'
+                                    )}
+                                >
+                                    {st}
+                                </button>
+                            ))}
+                        </div>
+                    }
                     emptyTitle="No matching tournaments"
-                    emptyDescription="Try clearing the status filter or search query."
+                    emptyDescription="Clear the filter or search query to view all tournaments."
                 />
             )}
 
@@ -294,7 +281,7 @@ const AdminTournamentsPage = () => {
                     value={statusReason}
                     onChange={(e) => setStatusReason(e.target.value)}
                     placeholder="Audit reason (optional)..."
-                    className="w-full bg-admin-navy border border-white/10 rounded-xl px-3.5 py-2 text-xs text-white focus:outline-none focus:border-admin-green/60"
+                    className="w-full bg-white border border-[#E2E8F0] rounded-lg px-3 py-2 text-sm text-[#111827] placeholder-[#94A3B8] focus:outline-none focus:border-[#059669]"
                 />
             </ConfirmDialog>
         </div>

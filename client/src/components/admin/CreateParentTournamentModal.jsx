@@ -2,10 +2,6 @@ import React, { useEffect, useState } from 'react';
 import { X, Plus, AlertCircle } from 'lucide-react';
 import { createAdminParentTournament, updateAdminParentTournament } from '../../services/api';
 
-/**
- * Reusable modal for creating a new Parent Tournament (competition/league).
- * Uses existing backend API without inventing unsupported fields.
- */
 const CreateParentTournamentModal = ({ open, onClose, onCreated }) => {
     const [name, setName] = useState('');
     const [description, setDescription] = useState('');
@@ -107,20 +103,24 @@ const CreateParentTournamentModal = ({ open, onClose, onCreated }) => {
         }
     };
 
+    const inputClass =
+        'w-full bg-white border border-[#E2E8F0] rounded-lg px-3 py-2 text-sm text-[#111827] placeholder-[#94A3B8] focus:outline-none focus:border-[#059669]';
+    const labelClass = 'block text-xs font-medium text-[#64748B] mb-1';
+
     return (
         <div
-            className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+            className="fixed inset-0 z-50 bg-slate-900/45 flex items-center justify-center p-4 overflow-y-auto"
             role="dialog"
             aria-modal="true"
             aria-labelledby="create-parent-title"
         >
-            <div className="bg-admin-card border border-white/10 rounded-2xl max-w-xl w-full p-6 shadow-2xl my-8">
-                <div className="flex items-center justify-between border-b border-white/[0.08] pb-4 mb-5">
+            <div className="bg-white border border-[#E2E8F0] rounded-xl max-w-xl w-full p-6 shadow-xl my-8">
+                <div className="flex items-start justify-between border-b border-[#E2E8F0] pb-4 mb-5">
                     <div>
-                        <h3 id="create-parent-title" className="text-lg font-bold text-white">
+                        <h3 id="create-parent-title" className="text-base font-semibold text-[#111827]">
                             Create Parent Tournament
                         </h3>
-                        <p className="text-xs text-slate-400 mt-0.5">
+                        <p className="text-xs text-[#64748B] mt-0.5">
                             Define an IPL series container. Child seasons are created separately inside it.
                         </p>
                     </div>
@@ -128,7 +128,7 @@ const CreateParentTournamentModal = ({ open, onClose, onCreated }) => {
                         type="button"
                         onClick={onClose}
                         disabled={saving}
-                        className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white transition-colors"
+                        className="p-1.5 rounded-lg text-[#64748B] hover:text-[#111827] hover:bg-[#F8FAFC] transition-colors"
                         aria-label="Close modal"
                     >
                         <X size={18} />
@@ -136,8 +136,8 @@ const CreateParentTournamentModal = ({ open, onClose, onCreated }) => {
                 </div>
 
                 {error && (
-                    <div className="mb-4 p-3 rounded-xl bg-red-500/15 border border-red-500/30 text-red-200 text-xs font-semibold flex items-center gap-2">
-                        <AlertCircle size={16} className="shrink-0" />
+                    <div className="mb-4 p-3 rounded-lg bg-red-50 border border-red-200 text-[#DC2626] text-xs font-medium flex items-center gap-2">
+                        <AlertCircle size={15} className="shrink-0" />
                         <span>{error}</span>
                     </div>
                 )}
@@ -145,26 +145,22 @@ const CreateParentTournamentModal = ({ open, onClose, onCreated }) => {
                 <form onSubmit={handleSubmit} className="space-y-4">
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div>
-                            <label className="block text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1">
-                                Tournament Name *
-                            </label>
+                            <label className={labelClass}>Tournament Name *</label>
                             <input
                                 type="text"
                                 value={name}
                                 onChange={(e) => setName(e.target.value)}
                                 placeholder="e.g. IPL Fantasy League"
-                                className="w-full bg-admin-navy border border-white/10 rounded-xl px-3.5 py-2.5 text-sm text-white font-medium focus:outline-none focus:border-admin-green/60"
+                                className={inputClass}
                                 required
                             />
                         </div>
                         <div>
-                            <label className="block text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1">
-                                Status
-                            </label>
+                            <label className={labelClass}>Status</label>
                             <select
                                 value={status}
                                 onChange={(e) => setStatus(e.target.value)}
-                                className="w-full bg-admin-navy border border-white/10 rounded-xl px-3.5 py-2.5 text-sm text-white font-medium focus:outline-none focus:border-admin-green/60"
+                                className={inputClass}
                             >
                                 <option value="ACTIVE">ACTIVE</option>
                                 <option value="INACTIVE">INACTIVE</option>
@@ -174,105 +170,89 @@ const CreateParentTournamentModal = ({ open, onClose, onCreated }) => {
                     </div>
 
                     <div>
-                        <label className="block text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1">
-                            Description
-                        </label>
+                        <label className={labelClass}>Description</label>
                         <textarea
                             rows={2}
                             value={description}
                             onChange={(e) => setDescription(e.target.value)}
-                            placeholder="Overview of this fantasy competition..."
-                            className="w-full bg-admin-navy border border-white/10 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-admin-green/60"
+                            placeholder="Overview of this competition..."
+                            className={inputClass}
                         />
                     </div>
 
                     <div>
-                        <label className="block text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-1">
-                            Logo URL (Optional)
-                        </label>
+                        <label className={labelClass}>Logo URL (Optional)</label>
                         <input
                             type="text"
                             value={logo}
                             onChange={(e) => setLogo(e.target.value)}
                             placeholder="https://..."
-                            className="w-full bg-admin-navy border border-white/10 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-admin-green/60"
+                            className={inputClass}
                         />
                     </div>
 
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 p-4 rounded-2xl bg-admin-navy-light border border-white/[0.08]">
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 p-4 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0]">
                         <div>
-                            <label className="block text-[10px] font-semibold text-slate-400 uppercase tracking-wider mb-1">
-                                Initial Purse (₹ Cr)
-                            </label>
+                            <label className={labelClass}>Initial Purse (₹ Cr)</label>
                             <input
                                 type="number"
                                 min="1"
                                 step="any"
                                 value={defaultPurse}
                                 onChange={(e) => setDefaultPurse(e.target.value)}
-                                className="w-full bg-admin-navy border border-white/10 rounded-xl px-3 py-2 text-xs text-white tabular-nums"
+                                className={`${inputClass} tabular-nums`}
                             />
                         </div>
                         <div>
-                            <label className="block text-[10px] font-semibold text-slate-400 uppercase tracking-wider mb-1">
-                                Max Squad (Players)
-                            </label>
+                            <label className={labelClass}>Max Squad</label>
                             <input
                                 type="number"
                                 min="1"
                                 step="1"
                                 value={maxSquadSize}
                                 onChange={(e) => setMaxSquadSize(e.target.value)}
-                                className="w-full bg-admin-navy border border-white/10 rounded-xl px-3 py-2 text-xs text-white tabular-nums"
+                                className={`${inputClass} tabular-nums`}
                             />
                         </div>
                         <div>
-                            <label className="block text-[10px] font-semibold text-slate-400 uppercase tracking-wider mb-1">
-                                Max Overseas (Squad)
-                            </label>
+                            <label className={labelClass}>Max Overseas</label>
                             <input
                                 type="number"
                                 min="0"
                                 step="1"
                                 value={maxOverseas}
                                 onChange={(e) => setMaxOverseas(e.target.value)}
-                                className="w-full bg-admin-navy border border-white/10 rounded-xl px-3 py-2 text-xs text-white tabular-nums"
+                                className={`${inputClass} tabular-nums`}
                             />
                         </div>
                         <div>
-                            <label className="block text-[10px] font-semibold text-slate-400 uppercase tracking-wider mb-1">
-                                Bid Duration (sec)
-                            </label>
+                            <label className={labelClass}>Bid Duration (sec)</label>
                             <input
                                 type="number"
                                 min="1"
                                 step="1"
                                 value={bidDuration}
                                 onChange={(e) => setBidDuration(e.target.value)}
-                                className="w-full bg-admin-navy border border-white/10 rounded-xl px-3 py-2 text-xs text-white tabular-nums"
+                                className={`${inputClass} tabular-nums`}
                             />
                         </div>
                         <div>
-                            <label className="block text-[10px] font-semibold text-slate-400 uppercase tracking-wider mb-1">
-                                Next Delay (sec)
-                            </label>
+                            <label className={labelClass}>Next Delay (sec)</label>
                             <input
                                 type="number"
                                 min="0"
                                 step="1"
                                 value={transitionDuration}
                                 onChange={(e) => setTransitionDuration(e.target.value)}
-                                className="w-full bg-admin-navy border border-white/10 rounded-xl px-3 py-2 text-xs text-white tabular-nums"
+                                className={`${inputClass} tabular-nums`}
                             />
                         </div>
                         <div>
-                            <label className="block text-[10px] font-semibold text-slate-400 uppercase tracking-wider mb-1">
-                                Default Mode
-                            </label>
+                            <label className={labelClass}>Default Mode</label>
                             <select
                                 value={defaultSelectionMode}
                                 onChange={(e) => setDefaultSelectionMode(e.target.value)}
-                                className="w-full bg-admin-navy border border-white/10 rounded-xl px-3 py-2 text-xs text-white"
+                                className={inputClass}
                             >
                                 <option value="USER_CHOICE">USER_CHOICE</option>
                                 <option value="ADMIN_ASSIGN">ADMIN_ASSIGN</option>
@@ -280,19 +260,19 @@ const CreateParentTournamentModal = ({ open, onClose, onCreated }) => {
                         </div>
                     </div>
 
-                    <div className="flex justify-end gap-3 pt-3 border-t border-white/[0.08]">
+                    <div className="flex justify-end gap-2.5 pt-3 border-t border-[#E2E8F0]">
                         <button
                             type="button"
                             onClick={onClose}
                             disabled={saving}
-                            className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 text-xs font-semibold"
+                            className="px-4 py-2 rounded-lg bg-white hover:bg-[#F8FAFC] border border-[#E2E8F0] text-[#111827] text-sm font-medium"
                         >
                             Cancel
                         </button>
                         <button
                             type="submit"
                             disabled={saving}
-                            className="px-5 py-2 rounded-xl bg-admin-green hover:bg-emerald-600 disabled:opacity-50 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5"
+                            className="px-4 py-2 rounded-lg bg-[#059669] hover:bg-[#047857] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center gap-1.5"
                         >
                             <Plus size={15} />
                             {saving ? 'Creating...' : 'Create Tournament'}

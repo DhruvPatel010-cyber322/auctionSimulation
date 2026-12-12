@@ -9,15 +9,15 @@ const LoadingState = ({
     return (
         <div
             className={cn(
-                'flex flex-col items-center justify-center gap-3 text-slate-300',
+                'flex flex-col items-center justify-center gap-3 text-[#64748B]',
                 fullScreen ? 'min-h-[60vh]' : 'py-12',
                 className
             )}
             role="status"
             aria-live="polite"
         >
-            <div className="w-9 h-9 rounded-full border-2 border-white/10 border-t-admin-green animate-spin" />
-            <p className="text-xs font-medium text-slate-400 tracking-wide">{label}</p>
+            <div className="w-8 h-8 rounded-full border-2 border-[#E2E8F0] border-t-[#059669] animate-spin" />
+            <p className="text-xs font-medium text-[#64748B]">{label}</p>
         </div>
     );
 };

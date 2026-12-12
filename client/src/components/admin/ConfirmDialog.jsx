@@ -3,14 +3,11 @@ import { AlertTriangle, X } from 'lucide-react';
 import { cn } from '../../lib/utils';
 
 const BUTTON_VARIANTS = {
-    danger: 'bg-admin-danger hover:bg-red-600 text-white',
-    green: 'bg-admin-green hover:bg-emerald-600 text-slate-950 font-semibold',
-    gold: 'bg-admin-gold hover:bg-amber-400 text-slate-950 font-semibold'
+    danger: 'bg-[#DC2626] hover:bg-red-700 text-white',
+    green: 'bg-[#059669] hover:bg-[#047857] text-white',
+    gold: 'bg-[#D97706] hover:bg-amber-700 text-white'
 };
 
-/**
- * Accessible dark confirmation dialog replacing native window.confirm / alert calls.
- */
 const ConfirmDialog = ({
     open,
     title = 'Confirm Action',
@@ -36,27 +33,27 @@ const ConfirmDialog = ({
 
     return (
         <div
-            className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+            className="fixed inset-0 z-50 bg-slate-900/45 flex items-center justify-center p-4"
             role="dialog"
             aria-modal="true"
             aria-labelledby="confirm-dialog-title"
         >
-            <div className="bg-admin-card border border-white/10 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4">
+            <div className="bg-white border border-[#E2E8F0] rounded-xl max-w-md w-full p-6 shadow-xl space-y-4">
                 <div className="flex items-start justify-between gap-3">
                     <div className="flex items-center gap-3">
                         <div
                             className={cn(
-                                'w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border',
+                                'w-9 h-9 rounded-lg flex items-center justify-center shrink-0',
                                 variant === 'danger'
-                                    ? 'bg-red-500/15 text-admin-danger border-red-500/30'
+                                    ? 'bg-red-50 text-[#DC2626]'
                                     : variant === 'gold'
-                                    ? 'bg-amber-500/15 text-admin-gold border-amber-500/30'
-                                    : 'bg-emerald-500/15 text-admin-green border-emerald-500/30'
+                                    ? 'bg-amber-50 text-[#D97706]'
+                                    : 'bg-emerald-50 text-[#059669]'
                             )}
                         >
                             <AlertTriangle size={18} />
                         </div>
-                        <h3 id="confirm-dialog-title" className="text-base font-bold text-white">
+                        <h3 id="confirm-dialog-title" className="text-base font-semibold text-[#111827]">
                             {title}
                         </h3>
                     </div>
@@ -64,7 +61,7 @@ const ConfirmDialog = ({
                         type="button"
                         onClick={onCancel}
                         disabled={loading}
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/5 transition-colors"
+                        className="p-1.5 rounded-lg text-[#64748B] hover:text-[#111827] hover:bg-[#F8FAFC] transition-colors"
                         aria-label="Close dialog"
                     >
                         <X size={16} />
@@ -72,7 +69,7 @@ const ConfirmDialog = ({
                 </div>
 
                 {description && (
-                    <p className="text-sm text-slate-300 leading-relaxed">{description}</p>
+                    <p className="text-sm text-[#64748B] leading-relaxed">{description}</p>
                 )}
 
                 {children}
@@ -82,7 +79,7 @@ const ConfirmDialog = ({
                         type="button"
                         onClick={onCancel}
                         disabled={loading}
-                        className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-slate-300 transition-colors"
+                        className="px-4 py-2 rounded-lg bg-white hover:bg-[#F8FAFC] border border-[#E2E8F0] text-sm font-medium text-[#111827] transition-colors"
                     >
                         {cancelLabel}
                     </button>
@@ -91,7 +88,7 @@ const ConfirmDialog = ({
                         onClick={onConfirm}
                         disabled={loading}
                         className={cn(
-                            'px-4 py-2 rounded-xl text-xs font-semibold transition-colors disabled:opacity-50',
+                            'px-4 py-2 rounded-lg text-sm font-medium transition-colors disabled:opacity-50',
                             BUTTON_VARIANTS[variant] || BUTTON_VARIANTS.danger
                         )}
                     >

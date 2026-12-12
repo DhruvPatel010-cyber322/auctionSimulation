@@ -11,7 +11,7 @@ const AdminLayoutInner = ({ children }) => {
     const [mobileOpen, setMobileOpen] = useState(false);
 
     return (
-        <div className="min-h-screen bg-admin-bg text-slate-100 flex">
+        <div className="min-h-screen bg-[#F8FAFC] text-[#111827] flex">
             <AdminSidebar
                 collapsed={collapsed}
                 onToggleCollapse={() => setCollapsed((prev) => !prev)}
@@ -21,9 +21,11 @@ const AdminLayoutInner = ({ children }) => {
 
             <div className="flex-1 flex flex-col min-w-0">
                 <AdminHeader onOpenMobileNav={() => setMobileOpen(true)} />
-                <AdminContextBar />
-                <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1600px] w-full mx-auto">
-                    <Suspense fallback={<RouteFallback dark label="Loading admin module..." />}>
+                <div className="md:hidden">
+                    <AdminContextBar compactMobile />
+                </div>
+                <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
+                    <Suspense fallback={<RouteFallback label="Loading view..." />}>
                         {children || <Outlet />}
                     </Suspense>
                 </main>

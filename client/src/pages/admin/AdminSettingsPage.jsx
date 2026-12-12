@@ -1,16 +1,10 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
-    Settings,
-    Trophy,
-    Layers,
-    Radio,
-    ShieldCheck,
     Save,
     RefreshCw,
     AlertTriangle,
     CheckCircle2,
-    Database,
     ExternalLink,
     Lock
 } from 'lucide-react';
@@ -20,8 +14,9 @@ import {
     updateAdminParentTournament,
     updateAdminSeasonMetadata
 } from '../../services/api';
-import StatCard from '../../components/admin/StatCard';
+import PageHeader from '../../components/admin/PageHeader';
 import StatusBadge from '../../components/admin/StatusBadge';
+import Tabs from '../../components/admin/Tabs';
 import LoadingState from '../../components/admin/LoadingState';
 import { cn } from '../../lib/utils';
 
@@ -38,8 +33,8 @@ const AdminSettingsPage = () => {
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState('');
     const [feedback, setFeedback] = useState(null);
+    const [activeTab, setActiveTab] = useState('TOURNAMENT');
 
-    // Parent Tournament Defaults State
     const [parentForm, setParentForm] = useState({
         name: '',
         description: '',
@@ -53,7 +48,6 @@ const AdminSettingsPage = () => {
     });
     const [savingParent, setSavingParent] = useState(false);
 
-    // Child Season Summary / Mode & Auction Config State
     const [selectionMode, setSelectionMode] = useState('USER_CHOICE');
     const [seasonConfigForm, setSeasonConfigForm] = useState({
         defaultPurse: 120,
@@ -111,6 +105,19 @@ const AdminSettingsPage = () => {
         });
     }, [selectedSeason, selectedParent]);
 
+    const isEndedSeason =
+        selectedSeason?.status === 'CLOSED' ||
+        selectedSeason?.status === 'ARCHIVED' ||
+        selectedSeason?.seasonPhase === 'SEASON_ENDED';
+    const canEditSelectionMode = selectedSeason && !isEndedSeason && (selectedSeason.status || 'OPEN') === 'OPEN';
+    const canEditStructuralLimits = Boolean(
+        selectedSeason &&
+        !isEndedSeason &&
+        (selectedSeason.seasonPhase || 'NOT_STARTED') === 'NOT_STARTED' &&
+        !selectedSeason.retentionLocked
+    );
+    const canEditTimingSettings = Boolean(selectedSeason && !isEndedSeason);
+
     const validateConfigInputs = (cfg) => {
         const purse = Number(cfg.defaultPurse);
         const squadMax = Number(cfg.maxSquadSize);
@@ -131,7 +138,7 @@ const AdminSettingsPage = () => {
             return 'Bid duration must be a whole number >= 1 second.';
         }
         if (cfg.transitionDuration === '' || !Number.isInteger(transitionSec) || transitionSec < 0) {
-            return 'Automatic transition delay must be a whole number >= 0 seconds (0 is allowed).';
+            return 'Automatic transition delay must be a whole number >= 0 seconds.';
         }
         return null;
     };
@@ -164,7 +171,7 @@ const AdminSettingsPage = () => {
             });
             setFeedback({
                 success: true,
-                message: `Saved IPL defaults for parent tournament "${parentForm.name}". Existing seasons remain isolated.`
+                message: `Saved IPL defaults for parent tournament "${parentForm.name}". Existing seasons stay isolated.`
             });
             await Promise.all([refreshContext(false), loadSystemStatus()]);
         } catch (err) {
@@ -204,7 +211,7 @@ const AdminSettingsPage = () => {
             await updateAdminSeasonMetadata(selectedSeasonId, payload);
             setFeedback({
                 success: true,
-                message: `Saved auction settings for ${selectedSeason?.seasonName || 'Season'}. Existing team purses & live turn deadlines remain untouched.`
+                message: `Saved auction settings for ${selectedSeason?.seasonName || 'Season'}.`
             });
             await Promise.all([refreshContext(false), loadSystemStatus()]);
         } catch (err) {
@@ -242,54 +249,44 @@ const AdminSettingsPage = () => {
     };
 
     if (loading && !systemSettings) {
-        return <LoadingState label="Loading settings & system configuration..." />;
+        return <LoadingState label="Loading configuration..." />;
     }
 
     const pointsApi = systemSettings?.pointsApi || {};
     const sysInfo = systemSettings?.systemInfo || {};
     const seasonNumber = Number(selectedSeason?.seasonNumber ?? selectedSeason?.season ?? 1);
-    const isEndedSeason =
-        selectedSeason?.status === 'CLOSED' ||
-        selectedSeason?.status === 'ARCHIVED' ||
-        selectedSeason?.seasonPhase === 'SEASON_ENDED';
-    const canEditSelectionMode = selectedSeason && !isEndedSeason && (selectedSeason.status || 'OPEN') === 'OPEN';
-    const canEditStructuralLimits = Boolean(
-        selectedSeason &&
-        !isEndedSeason &&
-        (selectedSeason.seasonPhase || 'NOT_STARTED') === 'NOT_STARTED' &&
-        !selectedSeason.retentionLocked
-    );
-    const canEditTimingSettings = Boolean(selectedSeason && !isEndedSeason);
+
+    const tabs = [
+        { id: 'TOURNAMENT', label: 'General & Tournament Defaults' },
+        { id: 'SEASON_RULES', label: 'Auction & Squad Rules' },
+        { id: 'RETENTION_HEALTH', label: 'Retention & System Health' }
+    ];
+
+    const inputClass =
+        'w-full px-3 py-2 rounded-lg bg-white border border-[#E2E8F0] text-sm text-[#111827] focus:outline-none focus:border-[#059669] disabled:bg-slate-50 disabled:text-[#64748B]';
+    const labelClass = 'block text-xs font-medium text-[#64748B] mb-1';
 
     return (
         <div className="space-y-6">
-            {/* Header */}
-            <div className="bg-admin-card border border-white/[0.08] rounded-2xl p-6 flex flex-wrap items-center justify-between gap-4">
-                <div className="space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                        <StatusBadge label="Configuration" variant="blue" />
-                        <StatusBadge label="Read-Only Secret Safety" variant="green" />
-                    </div>
-                    <h2 className="text-xl font-bold text-white tracking-tight">Settings &amp; Platform Configuration</h2>
-                    <p className="text-xs text-slate-400">
-                        Manage Parent Tournament defaults, inspect Child Season parameters, verify Live Points API status, and check runtime isolation health.
-                    </p>
-                </div>
-
-                <button
-                    type="button"
-                    onClick={loadSystemStatus}
-                    disabled={loading}
-                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-slate-200"
-                >
-                    <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
-                    <span>Refresh Status</span>
-                </button>
-            </div>
+            <PageHeader
+                title="Settings"
+                description="Configure parent tournament defaults, season auction/squad rules, and verify platform health."
+                actions={
+                    <button
+                        type="button"
+                        onClick={loadSystemStatus}
+                        disabled={loading}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white hover:bg-[#F8FAFC] border border-[#E2E8F0] text-sm font-medium text-[#111827]"
+                    >
+                        <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
+                        <span>Refresh</span>
+                    </button>
+                }
+            />
 
             {error && (
-                <div className="p-4 rounded-xl bg-red-500/15 border border-red-500/30 text-red-200 text-xs font-semibold flex items-center gap-2">
-                    <AlertTriangle size={16} />
+                <div className="p-4 rounded-lg bg-red-50 border border-red-200 text-[#DC2626] text-xs font-medium flex items-center gap-2">
+                    <AlertTriangle size={15} />
                     <span>{error}</span>
                 </div>
             )}
@@ -297,221 +294,188 @@ const AdminSettingsPage = () => {
             {feedback && (
                 <div
                     className={cn(
-                        'p-4 rounded-xl border text-xs font-semibold flex items-center gap-2',
+                        'p-4 rounded-lg border text-xs font-medium flex items-center gap-2',
                         feedback.success
-                            ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-200'
-                            : 'bg-red-500/15 border-red-500/30 text-red-200'
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                            : 'bg-red-50 border-red-200 text-[#DC2626]'
                     )}
                 >
-                    {feedback.success ? <CheckCircle2 size={16} /> : <AlertTriangle size={16} />}
+                    {feedback.success ? <CheckCircle2 size={15} /> : <AlertTriangle size={15} />}
                     <span>{feedback.message}</span>
                 </div>
             )}
 
-            {/* Safe Read-Only API & Runtime KPIs */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                <StatCard
-                    label="Live Points API"
-                    value={pointsApi.livePointsApiConfigured ? 'Configured' : 'Not Set'}
-                    subtext="Environment config status (URL & keys hidden)"
-                    icon={Radio}
-                    accent={pointsApi.livePointsApiConfigured ? 'green' : 'gold'}
-                />
-                <StatCard
-                    label="MongoDB Status"
-                    value={sysInfo.databaseConnected ? 'Connected' : 'Disconnected'}
-                    subtext={`Env: ${sysInfo.environment || 'development'} • Node ${sysInfo.nodeVersion || ''}`}
-                    icon={Database}
-                    accent={sysInfo.databaseConnected ? 'green' : 'danger'}
-                />
-                <StatCard
-                    label="Dream11 Module"
-                    value={sysInfo.dream11Separated ? 'Isolated' : 'Shared'}
-                    subtext="Independent connection & scoring preserved"
-                    icon={ShieldCheck}
-                    accent="blue"
-                />
-                <StatCard
-                    label="Hierarchy Scale"
-                    value={`${sysInfo.hierarchyCounts?.parentTournaments ?? 0} / ${sysInfo.hierarchyCounts?.seasons ?? 0}`}
-                    subtext={`${sysInfo.hierarchyCounts?.activeSeasons ?? 0} active season(s)`}
-                    icon={Layers}
-                    accent="green"
-                />
-            </div>
+            <Tabs tabs={tabs} activeTab={activeTab} onChange={setActiveTab} />
 
-            {/* Section 1: Parent Tournament Settings */}
-            <form
-                onSubmit={handleSaveParentDefaults}
-                className="bg-admin-card border border-white/[0.08] rounded-2xl p-6 space-y-5"
-            >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2.5">
-                        <div className="w-9 h-9 rounded-xl bg-blue-500/15 border border-blue-500/30 flex items-center justify-center text-blue-300">
-                            <Trophy size={16} />
-                        </div>
+            {activeTab === 'TOURNAMENT' && (
+                <form
+                    onSubmit={handleSaveParentDefaults}
+                    className="bg-white border border-[#E2E8F0] rounded-lg p-6 space-y-5"
+                >
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-[#E2E8F0]">
                         <div>
-                            <h3 className="text-base font-bold text-white">Parent Tournament Configuration</h3>
-                            <p className="text-xs text-slate-400">
-                                Governs competition metadata and defaults inherited by newly created seasons. Existing child seasons retain their own isolated records.
+                            <h3 className="text-base font-semibold text-[#111827]">General &amp; Tournament Defaults</h3>
+                            <p className="text-xs text-[#64748B] mt-0.5">
+                                Defaults inherited by newly created seasons. Existing child seasons retain isolated configuration.
                             </p>
                         </div>
+                        {selectedParent && (
+                            <StatusBadge
+                                label={selectedParent.status}
+                                variant={selectedParent.status === 'ACTIVE' ? 'green' : 'gold'}
+                            />
+                        )}
                     </div>
-                    {selectedParent && <StatusBadge label={selectedParent.status} variant={selectedParent.status === 'ACTIVE' ? 'green' : 'gold'} />}
-                </div>
 
-                {!selectedParent ? (
-                    <p className="text-xs text-slate-400">Select a Parent Tournament from the context bar above to edit its defaults.</p>
-                ) : (
-                    <>
-                        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                            <label className="block space-y-1.5">
-                                <span className="text-[11px] font-semibold text-slate-400">Tournament Name</span>
-                                <input
-                                    type="text"
-                                    required
-                                    value={parentForm.name}
-                                    onChange={(e) => setParentForm((p) => ({ ...p, name: e.target.value }))}
-                                    className="w-full px-3.5 py-2 rounded-xl bg-admin-navy border border-white/10 text-xs text-white focus:outline-none focus:border-admin-green/60"
-                                />
-                            </label>
-                            <div className="space-y-1.5">
-                                <span className="block text-[11px] font-semibold text-slate-400">Supported League</span>
-                                <div className="w-full px-3.5 py-2 rounded-xl bg-admin-navy/60 border border-white/10 text-xs text-admin-green font-bold flex items-center justify-between">
-                                    <span>IPL (Indian Premier League)</span>
-                                    <Lock size={12} className="text-slate-400" />
+                    {!selectedParent ? (
+                        <p className="text-sm text-[#64748B]">Select a tournament from the header to edit its defaults.</p>
+                    ) : (
+                        <>
+                            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                                <div>
+                                    <label className={labelClass}>Tournament Name</label>
+                                    <input
+                                        type="text"
+                                        required
+                                        value={parentForm.name}
+                                        onChange={(e) => setParentForm((p) => ({ ...p, name: e.target.value }))}
+                                        className={inputClass}
+                                    />
+                                </div>
+                                <div>
+                                    <label className={labelClass}>Supported League</label>
+                                    <div className="w-full h-[38px] px-3 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-sm text-[#059669] font-medium flex items-center justify-between">
+                                        <span>IPL (Indian Premier League)</span>
+                                        <Lock size={12} className="text-[#64748B]" />
+                                    </div>
+                                </div>
+                                <div>
+                                    <label className={labelClass}>Lifecycle Status</label>
+                                    <select
+                                        value={parentForm.status}
+                                        onChange={(e) => setParentForm((p) => ({ ...p, status: e.target.value }))}
+                                        className={inputClass}
+                                    >
+                                        <option value="ACTIVE">ACTIVE</option>
+                                        <option value="INACTIVE">INACTIVE</option>
+                                        <option value="ARCHIVED">ARCHIVED</option>
+                                    </select>
                                 </div>
                             </div>
-                            <label className="block space-y-1.5">
-                                <span className="text-[11px] font-semibold text-slate-400">Lifecycle Status</span>
-                                <select
-                                    value={parentForm.status}
-                                    onChange={(e) => setParentForm((p) => ({ ...p, status: e.target.value }))}
-                                    className="w-full px-3.5 py-2 rounded-xl bg-admin-navy border border-white/10 text-xs text-white"
-                                >
-                                    <option value="ACTIVE">ACTIVE</option>
-                                    <option value="INACTIVE">INACTIVE</option>
-                                    <option value="ARCHIVED">ARCHIVED</option>
-                                </select>
-                            </label>
-                        </div>
 
-                        <label className="block space-y-1.5">
-                            <span className="text-[11px] font-semibold text-slate-400">Description</span>
-                            <textarea
-                                rows={2}
-                                value={parentForm.description}
-                                onChange={(e) => setParentForm((p) => ({ ...p, description: e.target.value }))}
-                                className="w-full px-3.5 py-2 rounded-xl bg-admin-navy border border-white/10 text-xs text-white focus:outline-none focus:border-admin-green/60"
-                            />
-                        </label>
+                            <div>
+                                <label className={labelClass}>Description</label>
+                                <textarea
+                                    rows={2}
+                                    value={parentForm.description}
+                                    onChange={(e) => setParentForm((p) => ({ ...p, description: e.target.value }))}
+                                    className={inputClass}
+                                />
+                            </div>
 
-                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4">
-                            <label className="block space-y-1.5 lg:col-span-2">
-                                <span className="text-[11px] font-semibold text-slate-400">Default Team Assignment</span>
-                                <select
-                                    value={parentForm.defaultSelectionMode}
-                                    onChange={(e) => setParentForm((p) => ({ ...p, defaultSelectionMode: e.target.value }))}
-                                    className="w-full px-3.5 py-2 rounded-xl bg-admin-navy border border-white/10 text-xs text-white"
-                                >
-                                    <option value="USER_CHOICE">USER_CHOICE (Self-Pick)</option>
-                                    <option value="ADMIN_ASSIGN">ADMIN_ASSIGN (Admin Assigned)</option>
-                                </select>
-                            </label>
-                            <label className="block space-y-1.5">
-                                <span className="text-[11px] font-semibold text-slate-400">Initial Purse (₹ Cr)</span>
-                                <input
-                                    type="number"
-                                    min={1}
-                                    step="any"
-                                    value={parentForm.defaultPurse}
-                                    onChange={(e) => setParentForm((p) => ({ ...p, defaultPurse: e.target.value }))}
-                                    className="w-full px-3.5 py-2 rounded-xl bg-admin-navy border border-white/10 text-xs text-white tabular-nums"
-                                />
-                            </label>
-                            <label className="block space-y-1.5">
-                                <span className="text-[11px] font-semibold text-slate-400">Max Squad (Players)</span>
-                                <input
-                                    type="number"
-                                    min={1}
-                                    step={1}
-                                    value={parentForm.maxSquadSize}
-                                    onChange={(e) => setParentForm((p) => ({ ...p, maxSquadSize: e.target.value }))}
-                                    className="w-full px-3.5 py-2 rounded-xl bg-admin-navy border border-white/10 text-xs text-white tabular-nums"
-                                />
-                            </label>
-                            <label className="block space-y-1.5">
-                                <span className="text-[11px] font-semibold text-slate-400">Max Overseas (Squad)</span>
-                                <input
-                                    type="number"
-                                    min={0}
-                                    step={1}
-                                    value={parentForm.maxOverseas}
-                                    onChange={(e) => setParentForm((p) => ({ ...p, maxOverseas: e.target.value }))}
-                                    className="w-full px-3.5 py-2 rounded-xl bg-admin-navy border border-white/10 text-xs text-white tabular-nums"
-                                />
-                            </label>
-                            <div className="grid grid-cols-2 gap-2">
-                                <label className="block space-y-1.5">
-                                    <span className="text-[11px] font-semibold text-slate-400">Bid Timer (s)</span>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4 p-4 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0]">
+                                <div className="lg:col-span-2">
+                                    <label className={labelClass}>Default Team Assignment</label>
+                                    <select
+                                        value={parentForm.defaultSelectionMode}
+                                        onChange={(e) => setParentForm((p) => ({ ...p, defaultSelectionMode: e.target.value }))}
+                                        className={inputClass}
+                                    >
+                                        <option value="USER_CHOICE">USER_CHOICE (Self-Pick)</option>
+                                        <option value="ADMIN_ASSIGN">ADMIN_ASSIGN (Admin Assigned)</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label className={labelClass}>Initial Purse (₹ Cr)</label>
+                                    <input
+                                        type="number"
+                                        min={1}
+                                        step="any"
+                                        value={parentForm.defaultPurse}
+                                        onChange={(e) => setParentForm((p) => ({ ...p, defaultPurse: e.target.value }))}
+                                        className={`${inputClass} tabular-nums`}
+                                    />
+                                </div>
+                                <div>
+                                    <label className={labelClass}>Max Squad</label>
                                     <input
                                         type="number"
                                         min={1}
                                         step={1}
-                                        value={parentForm.bidDuration}
-                                        onChange={(e) => setParentForm((p) => ({ ...p, bidDuration: e.target.value }))}
-                                        className="w-full px-3 py-2 rounded-xl bg-admin-navy border border-white/10 text-xs text-white tabular-nums"
+                                        value={parentForm.maxSquadSize}
+                                        onChange={(e) => setParentForm((p) => ({ ...p, maxSquadSize: e.target.value }))}
+                                        className={`${inputClass} tabular-nums`}
                                     />
-                                </label>
-                                <label className="block space-y-1.5">
-                                    <span className="text-[11px] font-semibold text-slate-400">Next Delay (s)</span>
+                                </div>
+                                <div>
+                                    <label className={labelClass}>Max Overseas</label>
                                     <input
                                         type="number"
                                         min={0}
                                         step={1}
-                                        value={parentForm.transitionDuration}
-                                        onChange={(e) => setParentForm((p) => ({ ...p, transitionDuration: e.target.value }))}
-                                        className="w-full px-3 py-2 rounded-xl bg-admin-navy border border-white/10 text-xs text-white tabular-nums"
+                                        value={parentForm.maxOverseas}
+                                        onChange={(e) => setParentForm((p) => ({ ...p, maxOverseas: e.target.value }))}
+                                        className={`${inputClass} tabular-nums`}
                                     />
-                                </label>
+                                </div>
+                                <div className="grid grid-cols-2 gap-2">
+                                    <div>
+                                        <label className={labelClass}>Bid Duration</label>
+                                        <input
+                                            type="number"
+                                            min={1}
+                                            step={1}
+                                            value={parentForm.bidDuration}
+                                            onChange={(e) => setParentForm((p) => ({ ...p, bidDuration: e.target.value }))}
+                                            className={`${inputClass} tabular-nums`}
+                                        />
+                                    </div>
+                                    <div>
+                                        <label className={labelClass}>Auto Next Delay</label>
+                                        <input
+                                            type="number"
+                                            min={0}
+                                            step={1}
+                                            value={parentForm.transitionDuration}
+                                            onChange={(e) => setParentForm((p) => ({ ...p, transitionDuration: e.target.value }))}
+                                            className={`${inputClass} tabular-nums`}
+                                        />
+                                    </div>
+                                </div>
                             </div>
-                        </div>
 
-                        <div className="flex justify-end">
-                            <button
-                                type="submit"
-                                disabled={savingParent}
-                                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-admin-green hover:bg-emerald-400 disabled:opacity-40 text-slate-950 text-xs font-bold transition-colors"
-                            >
-                                <Save size={14} />
-                                <span>{savingParent ? 'Saving...' : 'Save Parent Defaults'}</span>
-                            </button>
-                        </div>
-                    </>
-                )}
-            </form>
+                            <div className="flex justify-end">
+                                <button
+                                    type="submit"
+                                    disabled={savingParent}
+                                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#059669] hover:bg-[#047857] disabled:opacity-40 text-white text-sm font-medium"
+                                >
+                                    <Save size={14} />
+                                    <span>{savingParent ? 'Saving...' : 'Save Defaults'}</span>
+                                </button>
+                            </div>
+                        </>
+                    )}
+                </form>
+            )}
 
-            {/* Section 2: Active Child Season Configuration & Preferences */}
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                <div className="bg-admin-card border border-white/[0.08] rounded-2xl p-6 space-y-4">
-                    <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2.5">
-                            <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-admin-green">
-                                <Settings size={16} />
-                            </div>
-                            <div>
-                                <h3 className="text-base font-bold text-white">Active Child Season Scope</h3>
-                                <p className="text-xs text-slate-400">
-                                    {selectedSeason
-                                        ? `${selectedSeason.seasonName || `Season ${seasonNumber}`} (${selectedSeason.usesLegacyCollections ? 'Legacy S1 Collections' : 'Isolated S2+ Collections'})`
-                                        : 'No season selected'}
-                                </p>
-                            </div>
+            {activeTab === 'SEASON_RULES' && (
+                <div className="bg-white border border-[#E2E8F0] rounded-lg p-6 space-y-6">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-[#E2E8F0]">
+                        <div>
+                            <h3 className="text-base font-semibold text-[#111827]">
+                                Season Auction &amp; Squad Rules
+                            </h3>
+                            <p className="text-xs text-[#64748B] mt-0.5">
+                                {selectedSeason
+                                    ? `${selectedSeason.seasonName || `Season ${seasonNumber}`} (${selectedSeason.usesLegacyCollections ? 'Legacy S1' : 'Isolated S2+'})`
+                                    : 'No season selected'}
+                            </p>
                         </div>
                         {selectedSeasonId && (
                             <Link
                                 to={`/admin/seasons/${selectedSeasonId}`}
-                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-slate-200"
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-[#F8FAFC] border border-[#E2E8F0] text-xs font-medium text-[#111827]"
                             >
                                 <span>Season Workspace</span>
                                 <ExternalLink size={12} />
@@ -519,29 +483,16 @@ const AdminSettingsPage = () => {
                         )}
                     </div>
 
-                    {selectedSeason ? (
-                        <div className="space-y-4">
-                            <div className="grid grid-cols-2 gap-3 text-xs">
-                                <div className="bg-admin-navy border border-white/10 rounded-xl p-3">
-                                    <p className="text-slate-400 text-[11px]">Phase</p>
-                                    <div className="mt-1">
-                                        <StatusBadge phase={selectedSeason.seasonPhase || 'NOT_STARTED'} />
-                                    </div>
-                                </div>
-                                <div className="bg-admin-navy border border-white/10 rounded-xl p-3">
-                                    <p className="text-slate-400 text-[11px]">Lifecycle Status</p>
-                                    <div className="mt-1">
-                                        <StatusBadge lifecycle={selectedSeason.status || 'OPEN'} />
-                                    </div>
-                                </div>
-                            </div>
-
-                            <div className="bg-admin-navy border border-white/10 rounded-xl p-4 space-y-3">
+                    {!selectedSeason ? (
+                        <p className="text-sm text-[#64748B]">Select a season from the header to edit its rules.</p>
+                    ) : (
+                        <div className="space-y-6">
+                            <div className="p-4 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] space-y-3">
                                 <div className="flex items-center justify-between gap-2">
-                                    <span className="text-xs font-semibold text-white">Team Selection Mode</span>
+                                    <span className="text-sm font-medium text-[#111827]">Team Selection Mode</span>
                                     {!canEditSelectionMode && (
-                                        <span className="inline-flex items-center gap-1 text-[11px] text-amber-300">
-                                            <Lock size={11} /> Locked ({isEndedSeason ? 'Read-Only Season' : 'status != OPEN'})
+                                        <span className="inline-flex items-center gap-1 text-xs text-[#D97706]">
+                                            <Lock size={12} /> Locked ({isEndedSeason ? 'Read-Only' : 'status != OPEN'})
                                         </span>
                                     )}
                                 </div>
@@ -550,7 +501,7 @@ const AdminSettingsPage = () => {
                                         value={selectionMode}
                                         disabled={!canEditSelectionMode || savingSeasonMode}
                                         onChange={(e) => setSelectionMode(e.target.value)}
-                                        className="flex-1 min-w-[180px] px-3 py-2 rounded-xl bg-admin-card border border-white/10 text-xs text-white disabled:opacity-50"
+                                        className={`${inputClass} flex-1 min-w-[200px]`}
                                     >
                                         <option value="USER_CHOICE">USER_CHOICE</option>
                                         <option value="ADMIN_ASSIGN">ADMIN_ASSIGN</option>
@@ -559,42 +510,39 @@ const AdminSettingsPage = () => {
                                         type="button"
                                         disabled={!canEditSelectionMode || savingSeasonMode}
                                         onClick={handleSaveSeasonSelectionMode}
-                                        className="px-4 py-2 rounded-xl bg-admin-green hover:bg-emerald-400 disabled:opacity-40 text-slate-950 text-xs font-bold transition-colors"
+                                        className="px-4 py-2 rounded-lg bg-[#059669] hover:bg-[#047857] disabled:opacity-40 text-white text-sm font-medium"
                                     >
                                         {savingSeasonMode ? 'Updating...' : 'Apply Mode'}
                                     </button>
                                 </div>
                             </div>
 
-                            {/* Child Season Auction & Squad Settings */}
-                            <form onSubmit={handleSaveSeasonAuctionConfig} className="bg-admin-navy border border-white/10 rounded-xl p-4 space-y-3">
+                            <form onSubmit={handleSaveSeasonAuctionConfig} className="space-y-4">
                                 <div className="flex flex-wrap items-center justify-between gap-2">
-                                    <span className="text-xs font-semibold text-white">Season Auction &amp; Squad Settings</span>
+                                    <h4 className="text-sm font-medium text-[#111827]">Squad Limits &amp; Auction Timers</h4>
                                     {isEndedSeason ? (
-                                        <span className="inline-flex items-center gap-1 text-[11px] text-red-300">
-                                            <Lock size={11} /> Read-Only Historical Season
+                                        <span className="inline-flex items-center gap-1 text-xs text-[#DC2626]">
+                                            <Lock size={12} /> Read-Only Season
                                         </span>
                                     ) : !canEditStructuralLimits ? (
-                                        <span className="inline-flex items-center gap-1 text-[11px] text-amber-300">
-                                            <Lock size={11} /> Squad limits locked after start
+                                        <span className="inline-flex items-center gap-1 text-xs text-[#D97706]">
+                                            <Lock size={12} /> Squad limits locked after start
                                         </span>
                                     ) : null}
                                 </div>
-                                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                                    <label className="block space-y-1">
-                                        <span className="text-[10px] font-semibold text-slate-400 flex items-center gap-1">
-                                            Initial Purse (₹ Cr) <Lock size={9} className="text-slate-500" />
-                                        </span>
+
+                                <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                                    <div>
+                                        <label className={labelClass}>Initial Purse (₹ Cr)</label>
                                         <input
                                             type="number"
                                             value={seasonConfigForm.defaultPurse}
                                             disabled
-                                            title="Configured when creating the season; existing team purses are never reset."
-                                            className="w-full px-3 py-1.5 rounded-lg bg-admin-card/50 border border-white/10 text-xs text-slate-300 tabular-nums disabled:opacity-70"
+                                            className={`${inputClass} tabular-nums`}
                                         />
-                                    </label>
-                                    <label className="block space-y-1">
-                                        <span className="text-[10px] font-semibold text-slate-400">Max Squad (Players)</span>
+                                    </div>
+                                    <div>
+                                        <label className={labelClass}>Max Squad</label>
                                         <input
                                             type="number"
                                             min={1}
@@ -602,11 +550,11 @@ const AdminSettingsPage = () => {
                                             disabled={!canEditStructuralLimits || savingSeasonConfig}
                                             value={seasonConfigForm.maxSquadSize}
                                             onChange={(e) => setSeasonConfigForm((s) => ({ ...s, maxSquadSize: e.target.value }))}
-                                            className="w-full px-3 py-1.5 rounded-lg bg-admin-card border border-white/10 text-xs text-white tabular-nums disabled:opacity-50"
+                                            className={`${inputClass} tabular-nums`}
                                         />
-                                    </label>
-                                    <label className="block space-y-1">
-                                        <span className="text-[10px] font-semibold text-slate-400">Max Overseas</span>
+                                    </div>
+                                    <div>
+                                        <label className={labelClass}>Max Overseas</label>
                                         <input
                                             type="number"
                                             min={0}
@@ -614,11 +562,11 @@ const AdminSettingsPage = () => {
                                             disabled={!canEditStructuralLimits || savingSeasonConfig}
                                             value={seasonConfigForm.maxOverseas}
                                             onChange={(e) => setSeasonConfigForm((s) => ({ ...s, maxOverseas: e.target.value }))}
-                                            className="w-full px-3 py-1.5 rounded-lg bg-admin-card border border-white/10 text-xs text-white tabular-nums disabled:opacity-50"
+                                            className={`${inputClass} tabular-nums`}
                                         />
-                                    </label>
-                                    <label className="block space-y-1">
-                                        <span className="text-[10px] font-semibold text-slate-400">Bid Duration (sec)</span>
+                                    </div>
+                                    <div>
+                                        <label className={labelClass}>Bid Duration (sec)</label>
                                         <input
                                             type="number"
                                             min={1}
@@ -626,11 +574,11 @@ const AdminSettingsPage = () => {
                                             disabled={!canEditTimingSettings || savingSeasonConfig}
                                             value={seasonConfigForm.bidDuration}
                                             onChange={(e) => setSeasonConfigForm((s) => ({ ...s, bidDuration: e.target.value }))}
-                                            className="w-full px-3 py-1.5 rounded-lg bg-admin-card border border-white/10 text-xs text-white tabular-nums disabled:opacity-50"
+                                            className={`${inputClass} tabular-nums`}
                                         />
-                                    </label>
-                                    <label className="block space-y-1">
-                                        <span className="text-[10px] font-semibold text-slate-400">Auto Next Delay (sec)</span>
+                                    </div>
+                                    <div>
+                                        <label className={labelClass}>Auto Next Delay (sec)</label>
                                         <input
                                             type="number"
                                             min={0}
@@ -638,80 +586,100 @@ const AdminSettingsPage = () => {
                                             disabled={!canEditTimingSettings || savingSeasonConfig}
                                             value={seasonConfigForm.transitionDuration}
                                             onChange={(e) => setSeasonConfigForm((s) => ({ ...s, transitionDuration: e.target.value }))}
-                                            className="w-full px-3 py-1.5 rounded-lg bg-admin-card border border-white/10 text-xs text-white tabular-nums disabled:opacity-50"
+                                            className={`${inputClass} tabular-nums`}
                                         />
-                                    </label>
+                                    </div>
                                 </div>
-                                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                                    <span className="text-[10px] text-slate-400">
-                                        Delay 0s starts next player immediately. Timers apply from next turn.
+
+                                <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                                    <span className="text-xs text-[#64748B]">
+                                        Delay 0s nominates immediately. Updated timers apply from the next round.
                                     </span>
                                     <button
                                         type="submit"
                                         disabled={!canEditTimingSettings || savingSeasonConfig}
-                                        className="px-3.5 py-1.5 rounded-lg bg-admin-green hover:bg-emerald-400 disabled:opacity-40 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5"
+                                        className="px-4 py-2 rounded-lg bg-[#059669] hover:bg-[#047857] disabled:opacity-40 text-white text-sm font-medium inline-flex items-center gap-1.5"
                                     >
-                                        <Save size={12} />
-                                        <span>{savingSeasonConfig ? 'Saving...' : 'Save Season Settings'}</span>
+                                        <Save size={14} />
+                                        <span>{savingSeasonConfig ? 'Saving...' : 'Save Rules'}</span>
                                     </button>
                                 </div>
                             </form>
                         </div>
-                    ) : (
-                        <p className="text-xs text-slate-400">Select a Child Season above to inspect its isolated configuration.</p>
                     )}
                 </div>
+            )}
 
-                {/* Section 3: Safe Read-Only Infrastructure & Security Status */}
-                <div className="bg-admin-card border border-white/[0.08] rounded-2xl p-6 space-y-4">
-                    <div className="flex items-center gap-2.5">
-                        <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-300">
-                            <ShieldCheck size={16} />
-                        </div>
+            {activeTab === 'RETENTION_HEALTH' && (
+                <div className="space-y-6">
+                    <div className="bg-white border border-[#E2E8F0] rounded-lg p-6 flex flex-wrap items-center justify-between gap-4">
                         <div>
-                            <h3 className="text-base font-bold text-white">Runtime &amp; Integration Health (Read-Only)</h3>
-                            <p className="text-xs text-slate-400">
-                                Server environment verification without exposing URLs, tokens, database URIs, or `.env` secrets.
+                            <h3 className="text-base font-semibold text-[#111827]">Retention &amp; RTM Rules</h3>
+                            <p className="text-xs text-[#64748B] mt-0.5">
+                                Pre-auction retention limits, slot pricing, lock conversion, and bonus RTM cards live inside Retention &amp; RTM.
                             </p>
                         </div>
+                        <Link
+                            to="/admin/retention"
+                            className="px-4 py-2 rounded-lg bg-[#059669] hover:bg-[#047857] text-white text-sm font-medium inline-flex items-center gap-1.5"
+                        >
+                            <span>Manage Retention &amp; RTM</span>
+                            <ExternalLink size={13} />
+                        </Link>
                     </div>
 
-                    <div className="space-y-2.5 text-xs">
-                        {[
-                            {
-                                label: 'External Live Points API Configuration',
-                                ok: pointsApi.livePointsApiConfigured,
-                                value: pointsApi.livePointsApiConfigured ? 'Configured on Server' : 'Missing on Server'
-                            },
-                            {
-                                label: 'Live Sync Worker State',
-                                ok: true,
-                                value: pointsApi.isLiveSyncRunning
-                                    ? `Running (${pointsApi.activeMatchCount || 0} active)`
-                                    : `Standby (${pointsApi.activeMatchCount || 0} queued)`
-                            },
-                            {
-                                label: 'JWT Signing Configuration',
-                                ok: sysInfo.jwtConfigured,
-                                value: sysInfo.jwtConfigured ? 'Configured' : 'Unavailable'
-                            },
-                            {
-                                label: 'Dream11 Fantasy Database Isolation',
-                                ok: sysInfo.dream11Separated,
-                                value: 'Strict Separation Active (Untouched)'
-                            }
-                        ].map((row) => (
-                            <div
-                                key={row.label}
-                                className="flex items-center justify-between gap-3 bg-admin-navy border border-white/10 rounded-xl px-4 py-3"
-                            >
-                                <span className="text-slate-300">{row.label}</span>
-                                <StatusBadge label={row.value} variant={row.ok ? 'green' : 'gold'} />
-                            </div>
-                        ))}
+                    <div className="bg-white border border-[#E2E8F0] rounded-lg p-6 space-y-4">
+                        <div>
+                            <h3 className="text-base font-semibold text-[#111827]">Platform &amp; Environment Health</h3>
+                            <p className="text-xs text-[#64748B] mt-0.5">
+                                Read-only infrastructure verification without exposing credentials or URLs.
+                            </p>
+                        </div>
+
+                        <div className="divide-y divide-[#E2E8F0] border border-[#E2E8F0] rounded-lg">
+                            {[
+                                {
+                                    label: 'MongoDB Database Connection',
+                                    ok: sysInfo.databaseConnected,
+                                    value: sysInfo.databaseConnected ? 'Connected' : 'Disconnected'
+                                },
+                                {
+                                    label: 'External Live Points API',
+                                    ok: pointsApi.livePointsApiConfigured,
+                                    value: pointsApi.livePointsApiConfigured ? 'Configured' : 'Not Configured'
+                                },
+                                {
+                                    label: 'Live Sync Poller State',
+                                    ok: true,
+                                    value: pointsApi.isLiveSyncRunning
+                                        ? `Running (${pointsApi.activeMatchCount || 0} active)`
+                                        : `Standby (${pointsApi.activeMatchCount || 0} queued)`
+                                },
+                                {
+                                    label: 'JWT Session Signing',
+                                    ok: sysInfo.jwtConfigured,
+                                    value: sysInfo.jwtConfigured ? 'Configured' : 'Unavailable'
+                                },
+                                {
+                                    label: 'Dream11 Module Isolation',
+                                    ok: sysInfo.dream11Separated,
+                                    value: sysInfo.dream11Separated ? 'Isolated' : 'Shared'
+                                },
+                                {
+                                    label: 'Hierarchy Scale',
+                                    ok: true,
+                                    value: `${sysInfo.hierarchyCounts?.parentTournaments ?? 0} tournaments / ${sysInfo.hierarchyCounts?.seasons ?? 0} seasons (${sysInfo.hierarchyCounts?.activeSeasons ?? 0} active)`
+                                }
+                            ].map((row) => (
+                                <div key={row.label} className="flex items-center justify-between gap-3 px-4 py-3 text-sm">
+                                    <span className="text-[#111827]">{row.label}</span>
+                                    <StatusBadge label={row.value} variant={row.ok ? 'green' : 'gold'} />
+                                </div>
+                            ))}
+                        </div>
                     </div>
                 </div>
-            </div>
+            )}
         </div>
     );
 };

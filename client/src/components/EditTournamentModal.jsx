@@ -66,7 +66,7 @@ const EditTournamentModal = ({
     const isClosedOrArchived = tournament.status === 'CLOSED' || tournament.status === 'ARCHIVED';
 
     const resolvedSiblings = (siblingSeasons.length > 0 ? siblingSeasons : allTournaments).filter(
-        s => String(s._id) !== String(tournament._id)
+        (s) => String(s._id) !== String(tournament._id)
     );
 
     const handleSubmit = async (e) => {
@@ -109,30 +109,37 @@ const EditTournamentModal = ({
     };
 
     const parentName = parentTournament?.name || tournament.parentTournamentName || 'Parent Tournament';
+    const inputClass =
+        'w-full bg-white border border-[#E2E8F0] rounded-lg px-3 py-2 text-sm text-[#111827] placeholder-[#94A3B8] focus:outline-none focus:border-[#059669] disabled:bg-slate-50 disabled:text-[#64748B]';
+    const labelClass = 'block text-xs font-medium text-[#64748B] mb-1';
 
     return (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-            <div className="bg-admin-card border border-white/10 rounded-2xl max-w-2xl w-full p-6 shadow-2xl my-8">
-                <div className="flex items-center justify-between border-b border-white/[0.08] pb-4 mb-5">
+        <div
+            className="fixed inset-0 z-50 bg-slate-900/45 flex items-center justify-center p-4 overflow-y-auto"
+            role="dialog"
+            aria-modal="true"
+        >
+            <div className="bg-white border border-[#E2E8F0] rounded-xl max-w-2xl w-full p-6 shadow-xl my-8">
+                <div className="flex items-start justify-between border-b border-[#E2E8F0] pb-4 mb-5">
                     <div>
-                        <h3 className="text-lg font-bold text-white">Edit Season ({parentName})</h3>
-                        <p className="text-xs text-slate-400 mt-0.5">
-                            Lifecycle Status: <span className="font-semibold text-white">{tournament.status}</span> · Phase:{' '}
-                            <span className="font-semibold text-amber-300">{tournament.seasonPhase || 'NOT_STARTED'}</span>
+                        <h3 className="text-base font-semibold text-[#111827]">Edit Season ({parentName})</h3>
+                        <p className="text-xs text-[#64748B] mt-0.5">
+                            Lifecycle: {tournament.status} · Phase: {tournament.seasonPhase || 'NOT_STARTED'}
                         </p>
                     </div>
                     <button
                         type="button"
                         onClick={onClose}
-                        className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white transition-colors"
+                        className="p-1.5 rounded-lg text-[#64748B] hover:text-[#111827] hover:bg-[#F8FAFC] transition-colors"
+                        aria-label="Close modal"
                     >
                         <X size={18} />
                     </button>
                 </div>
 
                 {error && (
-                    <div className="mb-4 p-3 rounded-xl bg-red-500/15 border border-red-500/30 text-red-200 text-xs font-bold flex items-center gap-2">
-                        <AlertCircle size={16} />
+                    <div className="mb-4 p-3 rounded-lg bg-red-50 border border-red-200 text-[#DC2626] text-xs font-medium flex items-center gap-2">
+                        <AlertCircle size={15} />
                         <span>{error}</span>
                     </div>
                 )}
@@ -140,18 +147,18 @@ const EditTournamentModal = ({
                 <form onSubmit={handleSubmit} className="space-y-4">
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                         <div className="sm:col-span-2">
-                            <label className="block text-[11px] font-bold text-gray-400 uppercase mb-1">Season Name *</label>
+                            <label className={labelClass}>Season Name *</label>
                             <input
                                 type="text"
                                 value={seasonName}
                                 onChange={(e) => setSeasonName(e.target.value)}
-                                placeholder="e.g. Season 2 — IPL 2026 Mega Auction"
-                                className="w-full bg-black/30 border border-white/10 rounded-xl px-3.5 py-2.5 text-sm text-white font-semibold focus:outline-none focus:ring-2 focus:ring-blue-500/50"
+                                placeholder="e.g. Season 2"
+                                className={inputClass}
                                 required
                             />
                         </div>
                         <div>
-                            <label className="block text-[11px] font-bold text-gray-400 uppercase mb-1">Season Year</label>
+                            <label className={labelClass}>Season Year</label>
                             <input
                                 type="number"
                                 min="2000"
@@ -159,14 +166,14 @@ const EditTournamentModal = ({
                                 value={seasonYear}
                                 onChange={(e) => setSeasonYear(e.target.value)}
                                 placeholder="2026"
-                                className="w-full bg-black/30 border border-white/10 rounded-xl px-3.5 py-2.5 text-sm text-white font-semibold"
+                                className={`${inputClass} tabular-nums`}
                             />
                         </div>
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div>
-                            <label className="block text-[11px] font-bold text-gray-400 uppercase mb-1">
+                            <label className={labelClass}>
                                 Season Number {!canChangeSeasonNumber && '(Locked)'}
                             </label>
                             <input
@@ -176,70 +183,70 @@ const EditTournamentModal = ({
                                 value={seasonNumber}
                                 disabled={!canChangeSeasonNumber}
                                 onChange={(e) => setSeasonNumber(e.target.value)}
-                                className="w-full bg-black/30 border border-white/10 rounded-xl px-3.5 py-2.5 text-sm text-white font-semibold disabled:opacity-50"
+                                className={`${inputClass} tabular-nums`}
                             />
                         </div>
                         <div>
-                            <label className="block text-[11px] font-bold text-gray-400 uppercase mb-1">
+                            <label className={labelClass}>
                                 Selection Mode {!isOpen && '(Locked)'}
                             </label>
                             <select
                                 value={selectionMode}
                                 disabled={!isOpen}
                                 onChange={(e) => setSelectionMode(e.target.value)}
-                                className="w-full bg-black/30 border border-white/10 rounded-xl px-3.5 py-2.5 text-sm text-white font-semibold disabled:opacity-50"
+                                className={inputClass}
                             >
-                                <option value="USER_CHOICE" className="text-black">USER_CHOICE</option>
-                                <option value="ADMIN_ASSIGN" className="text-black">ADMIN_ASSIGN</option>
+                                <option value="USER_CHOICE">USER_CHOICE</option>
+                                <option value="ADMIN_ASSIGN">ADMIN_ASSIGN</option>
                             </select>
                         </div>
                     </div>
 
                     <div>
-                        <label className="block text-[11px] font-bold text-gray-400 uppercase mb-1">Description</label>
+                        <label className={labelClass}>Description</label>
                         <textarea
                             rows={2}
                             value={description}
                             onChange={(e) => setDescription(e.target.value)}
-                            placeholder="Season notes, rules, or edition summary..."
-                            className="w-full bg-black/30 border border-white/10 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:ring-2 focus:ring-blue-500/50"
+                            placeholder="Season notes or edition summary..."
+                            className={inputClass}
                         />
                     </div>
 
-                    <div className="p-4 rounded-2xl bg-black/25 border border-white/10 space-y-3">
-                        <div className="flex items-center gap-2 text-xs font-bold text-blue-300 uppercase tracking-wider">
-                            <Link2 size={14} /> Sibling Season Links (Same Tournament Only)
+                    <div className="p-4 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] space-y-3">
+                        <div className="flex items-center gap-1.5 text-xs font-semibold text-[#111827]">
+                            <Link2 size={14} className="text-[#64748B]" /> Sibling Season Links
                         </div>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                             <div>
-                                <label className="block text-[10px] font-bold text-gray-400 uppercase mb-1">Previous Season</label>
+                                <label className={labelClass}>Previous Season</label>
                                 <select
                                     value={previousSeasonId}
                                     onChange={(e) => setPreviousSeasonId(e.target.value)}
-                                    className="w-full bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-xs text-white"
+                                    className={inputClass}
                                 >
-                                    <option value="" className="text-black">None</option>
+                                    <option value="">None</option>
                                     {resolvedSiblings
-                                        .filter(s => Number(s.seasonNumber ?? s.season ?? 1) < Number(seasonNumber))
-                                        .map(s => (
-                                            <option key={s._id} value={s._id} className="text-black">
+                                        .filter((s) => Number(s.seasonNumber ?? s.season ?? 1) < Number(seasonNumber))
+                                        .map((s) => (
+                                            <option key={s._id} value={s._id}>
                                                 S{s.seasonNumber ?? s.season ?? 1} — {s.seasonName || `Season ${s.seasonNumber ?? s.season ?? 1}`}
                                             </option>
                                         ))}
                                 </select>
                             </div>
                             <div>
-                                <label className="block text-[10px] font-bold text-gray-400 uppercase mb-1">Next Season</label>
+                                <label className={labelClass}>Next Season</label>
                                 <select
                                     value={nextSeasonId}
                                     onChange={(e) => setNextSeasonId(e.target.value)}
-                                    className="w-full bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-xs text-white"
+                                    className={inputClass}
                                 >
-                                    <option value="" className="text-black">None</option>
+                                    <option value="">None</option>
                                     {resolvedSiblings
-                                        .filter(s => Number(s.seasonNumber ?? s.season ?? 1) > Number(seasonNumber))
-                                        .map(s => (
-                                            <option key={s._id} value={s._id} className="text-black">
+                                        .filter((s) => Number(s.seasonNumber ?? s.season ?? 1) > Number(seasonNumber))
+                                        .map((s) => (
+                                            <option key={s._id} value={s._id}>
                                                 S{s.seasonNumber ?? s.season ?? 1} — {s.seasonName || `Season ${s.seasonNumber ?? s.season ?? 1}`}
                                             </option>
                                         ))}
@@ -248,74 +255,74 @@ const EditTournamentModal = ({
                         </div>
                     </div>
 
-                    <div className="p-4 rounded-2xl bg-black/25 border border-white/10 space-y-3">
-                        <div className="flex items-center gap-2 text-xs font-bold text-amber-300 uppercase tracking-wider">
-                            <Calendar size={14} /> Scheduled Dates (Optional)
+                    <div className="p-4 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] space-y-3">
+                        <div className="flex items-center gap-1.5 text-xs font-semibold text-[#111827]">
+                            <Calendar size={14} className="text-[#64748B]" /> Scheduled Dates (Optional)
                         </div>
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                             {Number(seasonNumber) >= 2 && (
                                 <>
                                     <div>
-                                        <label className="block text-[10px] text-gray-400 uppercase mb-1">Retention Start</label>
+                                        <label className={labelClass}>Retention Start</label>
                                         <input
                                             type="datetime-local"
                                             value={schedules.retentionStartAt}
-                                            onChange={(e) => setSchedules(s => ({ ...s, retentionStartAt: e.target.value }))}
-                                            className="w-full bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-xs text-white"
+                                            onChange={(e) => setSchedules((s) => ({ ...s, retentionStartAt: e.target.value }))}
+                                            className={inputClass}
                                         />
                                     </div>
                                     <div>
-                                        <label className="block text-[10px] text-gray-400 uppercase mb-1">Retention End</label>
+                                        <label className={labelClass}>Retention End</label>
                                         <input
                                             type="datetime-local"
                                             value={schedules.retentionEndAt}
-                                            onChange={(e) => setSchedules(s => ({ ...s, retentionEndAt: e.target.value }))}
-                                            className="w-full bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-xs text-white"
+                                            onChange={(e) => setSchedules((s) => ({ ...s, retentionEndAt: e.target.value }))}
+                                            className={inputClass}
                                         />
                                     </div>
                                 </>
                             )}
                             <div>
-                                <label className="block text-[10px] text-gray-400 uppercase mb-1">Auction Start</label>
+                                <label className={labelClass}>Auction Start</label>
                                 <input
                                     type="datetime-local"
                                     value={schedules.auctionStartAt}
-                                    onChange={(e) => setSchedules(s => ({ ...s, auctionStartAt: e.target.value }))}
-                                    className="w-full bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-xs text-white"
+                                    onChange={(e) => setSchedules((s) => ({ ...s, auctionStartAt: e.target.value }))}
+                                    className={inputClass}
                                 />
                             </div>
                             <div>
-                                <label className="block text-[10px] text-gray-400 uppercase mb-1">Auction End</label>
+                                <label className={labelClass}>Auction End</label>
                                 <input
                                     type="datetime-local"
                                     value={schedules.auctionEndAt}
-                                    onChange={(e) => setSchedules(s => ({ ...s, auctionEndAt: e.target.value }))}
-                                    className="w-full bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-xs text-white"
+                                    onChange={(e) => setSchedules((s) => ({ ...s, auctionEndAt: e.target.value }))}
+                                    className={inputClass}
                                 />
                             </div>
                             <div>
-                                <label className="block text-[10px] text-gray-400 uppercase mb-1">Matches / Season Start</label>
+                                <label className={labelClass}>Matches Start</label>
                                 <input
                                     type="datetime-local"
                                     value={schedules.tournamentStartAt}
-                                    onChange={(e) => setSchedules(s => ({ ...s, tournamentStartAt: e.target.value }))}
-                                    className="w-full bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-xs text-white"
+                                    onChange={(e) => setSchedules((s) => ({ ...s, tournamentStartAt: e.target.value }))}
+                                    className={inputClass}
                                 />
                             </div>
                             <div>
-                                <label className="block text-[10px] text-gray-400 uppercase mb-1">Matches / Season End</label>
+                                <label className={labelClass}>Matches End</label>
                                 <input
                                     type="datetime-local"
                                     value={schedules.tournamentEndAt}
-                                    onChange={(e) => setSchedules(s => ({ ...s, tournamentEndAt: e.target.value }))}
-                                    className="w-full bg-black/40 border border-white/10 rounded-xl px-3 py-2 text-xs text-white"
+                                    onChange={(e) => setSchedules((s) => ({ ...s, tournamentEndAt: e.target.value }))}
+                                    className={inputClass}
                                 />
                             </div>
                         </div>
                     </div>
 
                     <div>
-                        <label className="block text-[11px] font-bold text-gray-400 uppercase mb-1">
+                        <label className={labelClass}>
                             Audit Reason {isClosedOrArchived && '(Required for closed season override)'}
                         </label>
                         <input
@@ -324,24 +331,24 @@ const EditTournamentModal = ({
                             onChange={(e) => setReason(e.target.value)}
                             placeholder="Reason for updating season settings..."
                             required={isClosedOrArchived}
-                            className="w-full bg-black/30 border border-white/10 rounded-xl px-3.5 py-2.5 text-sm text-white"
+                            className={inputClass}
                         />
                     </div>
 
-                    <div className="flex justify-end gap-3 pt-3 border-t border-white/10">
+                    <div className="flex justify-end gap-2.5 pt-3 border-t border-[#E2E8F0]">
                         <button
                             type="button"
                             onClick={onClose}
-                            className="px-4 py-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-gray-300 text-sm font-bold"
+                            className="px-4 py-2 rounded-lg bg-white hover:bg-[#F8FAFC] border border-[#E2E8F0] text-[#111827] text-sm font-medium"
                         >
                             Cancel
                         </button>
                         <button
                             type="submit"
                             disabled={saving}
-                            className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-bold flex items-center gap-2"
+                            className="px-4 py-2 rounded-lg bg-[#059669] hover:bg-[#047857] disabled:opacity-50 text-white text-sm font-medium flex items-center gap-1.5"
                         >
-                            <Save size={16} />
+                            <Save size={15} />
                             {saving ? 'Saving...' : 'Save Changes'}
                         </button>
                     </div>

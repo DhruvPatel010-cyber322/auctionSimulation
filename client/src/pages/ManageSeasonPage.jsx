@@ -5,15 +5,10 @@ import {
     ArrowRight,
     Edit2,
     Shield,
-    Activity,
-    Calendar,
-    Megaphone,
     AlertTriangle,
     CheckCircle2,
     Lock,
-    History,
     RefreshCw,
-    Radio,
     Check
 } from 'lucide-react';
 import {
@@ -27,6 +22,7 @@ import {
 import { useSocket } from '../context/SocketContext';
 import { useAdminContext } from '../components/admin/AdminContext';
 import StatusBadge from '../components/admin/StatusBadge';
+import Tabs from '../components/admin/Tabs';
 import ConfirmDialog from '../components/admin/ConfirmDialog';
 import EmptyState from '../components/admin/EmptyState';
 import LoadingState from '../components/admin/LoadingState';
@@ -35,7 +31,6 @@ import SeasonPlayerPoolPanel from '../components/admin/SeasonPlayerPoolPanel';
 import EditTournamentModal from '../components/EditTournamentModal';
 import {
     SEASON_PHASE_META,
-    getSeasonPhaseMeta,
     formatDateTimeInput,
     formatDisplayDate
 } from '../utils/seasonStatus';
@@ -63,13 +58,12 @@ const ManageSeasonPage = () => {
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
     const [actionSuccess, setActionSuccess] = useState('');
+    const [activeTab, setActiveTab] = useState('OVERVIEW');
 
-    // Phase change controls
     const [selectedNextPhase, setSelectedNextPhase] = useState('');
     const [phaseReason, setPhaseReason] = useState('');
     const [phaseSubmitting, setPhaseSubmitting] = useState(false);
 
-    // Schedules editor
     const [schedules, setSchedules] = useState({
         retentionStartAt: '',
         retentionEndAt: '',
@@ -80,19 +74,14 @@ const ManageSeasonPage = () => {
     });
     const [savingSchedules, setSavingSchedules] = useState(false);
 
-    // Announcement
     const [announcementText, setAnnouncementText] = useState('');
     const [postingAnnouncement, setPostingAnnouncement] = useState(false);
 
-    // End Season modal
     const [showEndConfirm, setShowEndConfirm] = useState(false);
     const [endReason, setEndReason] = useState('');
     const [endingSeason, setEndingSeason] = useState(false);
 
-    // Edit Tournament modal
     const [showEditModal, setShowEditModal] = useState(false);
-
-    // Match Status refresh
     const [refreshingMatchStatus, setRefreshingMatchStatus] = useState(false);
 
     const loadWorkspace = useCallback(async () => {
@@ -103,10 +92,10 @@ const ManageSeasonPage = () => {
             const rawSeason = res.season || res.tournament;
             const s = rawSeason
                 ? {
-                    ...rawSeason,
-                    name: res.parentTournament?.name || rawSeason.seasonName || `Season ${rawSeason.seasonNumber || 1}`,
-                    season: rawSeason.seasonNumber ?? rawSeason.season ?? 1
-                }
+                      ...rawSeason,
+                      name: res.parentTournament?.name || rawSeason.seasonName || `Season ${rawSeason.seasonNumber || 1}`,
+                      season: rawSeason.seasonNumber ?? rawSeason.season ?? 1
+                  }
                 : null;
             setDetail({
                 ...res,
@@ -263,7 +252,7 @@ const ManageSeasonPage = () => {
                 action={
                     <Link
                         to="/admin/tournaments"
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-admin-green/15 border border-admin-green/30 text-admin-green text-xs font-semibold"
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#059669] text-white text-sm font-medium"
                     >
                         <ArrowLeft size={14} /> Back to Tournaments
                     </Link>
@@ -286,66 +275,78 @@ const ManageSeasonPage = () => {
     const effective = tournament.effectiveStatus || {};
     const storedPhase = tournament.seasonPhase || 'NOT_STARTED';
     const currentPhaseIdx = ORDERED_PHASES.indexOf(storedPhase);
-    const phaseMeta = getSeasonPhaseMeta(effective.displayKey || storedPhase);
     const isEndedOrClosed =
         tournament.status === 'CLOSED' ||
         tournament.status === 'ARCHIVED' ||
         storedPhase === 'SEASON_ENDED';
+    const isSeasonTwoPlus = Number(tournament.season || 1) >= 2;
+
+    const tabs = [
+        { id: 'OVERVIEW', label: 'Lifecycle & Phase' },
+        { id: 'PLAYERS', label: 'Season Player Pool' },
+        { id: 'SCHEDULE', label: 'Schedules & Notices' },
+        ...(isSeasonTwoPlus ? [{ id: 'RETENTION', label: 'Retention & RTM' }] : []),
+        {
+            id: 'HISTORY',
+            label: 'Audit History',
+            count: (tournament.phaseHistory?.length || 0) + (tournament.auditLog?.length || 0)
+        }
+    ];
+
+    const inputClass =
+        'w-full bg-white border border-[#E2E8F0] rounded-lg px-3 py-2 text-sm text-[#111827] focus:outline-none focus:border-[#059669] disabled:bg-slate-50 disabled:text-[#64748B]';
+    const labelClass = 'block text-xs font-medium text-[#64748B] mb-1';
 
     return (
         <div className="space-y-6">
-            {/* A. Workspace Header */}
-            <div className="bg-admin-card border border-white/[0.08] rounded-2xl p-6 flex flex-wrap items-center justify-between gap-4">
+            {/* Compact Workspace Header */}
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-5 border-b border-[#E2E8F0]">
                 <div className="flex items-start gap-3 min-w-0">
                     <Link
                         to={parentTournament?._id ? `/admin/tournaments/${parentTournament._id}/seasons` : '/admin/tournaments'}
-                        className="p-2.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 hover:text-white transition-colors shrink-0"
-                        title="Back to Parent Tournament Seasons"
+                        className="p-2 rounded-lg bg-white hover:bg-[#F8FAFC] border border-[#E2E8F0] text-[#64748B] hover:text-[#111827] shrink-0"
+                        title="Back to Tournament Seasons"
                     >
-                        <ArrowLeft size={18} />
+                        <ArrowLeft size={16} />
                     </Link>
                     <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
-                            <StatusBadge label={parentTournament?.name || 'Parent Tournament'} variant="blue" />
-                            <StatusBadge label={`Season ${tournament.seasonNumber || tournament.season || 1}`} variant="green" />
-                            {(tournament.isDefaultLegacy || tournament.usesLegacyCollections) && (
-                                <StatusBadge label="Legacy S1" variant="gold" />
-                            )}
+                            <h2 className="text-xl font-semibold text-[#111827] truncate">
+                                {tournament.seasonName || `Season ${tournament.seasonNumber || tournament.season || 1}`}
+                            </h2>
+                            <StatusBadge phase={effective.displayKey || storedPhase} pulse={Boolean(effective.isLive)} />
+                            <StatusBadge lifecycle={tournament.status || 'OPEN'} />
                         </div>
-                        <h2 className="text-xl sm:text-2xl font-bold text-white mt-1.5 truncate">
-                            {tournament.seasonName || `Season ${tournament.seasonNumber || tournament.season || 1}`}
-                        </h2>
-                        <p className="text-xs text-slate-400 mt-1 tabular-nums">
-                            Season ID: <code className="text-slate-300">{tournament._id}</code> · Created{' '}
-                            {formatDisplayDate(tournament.createdAt)}
+                        <p className="text-xs text-[#64748B] mt-1 tabular-nums">
+                            {parentTournament?.name} · Access Code: <span className="font-mono font-medium text-[#111827]">{tournament.accessCode}</span>
                             {tournament.endedAt && ` · Ended ${formatDisplayDate(tournament.endedAt)}`}
                         </p>
                     </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
                     {previousTournament && (
                         <button
                             type="button"
                             onClick={() => navigate(`/admin/seasons/${previousTournament._id}`)}
-                            className="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-slate-300 inline-flex items-center gap-1.5"
+                            className="px-3 py-2 rounded-lg bg-white hover:bg-[#F8FAFC] border border-[#E2E8F0] text-xs font-medium text-[#111827] inline-flex items-center gap-1"
                         >
-                            <ArrowLeft size={14} /> Prev: S{previousTournament.seasonNumber || previousTournament.season || 1}
+                            <ArrowLeft size={13} /> S{previousTournament.seasonNumber || previousTournament.season || 1}
                         </button>
                     )}
                     {nextTournament && (
                         <button
                             type="button"
                             onClick={() => navigate(`/admin/seasons/${nextTournament._id}`)}
-                            className="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-blue-300 inline-flex items-center gap-1.5"
+                            className="px-3 py-2 rounded-lg bg-white hover:bg-[#F8FAFC] border border-[#E2E8F0] text-xs font-medium text-[#111827] inline-flex items-center gap-1"
                         >
-                            Next: S{nextTournament.seasonNumber || nextTournament.season || 1} <ArrowRight size={14} />
+                            S{nextTournament.seasonNumber || nextTournament.season || 1} <ArrowRight size={13} />
                         </button>
                     )}
                     <button
                         type="button"
                         onClick={() => setShowEditModal(true)}
-                        className="px-3.5 py-2 rounded-xl bg-admin-green hover:bg-emerald-600 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5"
+                        className="px-3.5 py-2 rounded-lg bg-[#059669] hover:bg-[#047857] text-white text-sm font-medium inline-flex items-center gap-1.5"
                     >
                         <Edit2 size={14} /> Edit Season
                     </button>
@@ -353,407 +354,373 @@ const ManageSeasonPage = () => {
             </div>
 
             {error && (
-                <div className="p-4 rounded-2xl bg-red-500/15 border border-red-500/30 text-red-200 text-xs font-semibold flex items-start gap-2.5">
-                    <AlertTriangle size={16} className="shrink-0 mt-0.5" />
+                <div className="p-4 rounded-lg bg-red-50 border border-red-200 text-[#DC2626] text-xs font-medium flex items-start gap-2">
+                    <AlertTriangle size={15} className="shrink-0 mt-0.5" />
                     <span>{error}</span>
                 </div>
             )}
             {actionSuccess && (
-                <div className="p-4 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-200 text-xs font-semibold flex items-center gap-2.5">
-                    <CheckCircle2 size={16} className="shrink-0" />
+                <div className="p-4 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-medium flex items-center gap-2">
+                    <CheckCircle2 size={15} className="shrink-0" />
                     <span>{actionSuccess}</span>
                 </div>
             )}
 
-            {/* B. Three Independent Status Layers Overview */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <div className="bg-admin-card p-5 rounded-2xl border border-white/[0.08]">
-                    <p className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-2">
-                        1. Admin Season Phase
-                    </p>
-                    <div className={cn('inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-bold border', phaseMeta.badgeClass)}>
-                        {effective.isLive && <Radio size={13} className="animate-pulse text-red-400" />}
-                        {phaseMeta.label}
-                    </div>
-                    <p className="text-xs text-slate-400 mt-2">
-                        Stored Phase: <span className="text-slate-200 font-semibold">{storedPhase}</span>
-                    </p>
-                </div>
+            <Tabs tabs={tabs} activeTab={activeTab} onChange={setActiveTab} />
 
-                <div className="bg-admin-card p-5 rounded-2xl border border-white/[0.08]">
-                    <p className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-2">
-                        2. Technical Lifecycle Status
-                    </p>
-                    <StatusBadge lifecycle={tournament.status} className="text-xs px-3 py-1" />
-                    <p className="text-xs text-slate-400 mt-2">
-                        {isEndedOrClosed
-                            ? 'Read-only enforced across all user writes.'
-                            : 'Backend permissions enforced by policy layer.'}
-                    </p>
-                </div>
-
-                <div className="bg-admin-card p-5 rounded-2xl border border-white/[0.08]">
-                    <div className="flex items-center justify-between mb-2">
-                        <p className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-                            3. Auto IPL Match Status
-                        </p>
-                        <button
-                            type="button"
-                            onClick={handleRefreshMatchStatus}
-                            disabled={refreshingMatchStatus}
-                            className="text-xs font-semibold text-admin-green hover:text-emerald-300 inline-flex items-center gap-1"
-                        >
-                            <RefreshCw size={12} className={refreshingMatchStatus ? 'animate-spin' : ''} /> Refresh
-                        </button>
-                    </div>
-                    {autoMatchStatus?.available ? (
-                        <>
-                            <StatusBadge
-                                label={autoMatchStatus.derivedMatchStatus}
-                                variant={autoMatchStatus.derivedMatchStatus === 'TOURNAMENT LIVE' ? 'danger' : 'green'}
-                                pulse={autoMatchStatus.derivedMatchStatus === 'TOURNAMENT LIVE'}
-                                className="text-xs px-3 py-1"
-                            />
-                            <p className="text-xs text-slate-400 mt-2 tabular-nums">
-                                Live: {autoMatchStatus.counts?.live || 0} · Upcoming: {autoMatchStatus.counts?.upcoming || 0} · Completed: {autoMatchStatus.counts?.completed || 0}
-                                {(autoMatchStatus.counts?.postponed > 0 || autoMatchStatus.counts?.abandoned > 0) &&
-                                    ` · Postponed/Abandoned: ${(autoMatchStatus.counts?.postponed || 0) + (autoMatchStatus.counts?.abandoned || 0)}`}
-                            </p>
-                        </>
-                    ) : (
-                        <>
-                            <StatusBadge label="Match API Unavailable" variant="gold" />
-                            <p className="text-xs text-slate-400 mt-2">
-                                {autoMatchStatus?.unavailableReason ||
-                                    'Unable to reach external IPL match feed. No automatic status change applied.'}
-                            </p>
-                        </>
-                    )}
-                </div>
-            </div>
-
-            {/* C. Visual 9-Step Phase Stepper & Season Overview */}
-            <div className="bg-admin-card border border-white/[0.08] rounded-2xl p-5 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                        <h3 className="text-sm font-bold text-white">Season Lifecycle Progression</h3>
-                        <p className="text-xs text-slate-400">
-                            Transitions are admin-controlled and validated; automatic match feeds never mutate stored phases.
-                        </p>
-                    </div>
-                    <div className="text-xs text-slate-400 tabular-nums">
-                        Selection: <span className="text-slate-200 font-semibold">{tournament.selectionMode || 'USER_CHOICE'}</span> · Code:{' '}
-                        <span className="font-mono font-bold text-admin-green">{tournament.accessCode}</span>
-                    </div>
-                </div>
-
-                <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-9 gap-2">
-                    {ORDERED_PHASES.map((phaseKey, idx) => {
-                        const isDone = currentPhaseIdx > idx;
-                        const isCurrent = currentPhaseIdx === idx;
-                        const meta = SEASON_PHASE_META[phaseKey];
-                        return (
-                            <div
-                                key={phaseKey}
-                                className={cn(
-                                    'p-2.5 rounded-xl border text-[11px] transition-colors',
-                                    isCurrent
-                                        ? 'bg-admin-green/15 border-admin-green/40 text-white font-semibold'
-                                        : isDone
-                                        ? 'bg-admin-navy-light border-emerald-500/20 text-emerald-300'
-                                        : 'bg-admin-navy border-white/[0.06] text-slate-500'
-                                )}
-                            >
-                                <div className="flex items-center justify-between mb-1">
-                                    <span className="text-[10px] font-bold tabular-nums opacity-80">{idx + 1}</span>
-                                    {isDone && <Check size={11} className="text-emerald-400" />}
-                                </div>
-                                <p className="leading-tight line-clamp-2">{meta?.label || phaseKey}</p>
+            {activeTab === 'OVERVIEW' && (
+                <div className="space-y-6">
+                    {/* 3 Clean Status Summary Columns */}
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                        <div className="bg-white p-5 rounded-lg border border-[#E2E8F0]">
+                            <p className="text-xs font-medium text-[#64748B]">Admin Competition Phase</p>
+                            <div className="mt-2">
+                                <StatusBadge phase={effective.displayKey || storedPhase} pulse={Boolean(effective.isLive)} />
                             </div>
-                        );
-                    })}
-                </div>
-            </div>
-
-            {/* Main Controls Grid */}
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                {/* D. Phase Control Card */}
-                <div className="bg-admin-card p-6 rounded-2xl border border-white/[0.08] space-y-4">
-                    <div className="flex items-center gap-3">
-                        <div className="w-10 h-10 rounded-xl bg-blue-500/15 border border-blue-500/30 flex items-center justify-center text-blue-400">
-                            <Shield size={18} />
+                            <p className="text-xs text-[#64748B] mt-2">
+                                Mode: <span className="font-medium text-[#111827]">{tournament.selectionMode || 'USER_CHOICE'}</span>
+                            </p>
                         </div>
-                        <div>
-                            <h3 className="text-base font-bold text-white">Season Phase Controls</h3>
-                            <p className="text-xs text-slate-400">
-                                Validated transitions preserve auction, RTM, retention, and week integrity.
+
+                        <div className="bg-white p-5 rounded-lg border border-[#E2E8F0]">
+                            <p className="text-xs font-medium text-[#64748B]">Lifecycle Enforcement</p>
+                            <div className="mt-2">
+                                <StatusBadge lifecycle={tournament.status || 'OPEN'} />
+                            </div>
+                            <p className="text-xs text-[#64748B] mt-2">
+                                {isEndedOrClosed ? 'Historical records locked read-only.' : 'Active policy rules enforced.'}
+                            </p>
+                        </div>
+
+                        <div className="bg-white p-5 rounded-lg border border-[#E2E8F0]">
+                            <div className="flex items-center justify-between">
+                                <p className="text-xs font-medium text-[#64748B]">Match Feed Telemetry</p>
+                                <button
+                                    type="button"
+                                    onClick={handleRefreshMatchStatus}
+                                    disabled={refreshingMatchStatus}
+                                    className="text-xs font-medium text-[#059669] hover:text-[#047857] inline-flex items-center gap-1"
+                                >
+                                    <RefreshCw size={11} className={refreshingMatchStatus ? 'animate-spin' : ''} /> Sync
+                                </button>
+                            </div>
+                            <div className="mt-2">
+                                {autoMatchStatus?.available ? (
+                                    <StatusBadge
+                                        label={autoMatchStatus.derivedMatchStatus}
+                                        variant={autoMatchStatus.derivedMatchStatus === 'TOURNAMENT LIVE' ? 'danger' : 'green'}
+                                        pulse={autoMatchStatus.derivedMatchStatus === 'TOURNAMENT LIVE'}
+                                    />
+                                ) : (
+                                    <StatusBadge label="Feed Unavailable" variant="neutral" />
+                                )}
+                            </div>
+                            <p className="text-xs text-[#64748B] mt-2 tabular-nums">
+                                {autoMatchStatus?.available
+                                    ? `Live ${autoMatchStatus.counts?.live || 0} · Completed ${autoMatchStatus.counts?.completed || 0}`
+                                    : 'No automatic status mutation applied'}
                             </p>
                         </div>
                     </div>
 
-                    {isEndedOrClosed ? (
-                        <div className="p-4 rounded-xl bg-admin-navy-light border border-white/10 text-xs text-slate-300">
-                            This season is permanently <strong className="text-white">ENDED / CLOSED</strong>. Historical data is preserved in read-only mode.
+                    {/* Visual Phase Stepper */}
+                    <div className="bg-white border border-[#E2E8F0] rounded-lg p-5 space-y-3">
+                        <h3 className="text-sm font-semibold text-[#111827]">Season Progression</h3>
+                        <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-9 gap-2">
+                            {ORDERED_PHASES.map((phaseKey, idx) => {
+                                const isDone = currentPhaseIdx > idx;
+                                const isCurrent = currentPhaseIdx === idx;
+                                const meta = SEASON_PHASE_META[phaseKey];
+                                return (
+                                    <div
+                                        key={phaseKey}
+                                        className={cn(
+                                            'p-2.5 rounded-lg border text-[11px]',
+                                            isCurrent
+                                                ? 'bg-emerald-50 border-[#059669] text-[#111827] font-semibold'
+                                                : isDone
+                                                ? 'bg-[#F8FAFC] border-emerald-200 text-emerald-700'
+                                                : 'bg-white border-[#E2E8F0] text-[#64748B]'
+                                        )}
+                                    >
+                                        <div className="flex items-center justify-between mb-1">
+                                            <span className="text-[10px] font-medium tabular-nums">{idx + 1}</span>
+                                            {isDone && <Check size={11} className="text-[#059669]" />}
+                                        </div>
+                                        <p className="leading-tight line-clamp-2">{meta?.label || phaseKey}</p>
+                                    </div>
+                                );
+                            })}
                         </div>
-                    ) : (
-                        <form onSubmit={handlePhaseTransition} className="space-y-3">
-                            <select
-                                value={selectedNextPhase}
-                                onChange={(e) => setSelectedNextPhase(e.target.value)}
-                                className="w-full bg-admin-navy border border-white/10 rounded-xl px-4 py-3 text-sm font-semibold text-white"
-                            >
-                                <option value="">Select Valid Next Phase...</option>
-                                {(allowedNextPhases || []).map((p) => (
-                                    <option key={p.phase} value={p.phase}>
-                                        {p.label} (Lifecycle → {p.lifecycleStatus})
-                                    </option>
-                                ))}
-                            </select>
+                    </div>
+
+                    {/* Phase Control & Closure Cards */}
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                        <div className="bg-white p-6 rounded-lg border border-[#E2E8F0] space-y-4">
+                            <div>
+                                <h3 className="text-base font-semibold text-[#111827]">Advance Season Phase</h3>
+                                <p className="text-xs text-[#64748B] mt-0.5">
+                                    Validated transitions protect auction, retention, RTM, and week state.
+                                </p>
+                            </div>
+
+                            {isEndedOrClosed ? (
+                                <div className="p-3.5 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-xs text-[#64748B] flex items-center gap-2">
+                                    <Lock size={14} className="shrink-0" />
+                                    <span>This season is permanently ENDED / CLOSED in read-only mode.</span>
+                                </div>
+                            ) : (
+                                <form onSubmit={handlePhaseTransition} className="space-y-3">
+                                    <div>
+                                        <label className={labelClass}>Next Phase</label>
+                                        <select
+                                            value={selectedNextPhase}
+                                            onChange={(e) => setSelectedNextPhase(e.target.value)}
+                                            className={inputClass}
+                                        >
+                                            <option value="">Select Valid Next Phase...</option>
+                                            {(allowedNextPhases || []).map((p) => (
+                                                <option key={p.phase} value={p.phase}>
+                                                    {p.label} (Lifecycle → {p.lifecycleStatus})
+                                                </option>
+                                            ))}
+                                        </select>
+                                    </div>
+                                    <div>
+                                        <label className={labelClass}>Audit Reason (Optional)</label>
+                                        <input
+                                            type="text"
+                                            value={phaseReason}
+                                            onChange={(e) => setPhaseReason(e.target.value)}
+                                            placeholder="Reason for phase transition..."
+                                            className={inputClass}
+                                        />
+                                    </div>
+                                    <button
+                                        type="submit"
+                                        disabled={phaseSubmitting || !selectedNextPhase}
+                                        className="w-full py-2.5 rounded-lg bg-[#059669] hover:bg-[#047857] disabled:opacity-50 text-white text-sm font-medium transition-colors"
+                                    >
+                                        {phaseSubmitting ? 'Applying Transition...' : 'Apply Phase Transition'}
+                                    </button>
+                                </form>
+                            )}
+                        </div>
+
+                        <div className="bg-white p-6 rounded-lg border border-[#E2E8F0] space-y-4">
+                            <div>
+                                <h3 className="text-base font-semibold text-[#111827]">End Season &amp; Archive</h3>
+                                <p className="text-xs text-[#64748B] mt-0.5">
+                                    Closes the season permanently after checking active operations and finalizations.
+                                </p>
+                            </div>
+
+                            {closureReadiness?.ready ? (
+                                <div className="p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-medium">
+                                    All closure preconditions satisfied. Safe to close season.
+                                </div>
+                            ) : (
+                                <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs space-y-1">
+                                    <p className="font-semibold">Closure Blockers:</p>
+                                    <ul className="list-disc pl-4 space-y-0.5">
+                                        {(closureReadiness?.blockers || []).map((b, i) => (
+                                            <li key={i}>{b}</li>
+                                        ))}
+                                    </ul>
+                                </div>
+                            )}
+
+                            {!isEndedOrClosed && (
+                                <button
+                                    type="button"
+                                    disabled={!closureReadiness?.ready}
+                                    onClick={() => setShowEndConfirm(true)}
+                                    className="w-full py-2.5 rounded-lg bg-[#DC2626] hover:bg-red-700 disabled:bg-slate-100 disabled:text-[#94A3B8] disabled:cursor-not-allowed text-white text-sm font-medium transition-colors"
+                                >
+                                    End Season
+                                </button>
+                            )}
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {activeTab === 'PLAYERS' && (
+                <SeasonPlayerPoolPanel seasonId={seasonId} onPoolChanged={loadWorkspace} />
+            )}
+
+            {activeTab === 'SCHEDULE' && (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                    <div className="bg-white p-6 rounded-lg border border-[#E2E8F0] space-y-4">
+                        <div>
+                            <h3 className="text-base font-semibold text-[#111827]">Milestone Dates</h3>
+                            <p className="text-xs text-[#64748B] mt-0.5">
+                                Retention, auction, and tournament dates for this edition.
+                            </p>
+                        </div>
+
+                        <form onSubmit={handleSaveSchedules} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            {isSeasonTwoPlus && (
+                                <>
+                                    <div>
+                                        <label className={labelClass}>Retention Start</label>
+                                        <input
+                                            type="datetime-local"
+                                            disabled={isEndedOrClosed}
+                                            value={schedules.retentionStartAt}
+                                            onChange={(e) => setSchedules((s) => ({ ...s, retentionStartAt: e.target.value }))}
+                                            className={inputClass}
+                                        />
+                                    </div>
+                                    <div>
+                                        <label className={labelClass}>Retention End</label>
+                                        <input
+                                            type="datetime-local"
+                                            disabled={isEndedOrClosed}
+                                            value={schedules.retentionEndAt}
+                                            onChange={(e) => setSchedules((s) => ({ ...s, retentionEndAt: e.target.value }))}
+                                            className={inputClass}
+                                        />
+                                    </div>
+                                </>
+                            )}
+                            <div>
+                                <label className={labelClass}>Auction Start</label>
+                                <input
+                                    type="datetime-local"
+                                    disabled={isEndedOrClosed}
+                                    value={schedules.auctionStartAt}
+                                    onChange={(e) => setSchedules((s) => ({ ...s, auctionStartAt: e.target.value }))}
+                                    className={inputClass}
+                                />
+                            </div>
+                            <div>
+                                <label className={labelClass}>Auction End</label>
+                                <input
+                                    type="datetime-local"
+                                    disabled={isEndedOrClosed}
+                                    value={schedules.auctionEndAt}
+                                    onChange={(e) => setSchedules((s) => ({ ...s, auctionEndAt: e.target.value }))}
+                                    className={inputClass}
+                                />
+                            </div>
+                            <div>
+                                <label className={labelClass}>Tournament Start</label>
+                                <input
+                                    type="datetime-local"
+                                    disabled={isEndedOrClosed}
+                                    value={schedules.tournamentStartAt}
+                                    onChange={(e) => setSchedules((s) => ({ ...s, tournamentStartAt: e.target.value }))}
+                                    className={inputClass}
+                                />
+                            </div>
+                            <div>
+                                <label className={labelClass}>Tournament End</label>
+                                <input
+                                    type="datetime-local"
+                                    disabled={isEndedOrClosed}
+                                    value={schedules.tournamentEndAt}
+                                    onChange={(e) => setSchedules((s) => ({ ...s, tournamentEndAt: e.target.value }))}
+                                    className={inputClass}
+                                />
+                            </div>
+                            {!isEndedOrClosed && (
+                                <button
+                                    type="submit"
+                                    disabled={savingSchedules}
+                                    className="sm:col-span-2 py-2.5 rounded-lg bg-[#059669] hover:bg-[#047857] text-white text-sm font-medium"
+                                >
+                                    {savingSchedules ? 'Saving Schedules...' : 'Save Schedules'}
+                                </button>
+                            )}
+                        </form>
+                    </div>
+
+                    <div className="bg-white p-6 rounded-lg border border-[#E2E8F0] space-y-4">
+                        <div>
+                            <h3 className="text-base font-semibold text-[#111827]">Season Announcements</h3>
+                            <p className="text-xs text-[#64748B] mt-0.5">
+                                Broadcast notices scoped strictly to this season.
+                            </p>
+                        </div>
+
+                        <form onSubmit={handlePostAnnouncement} className="flex gap-2">
                             <input
                                 type="text"
-                                value={phaseReason}
-                                onChange={(e) => setPhaseReason(e.target.value)}
-                                placeholder="Audit reason for phase transition (recommended)..."
-                                className="w-full bg-admin-navy border border-white/10 rounded-xl px-4 py-2.5 text-sm text-white"
+                                value={announcementText}
+                                onChange={(e) => setAnnouncementText(e.target.value)}
+                                placeholder="Post an update for this season..."
+                                className={inputClass}
                             />
                             <button
                                 type="submit"
-                                disabled={phaseSubmitting || !selectedNextPhase}
-                                className="w-full py-2.5 rounded-xl bg-admin-green hover:bg-emerald-600 disabled:opacity-50 text-slate-950 text-xs font-bold transition-colors"
+                                disabled={postingAnnouncement || !announcementText.trim()}
+                                className="px-4 py-2 rounded-lg bg-[#059669] hover:bg-[#047857] disabled:opacity-50 text-sm font-medium text-white shrink-0"
                             >
-                                {phaseSubmitting ? 'Applying Transition...' : 'Apply Season Phase Transition'}
+                                Post
                             </button>
                         </form>
-                    )}
-                </div>
 
-                {/* G. End Season Workflow Card */}
-                <div className="bg-admin-card p-6 rounded-2xl border border-rose-500/20 space-y-4">
-                    <div className="flex items-center gap-3">
-                        <div className="w-10 h-10 rounded-xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center text-rose-400">
-                            <Lock size={18} />
-                        </div>
-                        <div>
-                            <h3 className="text-base font-bold text-white">End Season & Archive</h3>
-                            <p className="text-xs text-slate-400">
-                                Closes season permanently after safety verification. Preserves 100% of records.
-                            </p>
-                        </div>
-                    </div>
-
-                    {closureReadiness?.ready ? (
-                        <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs font-semibold">
-                            All closure preconditions satisfied (no active auction, no pending RTM, retention complete, started weeks finalized).
-                        </div>
-                    ) : (
-                        <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs space-y-1">
-                            <p className="font-bold">Closure Blockers:</p>
-                            <ul className="list-disc pl-4 space-y-0.5">
-                                {(closureReadiness?.blockers || []).map((b, i) => (
-                                    <li key={i}>{b}</li>
-                                ))}
-                            </ul>
-                        </div>
-                    )}
-
-                    {!isEndedOrClosed && (
-                        <button
-                            type="button"
-                            disabled={!closureReadiness?.ready}
-                            onClick={() => setShowEndConfirm(true)}
-                            className="w-full py-2.5 rounded-xl bg-admin-danger hover:bg-red-600 disabled:bg-admin-navy disabled:text-slate-500 disabled:border disabled:border-white/5 disabled:cursor-not-allowed text-white text-xs font-bold transition-colors"
-                        >
-                            End Season
-                        </button>
-                    )}
-                </div>
-
-                {/* E. Schedules Configuration */}
-                <div className="bg-admin-card p-6 rounded-2xl border border-white/[0.08] space-y-4">
-                    <div className="flex items-center gap-3">
-                        <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400">
-                            <Calendar size={18} />
-                        </div>
-                        <div>
-                            <h3 className="text-base font-bold text-white">Schedules & Dates</h3>
-                            <p className="text-xs text-slate-400">
-                                Configure retention, auction, and tournament dates for this season.
-                            </p>
-                        </div>
-                    </div>
-
-                    <form onSubmit={handleSaveSchedules} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        {Number(tournament.season || 1) >= 2 && (
-                            <>
-                                <div>
-                                    <label className="block text-[10px] text-slate-400 uppercase mb-1">Retention Start</label>
-                                    <input
-                                        type="datetime-local"
-                                        disabled={isEndedOrClosed}
-                                        value={schedules.retentionStartAt}
-                                        onChange={(e) => setSchedules((s) => ({ ...s, retentionStartAt: e.target.value }))}
-                                        className="w-full bg-admin-navy border border-white/10 rounded-xl px-3 py-2 text-xs text-white disabled:opacity-50"
-                                    />
-                                </div>
-                                <div>
-                                    <label className="block text-[10px] text-slate-400 uppercase mb-1">Retention End</label>
-                                    <input
-                                        type="datetime-local"
-                                        disabled={isEndedOrClosed}
-                                        value={schedules.retentionEndAt}
-                                        onChange={(e) => setSchedules((s) => ({ ...s, retentionEndAt: e.target.value }))}
-                                        className="w-full bg-admin-navy border border-white/10 rounded-xl px-3 py-2 text-xs text-white disabled:opacity-50"
-                                    />
-                                </div>
-                            </>
-                        )}
-                        <div>
-                            <label className="block text-[10px] text-slate-400 uppercase mb-1">Auction Start</label>
-                            <input
-                                type="datetime-local"
-                                disabled={isEndedOrClosed}
-                                value={schedules.auctionStartAt}
-                                onChange={(e) => setSchedules((s) => ({ ...s, auctionStartAt: e.target.value }))}
-                                className="w-full bg-admin-navy border border-white/10 rounded-xl px-3 py-2 text-xs text-white disabled:opacity-50"
-                            />
-                        </div>
-                        <div>
-                            <label className="block text-[10px] text-slate-400 uppercase mb-1">Auction End</label>
-                            <input
-                                type="datetime-local"
-                                disabled={isEndedOrClosed}
-                                value={schedules.auctionEndAt}
-                                onChange={(e) => setSchedules((s) => ({ ...s, auctionEndAt: e.target.value }))}
-                                className="w-full bg-admin-navy border border-white/10 rounded-xl px-3 py-2 text-xs text-white disabled:opacity-50"
-                            />
-                        </div>
-                        <div>
-                            <label className="block text-[10px] text-slate-400 uppercase mb-1">Tournament Start</label>
-                            <input
-                                type="datetime-local"
-                                disabled={isEndedOrClosed}
-                                value={schedules.tournamentStartAt}
-                                onChange={(e) => setSchedules((s) => ({ ...s, tournamentStartAt: e.target.value }))}
-                                className="w-full bg-admin-navy border border-white/10 rounded-xl px-3 py-2 text-xs text-white disabled:opacity-50"
-                            />
-                        </div>
-                        <div>
-                            <label className="block text-[10px] text-slate-400 uppercase mb-1">Tournament End</label>
-                            <input
-                                type="datetime-local"
-                                disabled={isEndedOrClosed}
-                                value={schedules.tournamentEndAt}
-                                onChange={(e) => setSchedules((s) => ({ ...s, tournamentEndAt: e.target.value }))}
-                                className="w-full bg-admin-navy border border-white/10 rounded-xl px-3 py-2 text-xs text-white disabled:opacity-50"
-                            />
-                        </div>
-                        {!isEndedOrClosed && (
-                            <button
-                                type="submit"
-                                disabled={savingSchedules}
-                                className="sm:col-span-2 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-xs font-semibold text-white"
-                            >
-                                {savingSchedules ? 'Saving Schedules...' : 'Save Season Schedules'}
-                            </button>
-                        )}
-                    </form>
-                </div>
-
-                {/* F. Season Announcements */}
-                <div className="bg-admin-card p-6 rounded-2xl border border-white/[0.08] space-y-4">
-                    <div className="flex items-center gap-3">
-                        <div className="w-10 h-10 rounded-xl bg-purple-500/15 border border-purple-500/30 flex items-center justify-center text-purple-400">
-                            <Megaphone size={18} />
-                        </div>
-                        <div>
-                            <h3 className="text-base font-bold text-white">Season Announcements</h3>
-                            <p className="text-xs text-slate-400">
-                                Broadcast notices scoped strictly to participants of this season.
-                            </p>
-                        </div>
-                    </div>
-
-                    <form onSubmit={handlePostAnnouncement} className="flex gap-2">
-                        <input
-                            type="text"
-                            value={announcementText}
-                            onChange={(e) => setAnnouncementText(e.target.value)}
-                            placeholder="Post an update for this season..."
-                            className="flex-1 bg-admin-navy border border-white/10 rounded-xl px-3.5 py-2.5 text-sm text-white"
-                        />
-                        <button
-                            type="submit"
-                            disabled={postingAnnouncement || !announcementText.trim()}
-                            className="px-4 py-2.5 rounded-xl bg-admin-green hover:bg-emerald-600 disabled:opacity-50 text-xs font-bold text-slate-950"
-                        >
-                            Post
-                        </button>
-                    </form>
-
-                    <div className="space-y-2 max-h-48 overflow-y-auto">
-                        {(tournament.announcements || []).length === 0 ? (
-                            <p className="text-xs text-slate-500 italic">No announcements posted yet.</p>
-                        ) : (
-                            [...tournament.announcements].reverse().map((a, idx) => (
-                                <div key={a._id || idx} className="p-3 rounded-xl bg-admin-navy-light border border-white/[0.06] text-xs">
-                                    <p className="text-slate-200 font-medium">{a.message}</p>
-                                    <p className="text-[10px] text-slate-500 mt-1">{formatDisplayDate(a.createdAt)}</p>
-                                </div>
-                            ))
-                        )}
-                    </div>
-                </div>
-            </div>
-
-            {/* Scoped Season Player Pool (Global Player Master integration) */}
-            <SeasonPlayerPoolPanel seasonId={seasonId} onPoolChanged={loadWorkspace} />
-
-            {/* Scoped Retention & RTM Configuration (Season 2+) */}
-            {Number(tournament.season || 1) >= 2 && <AdminRetentionPanel tournament={tournament} />}
-
-            {/* H. Phase History & Audit Log */}
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                <div className="bg-admin-card p-6 rounded-2xl border border-white/[0.08]">
-                    <h3 className="font-bold text-white flex items-center gap-2 mb-4 text-sm">
-                        <History size={16} className="text-blue-400" /> Phase History
-                    </h3>
-                    <div className="space-y-2 max-h-72 overflow-y-auto">
-                        {(tournament.phaseHistory || []).length === 0 ? (
-                            <p className="text-xs text-slate-500 italic">No phase transitions recorded yet.</p>
-                        ) : (
-                            [...tournament.phaseHistory].reverse().map((h, i) => (
-                                <div key={i} className="p-3 rounded-xl bg-admin-navy-light border border-white/[0.06] text-xs space-y-1">
-                                    <div className="font-semibold text-white">
-                                        {h.fromPhase} → <span className="text-admin-green">{h.toPhase}</span>{' '}
-                                        <span className="text-slate-400 font-normal">({h.fromStatus} → {h.toStatus})</span>
+                        <div className="divide-y divide-[#E2E8F0] max-h-60 overflow-y-auto">
+                            {(tournament.announcements || []).length === 0 ? (
+                                <p className="text-xs text-[#64748B] py-4">No announcements posted yet.</p>
+                            ) : (
+                                [...tournament.announcements].reverse().map((a, idx) => (
+                                    <div key={a._id || idx} className="py-3 text-xs">
+                                        <p className="text-[#111827] font-medium">{a.message}</p>
+                                        <p className="text-[#64748B] mt-0.5">{formatDisplayDate(a.createdAt)}</p>
                                     </div>
-                                    {h.reason && <p className="text-slate-400">{h.reason}</p>}
-                                    <p className="text-[10px] text-slate-500">{new Date(h.timestamp).toLocaleString()}</p>
-                                </div>
-                            ))
-                        )}
+                                ))
+                            )}
+                        </div>
                     </div>
                 </div>
+            )}
 
-                <div className="bg-admin-card p-6 rounded-2xl border border-white/[0.08]">
-                    <h3 className="font-bold text-white flex items-center gap-2 mb-4 text-sm">
-                        <History size={16} className="text-amber-400" /> Audit Log
-                    </h3>
-                    <div className="space-y-2 max-h-72 overflow-y-auto">
-                        {(tournament.auditLog || []).length === 0 ? (
-                            <p className="text-xs text-slate-500 italic">No audit entries recorded yet.</p>
-                        ) : (
-                            [...tournament.auditLog].reverse().map((entry, i) => (
-                                <div key={i} className="p-3 rounded-xl bg-admin-navy-light border border-white/[0.06] text-xs space-y-1">
-                                    <div className="font-semibold text-amber-300">{entry.operation}</div>
-                                    <p className="text-slate-300">{entry.reason}</p>
-                                    <p className="text-[10px] text-slate-500">{new Date(entry.timestamp).toLocaleString()}</p>
-                                </div>
-                            ))
-                        )}
+            {activeTab === 'RETENTION' && isSeasonTwoPlus && (
+                <AdminRetentionPanel tournament={tournament} onRetentionUpdated={loadWorkspace} />
+            )}
+
+            {activeTab === 'HISTORY' && (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                    <div className="bg-white p-6 rounded-lg border border-[#E2E8F0]">
+                        <h3 className="font-semibold text-[#111827] mb-3 text-sm">Phase History</h3>
+                        <div className="divide-y divide-[#E2E8F0] max-h-80 overflow-y-auto">
+                            {(tournament.phaseHistory || []).length === 0 ? (
+                                <p className="text-xs text-[#64748B] py-4">No phase transitions recorded yet.</p>
+                            ) : (
+                                [...tournament.phaseHistory].reverse().map((h, i) => (
+                                    <div key={i} className="py-3 text-xs space-y-1">
+                                        <div className="font-medium text-[#111827]">
+                                            {h.fromPhase} → <span className="text-[#059669]">{h.toPhase}</span>{' '}
+                                            <span className="text-[#64748B]">({h.fromStatus} → {h.toStatus})</span>
+                                        </div>
+                                        {h.reason && <p className="text-[#64748B]">{h.reason}</p>}
+                                        <p className="text-[11px] text-[#64748B]">{new Date(h.timestamp).toLocaleString()}</p>
+                                    </div>
+                                ))
+                            )}
+                        </div>
+                    </div>
+
+                    <div className="bg-white p-6 rounded-lg border border-[#E2E8F0]">
+                        <h3 className="font-semibold text-[#111827] mb-3 text-sm">Audit Log</h3>
+                        <div className="divide-y divide-[#E2E8F0] max-h-80 overflow-y-auto">
+                            {(tournament.auditLog || []).length === 0 ? (
+                                <p className="text-xs text-[#64748B] py-4">No audit entries recorded yet.</p>
+                            ) : (
+                                [...tournament.auditLog].reverse().map((entry, i) => (
+                                    <div key={i} className="py-3 text-xs space-y-1">
+                                        <div className="font-medium text-[#111827]">{entry.operation}</div>
+                                        <p className="text-[#64748B]">{entry.reason}</p>
+                                        <p className="text-[11px] text-[#64748B]">{new Date(entry.timestamp).toLocaleString()}</p>
+                                    </div>
+                                ))
+                            )}
+                        </div>
                     </div>
                 </div>
-            </div>
+            )}
 
             <ConfirmDialog
                 open={showEndConfirm}
@@ -770,7 +737,7 @@ const ManageSeasonPage = () => {
                     value={endReason}
                     onChange={(e) => setEndReason(e.target.value)}
                     placeholder="Closure summary / reason..."
-                    className="w-full bg-admin-navy border border-white/10 rounded-xl px-3.5 py-2.5 text-sm text-white"
+                    className={inputClass}
                 />
             </ConfirmDialog>
 

@@ -1,11 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { X, Check, AlertCircle } from 'lucide-react';
-import TeamSelector from '../TeamSelector';
+import { cn } from '../../lib/utils';
 
-/**
- * Season-scoped modal for assigning or changing a participant's team.
- * Strictly respects existing backend availability and taken-team states for the active season.
- */
 const UserAssignmentModal = ({
     open,
     user,
@@ -53,36 +49,31 @@ const UserAssignmentModal = ({
 
     return (
         <div
-            className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+            className="fixed inset-0 z-50 bg-slate-900/45 flex items-center justify-center p-4 overflow-y-auto"
             role="dialog"
             aria-modal="true"
             aria-labelledby="user-assign-title"
         >
-            <div className="bg-admin-card border border-white/10 rounded-2xl max-w-2xl w-full p-6 shadow-2xl my-8 space-y-5">
-                <div className="flex items-start justify-between gap-3 border-b border-white/[0.08] pb-4">
+            <div className="bg-white border border-[#E2E8F0] rounded-xl max-w-xl w-full p-6 shadow-xl my-8 space-y-5">
+                <div className="flex items-start justify-between gap-3 border-b border-[#E2E8F0] pb-4">
                     <div>
-                        <h3 id="user-assign-title" className="text-lg font-bold text-white">
+                        <h3 id="user-assign-title" className="text-base font-semibold text-[#111827]">
                             {user.teamCode ? 'Change Assigned Team' : 'Assign Franchise Team'}
                         </h3>
-                        <p className="text-xs text-slate-400 mt-0.5">
+                        <p className="text-xs text-[#64748B] mt-0.5">
                             Participant:{' '}
-                            <span className="font-semibold text-white">
+                            <span className="font-medium text-[#111827]">
                                 {user.username || user.name || 'User'}
                             </span>
-                            {user.teamCode && (
-                                <span>
-                                    {' '}· Currently assigned to{' '}
-                                    <span className="font-semibold text-admin-gold">{user.teamCode}</span>
-                                </span>
-                            )}
-                            {seasonLabel && <span> · {seasonLabel}</span>}
+                            {user.teamCode && ` · Current: ${user.teamCode}`}
+                            {seasonLabel && ` · ${seasonLabel}`}
                         </p>
                     </div>
                     <button
                         type="button"
                         onClick={onClose}
                         disabled={submitting}
-                        className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white transition-colors"
+                        className="p-1.5 rounded-lg text-[#64748B] hover:text-[#111827] hover:bg-[#F8FAFC] transition-colors"
                         aria-label="Close modal"
                     >
                         <X size={18} />
@@ -90,27 +81,63 @@ const UserAssignmentModal = ({
                 </div>
 
                 {error && (
-                    <div className="p-3 rounded-xl bg-red-500/15 border border-red-500/30 text-red-200 text-xs font-semibold flex items-center gap-2">
+                    <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-[#DC2626] text-xs font-medium flex items-center gap-2">
                         <AlertCircle size={15} className="shrink-0" />
                         <span>{error}</span>
                     </div>
                 )}
 
-                <div className="bg-admin-navy-light border border-white/[0.08] rounded-2xl p-4">
-                    <TeamSelector
-                        teams={teams}
-                        selectedTeam={selectedCode}
-                        onSelect={setSelectedCode}
-                        isAdminMode={true}
-                    />
-                </div>
+                {teams.length === 0 ? (
+                    <p className="text-sm text-[#64748B] text-center py-6">No teams available in this season.</p>
+                ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-80 overflow-y-auto pr-1">
+                        {teams.map((team) => {
+                            const code = String(team.code || team.id || '').toUpperCase();
+                            const isSelected = selectedCode === code;
+                            const isTaken = Boolean(team.isTaken);
+                            return (
+                                <button
+                                    key={code}
+                                    type="button"
+                                    disabled={isTaken}
+                                    onClick={() => setSelectedCode(code)}
+                                    className={cn(
+                                        'p-3 rounded-lg border text-left flex items-center justify-between gap-2 transition-colors',
+                                        isSelected
+                                            ? 'border-[#059669] bg-emerald-50/70'
+                                            : isTaken
+                                            ? 'border-[#E2E8F0] bg-[#F8FAFC] opacity-55 cursor-not-allowed'
+                                            : 'border-[#E2E8F0] bg-white hover:border-slate-300'
+                                    )}
+                                >
+                                    <div className="min-w-0">
+                                        <p className="text-xs font-semibold text-[#111827]">{code}</p>
+                                        <p className="text-xs text-[#64748B] truncate">{team.name}</p>
+                                    </div>
+                                    <span
+                                        className={cn(
+                                            'text-[11px] font-medium px-2 py-0.5 rounded-full shrink-0',
+                                            isTaken
+                                                ? 'bg-slate-100 text-[#64748B]'
+                                                : isSelected
+                                                ? 'bg-[#059669] text-white'
+                                                : 'bg-emerald-50 text-emerald-700'
+                                        )}
+                                    >
+                                        {isTaken ? 'Taken' : isSelected ? 'Selected' : 'Available'}
+                                    </span>
+                                </button>
+                            );
+                        })}
+                    </div>
+                )}
 
-                <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-white/[0.08]">
+                <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-[#E2E8F0]">
                     <button
                         type="button"
                         onClick={onClose}
                         disabled={submitting}
-                        className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-slate-300"
+                        className="px-4 py-2 rounded-lg bg-white hover:bg-[#F8FAFC] border border-[#E2E8F0] text-sm font-medium text-[#111827]"
                     >
                         Cancel
                     </button>
@@ -118,10 +145,10 @@ const UserAssignmentModal = ({
                         type="button"
                         onClick={handleConfirm}
                         disabled={!selectedCode || submitting}
-                        className="px-5 py-2 rounded-xl bg-admin-green hover:bg-emerald-600 disabled:opacity-50 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5"
+                        className="px-4 py-2 rounded-lg bg-[#059669] hover:bg-[#047857] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center gap-1.5"
                     >
                         <Check size={14} />
-                        <span>{submitting ? 'Assigning...' : selectedCode ? `Assign to ${selectedCode.toUpperCase()}` : 'Select a Team'}</span>
+                        <span>{submitting ? 'Assigning...' : selectedCode ? `Assign to ${selectedCode}` : 'Select a Team'}</span>
                     </button>
                 </div>
             </div>

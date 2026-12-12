@@ -4,15 +4,10 @@ import {
     RefreshCw,
     AlertTriangle,
     CheckCircle2,
-    Clock,
     Ban,
-    Coins,
-    History,
-    ShieldCheck,
     Lock,
     Unlock,
-    ChevronDown,
-    ChevronUp,
+    Eye,
     X
 } from 'lucide-react';
 import { useAdminContext } from '../../components/admin/AdminContext';
@@ -23,12 +18,14 @@ import {
     toggleTradingWindow,
     adminCancelTradeProposal
 } from '../../services/api';
-import StatCard from '../../components/admin/StatCard';
+import PageHeader from '../../components/admin/PageHeader';
 import StatusBadge from '../../components/admin/StatusBadge';
-import LoadingState from '../../components/admin/LoadingState';
+import DataTable from '../../components/admin/DataTable';
+import DetailDrawer from '../../components/admin/DetailDrawer';
 import EmptyState from '../../components/admin/EmptyState';
 import ConfirmDialog from '../../components/admin/ConfirmDialog';
 import { toCr } from '../../utils/formatCurrency';
+import { formatDisplayDate } from '../../utils/seasonStatus';
 import { cn } from '../../lib/utils';
 
 const STATUS_TABS = ['ALL', 'PENDING', 'COUNTERED', 'COMPLETED', 'REJECTED', 'CANCELLED', 'EXPIRED'];
@@ -59,32 +56,20 @@ const TradeMonitorPage = () => {
 
     const [trades, setTrades] = useState([]);
     const [teams, setTeams] = useState([]);
-    const [summary, setSummary] = useState({
-        PENDING: 0,
-        COUNTERED: 0,
-        COMPLETED: 0,
-        REJECTED: 0,
-        CANCELLED: 0,
-        EXPIRED: 0
-    });
-    const [eligiblePlayersCount, setEligiblePlayersCount] = useState(0);
-    const [tradedPlayersCount, setTradedPlayersCount] = useState(0);
+    const [summary, setSummary] = useState({});
     const [isTradingOpen, setIsTradingOpen] = useState(false);
     const [limits, setLimits] = useState({ maxSquadSize: 25, maxOverseas: 8, minSquadSize: 0 });
     const [pagination, setPagination] = useState({ page: 1, limit: 20, total: 0, totalPages: 1 });
 
-    // Filters
     const [statusFilter, setStatusFilter] = useState('ALL');
     const [teamFilter, setTeamFilter] = useState('');
     const [page, setPage] = useState(1);
-    const [expandedHistory, setExpandedHistory] = useState({});
 
-    // Admin Cancel Modal State
+    const [detailTrade, setDetailTrade] = useState(null);
     const [cancelTarget, setCancelTarget] = useState(null);
     const [cancelReason, setCancelReason] = useState('');
     const [cancelling, setCancelling] = useState(false);
 
-    // Trading Window Toggle Dialog
     const [confirmToggle, setConfirmToggle] = useState(false);
     const [togglingWindow, setTogglingWindow] = useState(false);
 
@@ -111,8 +96,6 @@ const TradeMonitorPage = () => {
 
             setTrades(monitorRes?.trades || []);
             setSummary(monitorRes?.summary || {});
-            setEligiblePlayersCount(Number(monitorRes?.eligiblePlayersCount || 0));
-            setTradedPlayersCount(Number(monitorRes?.tradedPlayersCount || 0));
             setIsTradingOpen(Boolean(monitorRes?.isTradingOpen));
             if (monitorRes?.limits) setLimits(monitorRes.limits);
             if (monitorRes?.pagination) setPagination(monitorRes.pagination);
@@ -128,7 +111,6 @@ const TradeMonitorPage = () => {
         loadMonitorData();
     }, [loadMonitorData]);
 
-    // Real-time season room subscription & cleanup
     useEffect(() => {
         if (!socket || !selectedSeasonId) return;
 
@@ -199,8 +181,9 @@ const TradeMonitorPage = () => {
                 seasonId: selectedSeasonId,
                 reason
             });
-            setSuccessMsg(`Cancelled trade proposal (${cancelTarget.senderTeam?.code} ↔ ${cancelTarget.receiverTeam?.code}) and recorded audit entry.`);
+            setSuccessMsg(`Cancelled trade proposal (${cancelTarget.senderTeam?.code} ↔ ${cancelTarget.receiverTeam?.code}).`);
             setCancelTarget(null);
+            setDetailTrade(null);
             setCancelReason('');
             await loadMonitorData();
         } catch (err) {
@@ -215,85 +198,152 @@ const TradeMonitorPage = () => {
             <EmptyState
                 icon={ArrowLeftRight}
                 title="No Season Selected"
-                description="Select a parent tournament and season from the top context bar to monitor trades."
+                description="Select a tournament and season from the top header to monitor trades."
             />
         );
     }
 
+    const columns = [
+        {
+            key: 'teams',
+            label: 'Teams',
+            render: (t) => (
+                <div className="font-medium text-[#111827]">
+                    {t.senderTeam?.code || t.senderTeamCode} ↔ {t.receiverTeam?.code || t.receiverTeamCode}
+                    <span className="ml-2 text-xs text-[#64748B]">v{t.version || 1}</span>
+                </div>
+            )
+        },
+        {
+            key: 'summary',
+            label: 'Player Exchange',
+            render: (t) => {
+                const offered = (t.offerPlayers || []).map((p) => p.name).join(', ') || `${t.offerPlayers?.length || 0} offered`;
+                const requested = (t.requestPlayers || []).map((p) => p.name).join(', ') || `${t.requestPlayers?.length || 0} requested`;
+                return (
+                    <div className="text-xs text-[#64748B] max-w-[280px] truncate" title={`${offered} ↔ ${requested}`}>
+                        <span className="text-[#111827]">{offered}</span> ↔ <span>{requested}</span>
+                    </div>
+                );
+            }
+        },
+        {
+            key: 'purse',
+            label: 'Purse Adjustment',
+            render: (t) => {
+                const pa = t.purseAdjustment;
+                if (!pa || !(pa.amount > 0) || pa.payerSide === 'NONE') {
+                    return <span className="text-xs text-[#64748B]">None</span>;
+                }
+                return (
+                    <span className="text-xs font-medium text-[#D97706] tabular-nums">
+                        {pa.payerTeamCode || pa.payerSide} +₹{toCr(pa.amount)} Cr
+                    </span>
+                );
+            }
+        },
+        {
+            key: 'status',
+            label: 'Status',
+            render: (t) => (
+                <StatusBadge label={t.status} variant={STATUS_TO_VARIANT[t.status] || 'neutral'} />
+            )
+        },
+        {
+            key: 'createdAt',
+            label: 'Date',
+            render: (t) => (
+                <span className="text-xs text-[#64748B] tabular-nums">
+                    {formatDisplayDate(t.completedAt || t.createdAt)}
+                </span>
+            )
+        },
+        {
+            key: 'actions',
+            label: '',
+            align: 'right',
+            render: (t) => (
+                <div className="inline-flex items-center gap-2">
+                    <button
+                        type="button"
+                        onClick={(e) => {
+                            e.stopPropagation();
+                            setDetailTrade(t);
+                        }}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-[#059669] hover:text-[#047857]"
+                    >
+                        <Eye size={13} /> Details
+                    </button>
+                    {t.status === 'PENDING' && !isReadOnlySeason && (
+                        <button
+                            type="button"
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                setCancelTarget(t);
+                                setCancelReason('');
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white hover:bg-red-50 border border-[#E2E8F0] hover:border-red-200 text-[#DC2626] text-xs font-medium"
+                        >
+                            <Ban size={12} /> Cancel
+                        </button>
+                    )}
+                </div>
+            )
+        }
+    ];
+
     return (
         <div className="space-y-6">
-            {/* Header Actions Bar */}
-            <div className="bg-admin-card border border-white/[0.08] rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
-                <div>
-                    <h2 className="text-lg font-bold text-white flex items-center gap-2">
-                        <ArrowLeftRight size={18} className="text-admin-green" />
-                        Season Trade Monitor
-                    </h2>
-                    <p className="text-xs text-slate-400 mt-0.5">
-                        Limits: Max {limits.maxSquadSize} Squad · Max {limits.maxOverseas} Overseas
-                        {limits.minSquadSize > 0 ? ` · Min ${limits.minSquadSize} Squad` : ''} · 1 Completed Trade / Player
-                    </p>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2.5">
-                    <button
-                        type="button"
-                        disabled={isReadOnlySeason}
-                        onClick={() => setConfirmToggle(true)}
-                        className={cn(
-                            'inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border transition-colors disabled:opacity-40',
-                            isTradingOpen
-                                ? 'bg-admin-green/15 border-admin-green/35 text-admin-green'
-                                : 'bg-white/5 border-white/10 text-slate-200 hover:bg-white/10'
-                        )}
-                    >
-                        {isTradingOpen ? <Unlock size={13} /> : <Lock size={13} />}
-                        <span>Trading Window: {isTradingOpen ? 'OPEN' : 'CLOSED'}</span>
-                    </button>
-
-                    <button
-                        type="button"
-                        onClick={loadMonitorData}
-                        disabled={loading}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-slate-200 disabled:opacity-50"
-                    >
-                        <RefreshCw size={13} className={loading ? 'animate-spin' : ''} /> Refresh
-                    </button>
-                </div>
-            </div>
+            <PageHeader
+                title="Trades"
+                description={`Pending: ${summary.PENDING ?? 0} · Completed: ${summary.COMPLETED ?? 0} · Limits: ${limits.maxSquadSize} squad / ${limits.maxOverseas} overseas · 1 trade per player`}
+                actions={
+                    <div className="flex items-center gap-2">
+                        <button
+                            type="button"
+                            disabled={isReadOnlySeason}
+                            onClick={() => setConfirmToggle(true)}
+                            className={cn(
+                                'inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-sm font-medium border transition-colors disabled:opacity-40',
+                                isTradingOpen
+                                    ? 'bg-[#059669] border-[#059669] text-white'
+                                    : 'bg-white border-[#E2E8F0] text-[#111827] hover:bg-[#F8FAFC]'
+                            )}
+                        >
+                            {isTradingOpen ? <Unlock size={14} /> : <Lock size={14} />}
+                            <span>Trading: {isTradingOpen ? 'Open' : 'Closed'}</span>
+                        </button>
+                        <button
+                            type="button"
+                            onClick={loadMonitorData}
+                            disabled={loading}
+                            className="p-2 rounded-lg bg-white hover:bg-[#F8FAFC] border border-[#E2E8F0] text-[#64748B]"
+                            title="Refresh"
+                        >
+                            <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
+                        </button>
+                    </div>
+                }
+            />
 
             {error && (
-                <div className="p-4 rounded-2xl bg-red-500/15 border border-red-500/30 text-red-200 text-xs font-semibold flex items-center gap-2">
-                    <AlertTriangle size={16} className="shrink-0" />
+                <div className="p-4 rounded-lg bg-red-50 border border-red-200 text-[#DC2626] text-xs font-medium flex items-center gap-2">
+                    <AlertTriangle size={15} className="shrink-0" />
                     <span>{error}</span>
                 </div>
             )}
 
             {successMsg && (
-                <div className="p-4 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-200 text-xs font-semibold flex items-center gap-2">
-                    <CheckCircle2 size={16} className="shrink-0" />
+                <div className="p-4 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-medium flex items-center gap-2">
+                    <CheckCircle2 size={15} className="shrink-0" />
                     <span>{successMsg}</span>
                 </div>
             )}
 
-            {/* Stats Overview */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                <StatCard label="Pending Proposals" value={summary.PENDING ?? 0} subtext="Awaiting franchise action" icon={Clock} accent="gold" />
-                <StatCard label="Countered Versions" value={summary.COUNTERED ?? 0} subtext="Superseded negotiations" icon={History} accent="blue" />
-                <StatCard label="Completed Trades" value={summary.COMPLETED ?? 0} subtext="Executed & committed" icon={CheckCircle2} accent="green" />
-                <StatCard
-                    label="Player Trade Eligibility"
-                    value={`${eligiblePlayersCount} Eligible`}
-                    subtext={`${tradedPlayersCount} locked (already traded)`}
-                    icon={ShieldCheck}
-                    accent="neutral"
-                />
-            </div>
-
             {/* Filters Bar */}
             <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-1.5">
-                    {STATUS_TABS.map(st => (
+                <div className="flex flex-wrap items-center gap-1 bg-white border border-[#E2E8F0] rounded-lg p-1">
+                    {STATUS_TABS.map((st) => (
                         <button
                             key={st}
                             type="button"
@@ -302,10 +352,10 @@ const TradeMonitorPage = () => {
                                 setPage(1);
                             }}
                             className={cn(
-                                'px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors',
+                                'px-2.5 py-1 rounded-md text-xs font-medium transition-colors',
                                 statusFilter === st
-                                    ? 'bg-admin-green/15 text-admin-green border-admin-green/35'
-                                    : 'bg-admin-card text-slate-400 border-white/[0.08] hover:text-white'
+                                    ? 'bg-[#059669] text-white'
+                                    : 'text-[#64748B] hover:text-[#111827]'
                             )}
                         >
                             {st}
@@ -319,10 +369,10 @@ const TradeMonitorPage = () => {
                         setTeamFilter(e.target.value);
                         setPage(1);
                     }}
-                    className="px-3 py-2 rounded-xl bg-admin-card border border-white/[0.08] text-xs text-white focus:outline-none focus:border-admin-green/60"
+                    className="h-9 px-3 rounded-lg bg-white border border-[#E2E8F0] text-xs font-medium text-[#111827]"
                 >
-                    <option value="">All Franchises</option>
-                    {teams.map(t => (
+                    <option value="">All Teams</option>
+                    {teams.map((t) => (
                         <option key={t.code} value={t.code}>
                             {t.code} — {t.name}
                         </option>
@@ -330,194 +380,150 @@ const TradeMonitorPage = () => {
                 </select>
             </div>
 
-            {/* Trades List */}
-            {loading && trades.length === 0 ? (
-                <LoadingState label="Loading season trade ledger..." />
-            ) : trades.length === 0 ? (
-                <EmptyState
-                    icon={ArrowLeftRight}
-                    title="No Trades Found"
-                    description="No proposals or executed trades match the current filters for this season."
-                />
-            ) : (
-                <div className="space-y-4">
-                    {trades.map(trade => {
-                        const pa = trade.purseAdjustment;
-                        const hasPurse = Boolean(pa && pa.amount > 0 && pa.payerSide !== 'NONE');
-                        const history = trade.counterOfferHistory || [];
-                        const showHistory = Boolean(expandedHistory[trade._id]);
+            <DataTable
+                columns={columns}
+                data={trades}
+                keyField="_id"
+                loading={loading && trades.length === 0}
+                searchable
+                searchPlaceholder="Filter loaded trades..."
+                searchKeys={['status']}
+                onRowClick={setDetailTrade}
+                emptyTitle="No Trades Found"
+                emptyDescription="No proposals or executed trades match the current filters for this season."
+            />
 
-                        return (
-                            <div
-                                key={trade._id}
-                                className="bg-admin-card border border-white/[0.08] rounded-2xl p-5 space-y-4"
-                            >
-                                <div className="flex flex-wrap items-center justify-between gap-2">
-                                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
-                                        <span className="font-mono font-bold text-slate-200 bg-white/5 px-2 py-0.5 rounded">
-                                            v{trade.version || 1}
-                                        </span>
-                                        <span className="font-bold text-white">
-                                            {trade.senderTeam?.code || trade.senderTeamCode} ↔ {trade.receiverTeam?.code || trade.receiverTeamCode}
-                                        </span>
-                                        {hasPurse && (
-                                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30 font-semibold">
-                                                <Coins size={11} />
-                                                {pa.payerTeamCode || pa.payerSide} pays {pa.receiverTeamCode || 'Other'} ₹{toCr(pa.amount)} Cr
-                                            </span>
-                                        )}
-                                        <span>· Created {new Date(trade.createdAt).toLocaleString()}</span>
-                                        {trade.completedAt && (
-                                            <span className="text-emerald-300">· Completed {new Date(trade.completedAt).toLocaleString()}</span>
-                                        )}
-                                    </div>
-
-                                    <div className="flex items-center gap-2">
-                                        <StatusBadge
-                                            label={trade.status}
-                                            variant={STATUS_TO_VARIANT[trade.status] || 'neutral'}
-                                        />
-                                        {trade.status === 'PENDING' && !isReadOnlySeason && (
-                                            <button
-                                                type="button"
-                                                onClick={() => {
-                                                    setCancelTarget(trade);
-                                                    setCancelReason('');
-                                                }}
-                                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-300 text-xs font-semibold"
-                                            >
-                                                <Ban size={12} /> Cancel
-                                            </button>
-                                        )}
-                                    </div>
-                                </div>
-
-                                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                    <div className="bg-admin-navy-light border border-white/[0.06] rounded-xl p-3.5 space-y-2">
-                                        <p className="text-[11px] font-bold uppercase tracking-wider text-blue-300">
-                                            {trade.senderTeam?.name || trade.senderTeam?.code} Offers
-                                        </p>
-                                        {(trade.offerPlayers || []).map(p => (
-                                            <div key={p._id} className="flex items-center justify-between text-xs bg-white/[0.03] px-3 py-2 rounded-lg">
-                                                <div className="flex items-center gap-2">
-                                                    <span className="font-semibold text-white">{p.name}</span>
-                                                    <span className="text-slate-400">({p.role}{p.isOverseas ? ', OS' : ''})</span>
-                                                    <span
-                                                        className={cn(
-                                                            'text-[10px] font-semibold px-1.5 py-0.5 rounded',
-                                                            p.hasBeenTraded
-                                                                ? 'bg-red-500/15 text-red-300'
-                                                                : 'bg-emerald-500/15 text-emerald-300'
-                                                        )}
-                                                    >
-                                                        {p.hasBeenTraded ? 'Traded' : 'Eligible'}
-                                                    </span>
-                                                </div>
-                                                <span className="font-mono text-slate-300">{formatPrice(p)}</span>
-                                            </div>
-                                        ))}
-                                    </div>
-
-                                    <div className="bg-admin-navy-light border border-white/[0.06] rounded-xl p-3.5 space-y-2">
-                                        <p className="text-[11px] font-bold uppercase tracking-wider text-indigo-300">
-                                            {trade.receiverTeam?.name || trade.receiverTeam?.code} Sends
-                                        </p>
-                                        {(trade.requestPlayers || []).map(p => (
-                                            <div key={p._id} className="flex items-center justify-between text-xs bg-white/[0.03] px-3 py-2 rounded-lg">
-                                                <div className="flex items-center gap-2">
-                                                    <span className="font-semibold text-white">{p.name}</span>
-                                                    <span className="text-slate-400">({p.role}{p.isOverseas ? ', OS' : ''})</span>
-                                                    <span
-                                                        className={cn(
-                                                            'text-[10px] font-semibold px-1.5 py-0.5 rounded',
-                                                            p.hasBeenTraded
-                                                                ? 'bg-red-500/15 text-red-300'
-                                                                : 'bg-emerald-500/15 text-emerald-300'
-                                                        )}
-                                                    >
-                                                        {p.hasBeenTraded ? 'Traded' : 'Eligible'}
-                                                    </span>
-                                                </div>
-                                                <span className="font-mono text-slate-300">{formatPrice(p)}</span>
-                                            </div>
-                                        ))}
-                                    </div>
-                                </div>
-
-                                {(trade.cancellationReason || trade.failureReason) && (
-                                    <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/20 text-xs text-red-200">
-                                        <span className="font-bold">Reason ({trade.cancelledByRole || 'INFO'}): </span>
-                                        {trade.cancellationReason || trade.failureReason}
-                                    </div>
-                                )}
-
-                                {history.length > 0 && (
-                                    <div className="pt-2 border-t border-white/[0.06]">
-                                        <button
-                                            type="button"
-                                            onClick={() => setExpandedHistory(prev => ({ ...prev, [trade._id]: !prev[trade._id] }))}
-                                            className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-300 hover:text-white"
-                                        >
-                                            <History size={13} />
-                                            <span>Counteroffer / Version History ({history.length})</span>
-                                            {showHistory ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
-                                        </button>
-                                        {showHistory && (
-                                            <div className="mt-2.5 space-y-2">
-                                                {history.map(h => (
-                                                    <div key={h.version} className="bg-admin-navy border border-white/[0.06] rounded-xl p-3 text-xs text-slate-300">
-                                                        <div className="flex justify-between font-semibold text-white mb-1">
-                                                            <span>v{h.version}: {h.proposedByCode} → {h.toTeamCode}</span>
-                                                            <span className="text-slate-400">{new Date(h.createdAt).toLocaleString()}</span>
-                                                        </div>
-                                                        <div>
-                                                            Offered: {(h.offerPlayerSummaries || []).map(x => x.name).join(', ') || `${h.offerPlayers?.length || 0} player(s)`}
-                                                            {' · '}
-                                                            Requested: {(h.requestPlayerSummaries || []).map(x => x.name).join(', ') || `${h.requestPlayers?.length || 0} player(s)`}
-                                                            {h.purseAdjustment?.amount > 0 && (
-                                                                <span className="text-amber-300"> · Purse: {h.purseAdjustment.payerTeamCode} pays ₹{toCr(h.purseAdjustment.amount)} Cr</span>
-                                                            )}
-                                                        </div>
-                                                    </div>
-                                                ))}
-                                            </div>
-                                        )}
-                                    </div>
-                                )}
-                            </div>
-                        );
-                    })}
-
-                    {/* Pagination */}
-                    {pagination.totalPages > 1 && (
-                        <div className="flex items-center justify-between pt-2 text-xs text-slate-400">
-                            <span>
-                                Page {pagination.page} of {pagination.totalPages} ({pagination.total} total)
-                            </span>
-                            <div className="flex gap-2">
-                                <button
-                                    type="button"
-                                    disabled={page <= 1}
-                                    onClick={() => setPage(p => Math.max(1, p - 1))}
-                                    className="px-3 py-1.5 rounded-lg bg-admin-card border border-white/10 text-white disabled:opacity-40"
-                                >
-                                    Previous
-                                </button>
-                                <button
-                                    type="button"
-                                    disabled={page >= pagination.totalPages}
-                                    onClick={() => setPage(p => p + 1)}
-                                    className="px-3 py-1.5 rounded-lg bg-admin-card border border-white/10 text-white disabled:opacity-40"
-                                >
-                                    Next
-                                </button>
-                            </div>
-                        </div>
-                    )}
+            {pagination.totalPages > 1 && (
+                <div className="flex items-center justify-between text-xs text-[#64748B]">
+                    <span>
+                        Page {pagination.page} of {pagination.totalPages} ({pagination.total} total)
+                    </span>
+                    <div className="flex gap-2">
+                        <button
+                            type="button"
+                            disabled={page <= 1}
+                            onClick={() => setPage((p) => Math.max(1, p - 1))}
+                            className="px-3 py-1.5 rounded-lg bg-white border border-[#E2E8F0] text-[#111827] disabled:opacity-40"
+                        >
+                            Previous
+                        </button>
+                        <button
+                            type="button"
+                            disabled={page >= pagination.totalPages}
+                            onClick={() => setPage((p) => p + 1)}
+                            className="px-3 py-1.5 rounded-lg bg-white border border-[#E2E8F0] text-[#111827] disabled:opacity-40"
+                        >
+                            Next
+                        </button>
+                    </div>
                 </div>
             )}
 
-            {/* Confirm Trading Window Toggle */}
+            {/* Trade Detail Drawer */}
+            <DetailDrawer
+                open={Boolean(detailTrade)}
+                title={detailTrade ? `${detailTrade.senderTeam?.code || detailTrade.senderTeamCode} ↔ ${detailTrade.receiverTeam?.code || detailTrade.receiverTeamCode}` : 'Trade Details'}
+                subtitle={detailTrade ? `Version ${detailTrade.version || 1} · Created ${new Date(detailTrade.createdAt).toLocaleString()}` : ''}
+                badge={
+                    detailTrade && (
+                        <StatusBadge
+                            label={detailTrade.status}
+                            variant={STATUS_TO_VARIANT[detailTrade.status] || 'neutral'}
+                        />
+                    )
+                }
+                onClose={() => setDetailTrade(null)}
+                footer={
+                    detailTrade?.status === 'PENDING' && !isReadOnlySeason ? (
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setCancelTarget(detailTrade);
+                                setCancelReason('');
+                            }}
+                            className="px-4 py-2 rounded-lg bg-[#DC2626] hover:bg-red-700 text-white text-sm font-medium inline-flex items-center gap-1.5"
+                        >
+                            <Ban size={14} /> Cancel Pending Trade
+                        </button>
+                    ) : null
+                }
+            >
+                {detailTrade && (
+                    <div className="space-y-5 text-sm">
+                        {detailTrade.purseAdjustment?.amount > 0 && detailTrade.purseAdjustment?.payerSide !== 'NONE' && (
+                            <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs font-medium">
+                                Purse Adjustment: {detailTrade.purseAdjustment.payerTeamCode || detailTrade.purseAdjustment.payerSide} pays{' '}
+                                {detailTrade.purseAdjustment.receiverTeamCode || 'Receiving Team'} ₹{toCr(detailTrade.purseAdjustment.amount)} Cr
+                            </div>
+                        )}
+
+                        <div className="space-y-2">
+                            <h4 className="text-xs font-semibold text-[#64748B]">
+                                {detailTrade.senderTeam?.name || detailTrade.senderTeam?.code} Offers
+                            </h4>
+                            <div className="border border-[#E2E8F0] rounded-lg divide-y divide-[#E2E8F0]">
+                                {(detailTrade.offerPlayers || []).map((p) => (
+                                    <div key={p._id} className="px-3.5 py-2.5 flex items-center justify-between text-xs">
+                                        <div>
+                                            <span className="font-medium text-[#111827]">{p.name}</span>
+                                            <span className="text-[#64748B] ml-1.5">({p.role}{p.isOverseas ? ', OS' : ''})</span>
+                                        </div>
+                                        <span className="font-mono text-[#111827]">{formatPrice(p)}</span>
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+
+                        <div className="space-y-2">
+                            <h4 className="text-xs font-semibold text-[#64748B]">
+                                {detailTrade.receiverTeam?.name || detailTrade.receiverTeam?.code} Sends
+                            </h4>
+                            <div className="border border-[#E2E8F0] rounded-lg divide-y divide-[#E2E8F0]">
+                                {(detailTrade.requestPlayers || []).map((p) => (
+                                    <div key={p._id} className="px-3.5 py-2.5 flex items-center justify-between text-xs">
+                                        <div>
+                                            <span className="font-medium text-[#111827]">{p.name}</span>
+                                            <span className="text-[#64748B] ml-1.5">({p.role}{p.isOverseas ? ', OS' : ''})</span>
+                                        </div>
+                                        <span className="font-mono text-[#111827]">{formatPrice(p)}</span>
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+
+                        {(detailTrade.cancellationReason || detailTrade.failureReason) && (
+                            <div className="p-3.5 rounded-lg bg-red-50 border border-red-200 text-xs text-[#DC2626]">
+                                <strong>Reason ({detailTrade.cancelledByRole || 'INFO'}): </strong>
+                                {detailTrade.cancellationReason || detailTrade.failureReason}
+                            </div>
+                        )}
+
+                        {Array.isArray(detailTrade.counterOfferHistory) && detailTrade.counterOfferHistory.length > 0 && (
+                            <div className="space-y-2">
+                                <h4 className="text-xs font-semibold text-[#64748B]">
+                                    Counteroffer History ({detailTrade.counterOfferHistory.length})
+                                </h4>
+                                <div className="space-y-2">
+                                    {detailTrade.counterOfferHistory.map((h) => (
+                                        <div key={h.version} className="p-3 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-xs space-y-1">
+                                            <div className="flex justify-between font-medium text-[#111827]">
+                                                <span>v{h.version}: {h.proposedByCode} → {h.toTeamCode}</span>
+                                                <span className="text-[#64748B]">{new Date(h.createdAt).toLocaleString()}</span>
+                                            </div>
+                                            <p className="text-[#64748B]">
+                                                Offered: {(h.offerPlayerSummaries || []).map((x) => x.name).join(', ') || `${h.offerPlayers?.length || 0} player(s)`}
+                                                {' · '}
+                                                Requested: {(h.requestPlayerSummaries || []).map((x) => x.name).join(', ') || `${h.requestPlayers?.length || 0} player(s)`}
+                                            </p>
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
+                        )}
+                    </div>
+                )}
+            </DetailDrawer>
+
             <ConfirmDialog
                 open={confirmToggle}
                 title={`${isTradingOpen ? 'Close' : 'Open'} Player Trading Window?`}
@@ -529,31 +535,29 @@ const TradeMonitorPage = () => {
                 onCancel={() => setConfirmToggle(false)}
             />
 
-            {/* Admin Cancel Pending Proposal Dialog (Mandatory Reason for Audit Log) */}
             {cancelTarget && (
-                <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+                <div className="fixed inset-0 z-50 bg-slate-900/45 flex items-center justify-center p-4">
                     <form
                         onSubmit={handleConfirmAdminCancel}
-                        className="bg-admin-card border border-white/10 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl"
+                        className="bg-white border border-[#E2E8F0] rounded-xl max-w-md w-full p-6 space-y-4 shadow-xl"
                     >
                         <div className="flex items-center justify-between">
-                            <h3 className="text-base font-bold text-white">Cancel Pending Trade Proposal</h3>
+                            <h3 className="text-base font-semibold text-[#111827]">Cancel Pending Trade</h3>
                             <button
                                 type="button"
                                 onClick={() => setCancelTarget(null)}
-                                className="p-1 text-slate-400 hover:text-white"
+                                className="p-1 text-[#64748B] hover:text-[#111827]"
                             >
                                 <X size={18} />
                             </button>
                         </div>
 
-                        <p className="text-xs text-slate-300">
-                            Cancelling proposal <span className="font-bold text-white">{cancelTarget.senderTeam?.code} ↔ {cancelTarget.receiverTeam?.code}</span> (v{cancelTarget.version || 1}).
-                            This action will be recorded permanently in the Season & Tournament audit logs.
+                        <p className="text-xs text-[#64748B]">
+                            Cancelling <strong className="text-[#111827]">{cancelTarget.senderTeam?.code} ↔ {cancelTarget.receiverTeam?.code}</strong> (v{cancelTarget.version || 1}). Logged permanently in audit logs.
                         </p>
 
                         <div>
-                            <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+                            <label className="block text-xs font-medium text-[#64748B] mb-1">
                                 Mandatory Audit Reason
                             </label>
                             <textarea
@@ -561,8 +565,8 @@ const TradeMonitorPage = () => {
                                 rows={3}
                                 value={cancelReason}
                                 onChange={(e) => setCancelReason(e.target.value)}
-                                placeholder="Explain why this pending trade proposal is being cancelled..."
-                                className="w-full p-3 rounded-xl bg-admin-navy border border-white/10 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-admin-green"
+                                placeholder="Reason for cancelling pending trade..."
+                                className="w-full p-3 rounded-lg bg-white border border-[#E2E8F0] text-sm text-[#111827] placeholder-[#94A3B8] focus:outline-none focus:border-[#059669]"
                             />
                         </div>
 
@@ -570,16 +574,16 @@ const TradeMonitorPage = () => {
                             <button
                                 type="button"
                                 onClick={() => setCancelTarget(null)}
-                                className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-semibold text-slate-300"
+                                className="px-4 py-2 rounded-lg bg-white border border-[#E2E8F0] text-sm font-medium text-[#111827]"
                             >
-                                Keep Proposal
+                                Keep
                             </button>
                             <button
                                 type="submit"
                                 disabled={cancelling || !cancelReason.trim()}
-                                className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-xs font-semibold text-white"
+                                className="px-4 py-2 rounded-lg bg-[#DC2626] hover:bg-red-700 disabled:opacity-50 text-sm font-medium text-white"
                             >
-                                {cancelling ? 'Cancelling...' : 'Cancel & Log Audit'}
+                                {cancelling ? 'Cancelling...' : 'Cancel Trade'}
                             </button>
                         </div>
                     </form>

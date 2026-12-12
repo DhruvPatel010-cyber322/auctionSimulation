@@ -2,16 +2,13 @@ import React from 'react';
 import { cn } from '../../lib/utils';
 
 const ACCENT_CLASSES = {
-    green: 'bg-emerald-500/15 text-admin-green border-emerald-500/25',
-    gold: 'bg-amber-500/15 text-admin-gold border-amber-500/25',
-    blue: 'bg-blue-500/15 text-admin-info border-blue-500/25',
-    danger: 'bg-red-500/15 text-admin-danger border-red-500/25',
-    neutral: 'bg-white/5 text-slate-300 border-white/10'
+    green: 'bg-emerald-50 text-[#059669]',
+    gold: 'bg-amber-50 text-[#D97706]',
+    blue: 'bg-blue-50 text-[#2563EB]',
+    danger: 'bg-red-50 text-[#DC2626]',
+    neutral: 'bg-slate-100 text-[#64748B]'
 };
 
-/**
- * Sports-dashboard KPI / summary statistic card with tabular numbers.
- */
 const StatCard = ({
     label,
     value,
@@ -23,31 +20,27 @@ const StatCard = ({
     return (
         <div
             className={cn(
-                'bg-admin-card border border-white/[0.08] rounded-2xl p-5 flex items-start justify-between gap-4 shadow-sm',
+                'bg-white border border-[#E2E8F0] rounded-lg p-5 flex items-start justify-between gap-4',
                 className
             )}
         >
             <div className="min-w-0">
-                <p className="text-xs font-semibold uppercase tracking-wider text-slate-400 truncate">
-                    {label}
-                </p>
-                <p className="mt-2 text-2xl font-bold text-white tabular-nums tracking-tight">
+                <p className="text-xs font-medium text-[#64748B] truncate">{label}</p>
+                <p className="mt-1.5 text-2xl font-semibold text-[#111827] tabular-nums tracking-tight">
                     {value}
                 </p>
                 {subtext && (
-                    <p className="mt-1 text-xs text-slate-400 truncate">
-                        {subtext}
-                    </p>
+                    <p className="mt-1 text-xs text-[#64748B] truncate">{subtext}</p>
                 )}
             </div>
             {Icon && (
                 <div
                     className={cn(
-                        'w-10 h-10 rounded-xl border flex items-center justify-center shrink-0',
+                        'w-9 h-9 rounded-lg flex items-center justify-center shrink-0',
                         ACCENT_CLASSES[accent] || ACCENT_CLASSES.green
                     )}
                 >
-                    <Icon size={18} aria-hidden="true" />
+                    <Icon size={17} aria-hidden="true" />
                 </div>
             )}
         </div>
