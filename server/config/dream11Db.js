@@ -36,3 +36,12 @@ export const connectDream11DB = async () => {
 };
 
 export const getDream11Connection = async () => connectDream11DB();
+
+export const closeDream11DB = async () => {
+    const conn = dream11Connection;
+    dream11Connection = null;
+    dream11ConnectionPromise = null;
+    if (conn && typeof conn.close === 'function' && conn.readyState !== 0) {
+        await conn.close().catch(() => {});
+    }
+};

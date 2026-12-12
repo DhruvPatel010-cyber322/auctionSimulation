@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { Suspense, useState } from 'react';
 import { Outlet, NavLink, Link, useLocation } from 'react-router-dom';
 import { CalendarDays, Trophy, UserCircle, LogOut, ArrowLeft, Menu, Sparkles, Users } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { useAuth } from '../context/AuthContext';
+import RouteFallback from '../components/RouteFallback';
 
 const FantasyLayout = () => {
     const { user, logout } = useAuth();
@@ -94,7 +95,9 @@ const FantasyLayout = () => {
                 </header>
 
                 <div className={cn("flex-1 overflow-y-auto w-full max-w-full overflow-x-hidden", !hideBottomNav ? "pb-24 md:pb-8" : "pb-0")}>
-                    <Outlet />
+                    <Suspense fallback={<RouteFallback label="Loading fantasy view..." />}>
+                        <Outlet />
+                    </Suspense>
                 </div>
             </main>
 
