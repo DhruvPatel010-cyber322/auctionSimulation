@@ -9,12 +9,17 @@ import {
     AlertTriangle,
     CheckCircle2,
     ArrowLeft,
-    Lock
+    Lock,
+    Upload,
+    FileJson
 } from 'lucide-react';
 import { useAdminContext } from '../../components/admin/AdminContext';
 import {
     getSchedule,
+    getScheduleYears,
     getSeasonSchedule,
+    previewAdminIplSchedule,
+    importAdminIplSchedule,
     getAdminSeasonDetail,
     getAdminMatchStatus,
     updateAdminSeasonMetadata,
@@ -29,6 +34,7 @@ import StatusBadge from '../../components/admin/StatusBadge';
 import DataTable from '../../components/admin/DataTable';
 import Tabs from '../../components/admin/Tabs';
 import ConfirmDialog from '../../components/admin/ConfirmDialog';
+import DetailDrawer from '../../components/admin/DetailDrawer';
 import EmptyState from '../../components/admin/EmptyState';
 import LoadingState from '../../components/admin/LoadingState';
 import { cn } from '../../lib/utils';
@@ -58,6 +64,9 @@ const MatchSchedulePage = () => {
     const [statusFilter, setStatusFilter] = useState('ALL');
     const [teamFilter, setTeamFilter] = useState('ALL');
     const [sortOrder, setSortOrder] = useState('ASC');
+    const [selectedYearFilter, setSelectedYearFilter] = useState('');
+    const [availableYears, setAvailableYears] = useState([]);
+    const [activeIplYear, setActiveIplYear] = useState(null);
 
     const [milestones, setMilestones] = useState({
         retentionStartAt: '',
@@ -67,7 +76,17 @@ const MatchSchedulePage = () => {
         tournamentStartAt: '',
         tournamentEndAt: ''
     });
+    const [seasonYearInput, setSeasonYearInput] = useState('');
     const [savingSchedule, setSavingSchedule] = useState(false);
+
+    const [importDrawerOpen, setImportDrawerOpen] = useState(false);
+    const [importTargetYear, setImportTargetYear] = useState('');
+    const [importRawJson, setImportRawJson] = useState('');
+    const [importFileName, setImportFileName] = useState('');
+    const [previewResult, setPreviewResult] = useState(null);
+    const [importError, setImportError] = useState('');
+    const [previewLoading, setPreviewLoading] = useState(false);
+    const [importLoading, setImportLoading] = useState(false);
 
     const [selectedManualMatchId, setSelectedManualMatchId] = useState('');
     const [confirmSyncAction, setConfirmSyncAction] = useState(null);
@@ -85,8 +104,11 @@ const MatchSchedulePage = () => {
         setLoading(true);
         setError('');
         try {
-            const [schedRes, fMatchesRes, liveStatusRes, detailRes, statusRes] = await Promise.all([
-                selectedSeasonId ? getSeasonSchedule(selectedSeasonId) : getSchedule(),
+            const [schedRes, yearsRes, fMatchesRes, liveStatusRes, detailRes, statusRes] = await Promise.all([
+                selectedSeasonId
+                    ? getSeasonSchedule(selectedSeasonId)
+                    : getSchedule(selectedYearFilter ? { year: selectedYearFilter } : {}),
+                getScheduleYears().catch(() => ({ years: [] })),
                 getFantasyMatches().catch(() => []),
                 getFantasyLiveStatus().catch(() => null),
                 selectedSeasonId ? getAdminSeasonDetail(selectedSeasonId) : Promise.resolve(null),
@@ -95,9 +117,19 @@ const MatchSchedulePage = () => {
 
             if (Array.isArray(schedRes)) {
                 setSchedule(schedRes);
+                const firstYr = schedRes[0]?.iplYear ?? null;
+                setActiveIplYear(selectedYearFilter ? Number(selectedYearFilter) : firstYr);
             } else {
                 setSchedule(Array.isArray(schedRes?.fixtures) ? schedRes.fixtures : []);
+                setActiveIplYear(schedRes?.iplYear ?? schedRes?.seasonYear ?? null);
             }
+            const yearsList = Array.isArray(schedRes?.availableScheduleYears)
+                ? schedRes.availableScheduleYears
+                : Array.isArray(yearsRes?.years)
+                ? yearsRes.years
+                : [];
+            setAvailableYears(yearsList);
+
             const fmList = Array.isArray(fMatchesRes) ? fMatchesRes : [];
             setFantasyMatches(fmList);
             if (!selectedManualMatchId && fmList.length > 0) {
@@ -109,6 +141,9 @@ const MatchSchedulePage = () => {
             setSeasonDetail(sDoc);
             setMatchStatus(statusRes?.matchStatus || null);
 
+            if (sDoc) {
+                setSeasonYearInput(sDoc.seasonYear ? String(sDoc.seasonYear) : '');
+            }
             if (sDoc?.schedules) {
                 setMilestones({
                     retentionStartAt: toDateInput(sDoc.schedules.retentionStartAt),
@@ -124,7 +159,7 @@ const MatchSchedulePage = () => {
         } finally {
             setLoading(false);
         }
-    }, [selectedSeasonId, selectedManualMatchId]);
+    }, [selectedSeasonId, selectedManualMatchId, selectedYearFilter]);
 
     useEffect(() => {
         const t = setTimeout(() => {
@@ -171,7 +206,9 @@ const MatchSchedulePage = () => {
         setSavingSchedule(true);
         setFeedback(null);
         try {
+            const parsedSeasonYear = seasonYearInput ? Number(seasonYearInput) : null;
             await updateAdminSeasonMetadata(selectedSeasonId, {
+                ...(parsedSeasonYear ? { seasonYear: parsedSeasonYear } : {}),
                 schedules: {
                     retentionStartAt: milestones.retentionStartAt || null,
                     retentionEndAt: milestones.retentionEndAt || null,
@@ -180,9 +217,9 @@ const MatchSchedulePage = () => {
                     tournamentStartAt: milestones.tournamentStartAt || null,
                     tournamentEndAt: milestones.tournamentEndAt || null
                 },
-                reason: 'Updated child season milestones from Matches & Schedule'
+                reason: 'Updated child season schedule year & milestone dates'
             });
-            setFeedback({ success: true, message: 'Season schedule milestone dates saved.' });
+            setFeedback({ success: true, message: 'Season schedule year and milestone dates saved.' });
             await Promise.all([loadScheduleWorkspace(), refreshContext(true)]);
         } catch (err) {
             setFeedback({
@@ -191,6 +228,76 @@ const MatchSchedulePage = () => {
             });
         } finally {
             setSavingSchedule(false);
+        }
+    };
+
+    const openImportDrawer = () => {
+        const defaultYr = activeSeason?.seasonYear || activeIplYear || new Date().getFullYear();
+        setImportTargetYear(String(defaultYr));
+        setImportRawJson('');
+        setImportFileName('');
+        setPreviewResult(null);
+        setImportError('');
+        setImportDrawerOpen(true);
+    };
+
+    const handleJsonFileChange = async (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        setImportFileName(file.name);
+        setPreviewResult(null);
+        setImportError('');
+        try {
+            const text = await file.text();
+            setImportRawJson(text);
+        } catch {
+            setImportError('Unable to read the selected JSON file.');
+        }
+    };
+
+    const handlePreviewSchedule = async () => {
+        if (previewLoading) return;
+        setImportError('');
+        setPreviewResult(null);
+        if (!importRawJson.trim()) {
+            setImportError('Select a JSON file or paste IPL schedule JSON first.');
+            return;
+        }
+        setPreviewLoading(true);
+        try {
+            const res = await previewAdminIplSchedule({
+                jsonPayload: importRawJson,
+                targetYear: importTargetYear ? Number(importTargetYear) : null,
+                seasonId: selectedSeasonId || null
+            });
+            setPreviewResult(res);
+        } catch (err) {
+            setImportError(err?.response?.data?.message || err?.message || 'Schedule JSON validation failed.');
+        } finally {
+            setPreviewLoading(false);
+        }
+    };
+
+    const handleConfirmImportSchedule = async () => {
+        if (importLoading || !previewResult?.valid) return;
+        setImportError('');
+        setImportLoading(true);
+        try {
+            const res = await importAdminIplSchedule({
+                jsonPayload: importRawJson,
+                targetYear: importTargetYear ? Number(importTargetYear) : null,
+                seasonId: selectedSeasonId || null
+            });
+            setImportDrawerOpen(false);
+            setFeedback({
+                success: true,
+                message: `IPL ${res.targetYear || ''} schedule imported: ${res.importedCount} added, ${res.updatedCount} updated, ${res.preservedCompletedCount} completed fixture(s) preserved.`
+            });
+            await loadScheduleWorkspace();
+        } catch (err) {
+            setImportError(err?.response?.data?.message || err?.message || 'Schedule import failed.');
+        } finally {
+            setImportLoading(false);
         }
     };
 
@@ -306,27 +413,40 @@ const MatchSchedulePage = () => {
                 description={
                     liveSyncStatus?.isLive
                         ? `Live polling active (${liveSyncStatus.matchName || 'Match'})`
-                        : `${schedule.length} IPL fixtures loaded · Poller standby`
+                        : `${schedule.length} IPL ${activeIplYear || ''} fixtures loaded · Poller standby`
                 }
                 badge={
-                    matchStatus?.effectiveStatusKey && (
-                        <StatusBadge
-                            label={matchStatus.effectiveStatusLabel || matchStatus.effectiveStatusKey}
-                            variant={matchStatus.isLiveNow ? 'gold' : 'neutral'}
-                            pulse={Boolean(matchStatus.isLiveNow)}
-                        />
-                    )
+                    <div className="flex items-center gap-2">
+                        {activeIplYear && <StatusBadge label={`IPL ${activeIplYear}`} variant="blue" />}
+                        {matchStatus?.effectiveStatusKey && (
+                            <StatusBadge
+                                label={matchStatus.effectiveStatusLabel || matchStatus.effectiveStatusKey}
+                                variant={matchStatus.isLiveNow ? 'gold' : 'neutral'}
+                                pulse={Boolean(matchStatus.isLiveNow)}
+                            />
+                        )}
+                    </div>
                 }
                 actions={
-                    <button
-                        type="button"
-                        onClick={loadScheduleWorkspace}
-                        disabled={loading}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white hover:bg-[#F8FAFC] border border-[#E2E8F0] text-sm font-medium text-[#111827]"
-                    >
-                        <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
-                        <span>Refresh</span>
-                    </button>
+                    <div className="flex items-center gap-2">
+                        <button
+                            type="button"
+                            onClick={openImportDrawer}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#059669] hover:bg-[#047857] text-white text-sm font-medium"
+                        >
+                            <Upload size={14} />
+                            <span>Import Schedule JSON</span>
+                        </button>
+                        <button
+                            type="button"
+                            onClick={loadScheduleWorkspace}
+                            disabled={loading}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white hover:bg-[#F8FAFC] border border-[#E2E8F0] text-sm font-medium text-[#111827]"
+                        >
+                            <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
+                            <span>Refresh</span>
+                        </button>
+                    </div>
                 }
             />
 
@@ -364,6 +484,18 @@ const MatchSchedulePage = () => {
                     loading={loading}
                     headerActions={
                         <div className="flex flex-wrap items-center gap-2">
+                            {!selectedSeasonId && availableYears.length > 0 && (
+                                <select
+                                    value={selectedYearFilter}
+                                    onChange={(e) => setSelectedYearFilter(e.target.value)}
+                                    className="h-9 px-2.5 rounded-lg bg-white border border-[#E2E8F0] text-xs font-medium text-[#111827]"
+                                >
+                                    <option value="">Latest Year ({activeIplYear || 'Auto'})</option>
+                                    {availableYears.map((yr) => (
+                                        <option key={yr} value={String(yr)}>IPL {yr}</option>
+                                    ))}
+                                </select>
+                            )}
                             <select
                                 value={statusFilter}
                                 onChange={(e) => setStatusFilter(e.target.value)}
@@ -439,6 +571,19 @@ const MatchSchedulePage = () => {
                             </div>
 
                             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                                <label className="block space-y-1">
+                                    <span className="text-xs font-medium text-[#64748B]">IPL Schedule Year</span>
+                                    <input
+                                        type="number"
+                                        min="2000"
+                                        max="2100"
+                                        placeholder="e.g. 2026"
+                                        value={seasonYearInput}
+                                        disabled={isEndedOrClosed || savingSchedule}
+                                        onChange={(e) => setSeasonYearInput(e.target.value)}
+                                        className={inputClass}
+                                    />
+                                </label>
                                 {[
                                     { key: 'retentionStartAt', label: 'Retention Start' },
                                     { key: 'retentionEndAt', label: 'Retention End' },
@@ -578,6 +723,146 @@ const MatchSchedulePage = () => {
                 onConfirm={handleConfirmSync}
                 onCancel={() => setConfirmSyncAction(null)}
             />
+
+            <DetailDrawer
+                open={importDrawerOpen}
+                title="Import IPL Schedule JSON"
+                subtitle="Dry-run validate an official IPL schedule before saving fixtures for the target IPL year."
+                onClose={() => {
+                    if (!importLoading) setImportDrawerOpen(false);
+                }}
+                footer={
+                    <div className="flex items-center justify-between gap-2 w-full">
+                        <button
+                            type="button"
+                            onClick={() => setImportDrawerOpen(false)}
+                            disabled={importLoading}
+                            className="px-3.5 py-2 rounded-lg bg-white border border-[#E2E8F0] text-xs font-medium text-[#111827]"
+                        >
+                            Cancel
+                        </button>
+                        <div className="flex items-center gap-2">
+                            <button
+                                type="button"
+                                onClick={handlePreviewSchedule}
+                                disabled={previewLoading || importLoading || !importRawJson.trim()}
+                                className="px-3.5 py-2 rounded-lg bg-white hover:bg-[#F8FAFC] border border-[#E2E8F0] text-xs font-medium text-[#111827] disabled:opacity-40"
+                            >
+                                {previewLoading ? 'Validating...' : 'Validate & Preview'}
+                            </button>
+                            <button
+                                type="button"
+                                onClick={handleConfirmImportSchedule}
+                                disabled={!previewResult?.valid || importLoading || previewLoading}
+                                className="px-4 py-2 rounded-lg bg-[#059669] hover:bg-[#047857] text-white text-xs font-medium disabled:opacity-40"
+                            >
+                                {importLoading ? 'Importing...' : 'Confirm Import'}
+                            </button>
+                        </div>
+                    </div>
+                }
+            >
+                <div className="space-y-4">
+                    <label className="block space-y-1">
+                        <span className="text-xs font-medium text-[#64748B]">Target IPL Year</span>
+                        <input
+                            type="number"
+                            min="2000"
+                            max="2100"
+                            value={importTargetYear}
+                            onChange={(e) => {
+                                setImportTargetYear(e.target.value);
+                                setPreviewResult(null);
+                                setImportError('');
+                            }}
+                            className={inputClass}
+                        />
+                        <p className="text-[11px] text-[#64748B]">
+                            Only fixtures matching this IPL calendar year are accepted; other years remain untouched.
+                        </p>
+                    </label>
+
+                    <div className="space-y-1.5">
+                        <span className="text-xs font-medium text-[#64748B]">Schedule JSON File</span>
+                        <label className="flex items-center justify-between gap-3 px-3.5 py-3 rounded-lg border border-dashed border-[#CBD5E1] bg-[#F8FAFC] hover:bg-slate-100 cursor-pointer">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                                <FileJson size={16} className="text-[#059669] shrink-0" />
+                                <span className="text-xs font-medium text-[#111827] truncate">
+                                    {importFileName || 'Choose .json schedule file...'}
+                                </span>
+                            </div>
+                            <span className="text-xs font-medium text-[#059669] shrink-0">Browse</span>
+                            <input
+                                type="file"
+                                accept=".json,application/json"
+                                onChange={handleJsonFileChange}
+                                className="hidden"
+                            />
+                        </label>
+                    </div>
+
+                    <label className="block space-y-1">
+                        <span className="text-xs font-medium text-[#64748B]">Or Paste JSON Payload</span>
+                        <textarea
+                            rows={6}
+                            value={importRawJson}
+                            onChange={(e) => {
+                                setImportRawJson(e.target.value);
+                                setPreviewResult(null);
+                                setImportError('');
+                            }}
+                            placeholder='Expected [{ MatchID, MATCH_COMMENCE_START_DATE, ... }] or { "Matchsummary": [...] }'
+                            className="w-full px-3 py-2 rounded-lg bg-white border border-[#E2E8F0] text-xs font-mono text-[#111827] focus:outline-none focus:border-[#059669]"
+                        />
+                    </label>
+
+                    {importError && (
+                        <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs font-medium text-[#DC2626] flex items-start gap-2">
+                            <AlertTriangle size={14} className="mt-0.5 shrink-0" />
+                            <span>{importError}</span>
+                        </div>
+                    )}
+
+                    {previewResult?.valid !== false && previewResult && (
+                        <div className="p-4 rounded-lg bg-emerald-50 border border-emerald-200 space-y-3">
+                            <div className="flex items-center gap-2 text-xs font-semibold text-emerald-800">
+                                <CheckCircle2 size={15} />
+                                <span>Dry-Run Validation Passed (IPL {previewResult.targetYear})</span>
+                            </div>
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                                <div className="bg-white rounded p-2 border border-emerald-100">
+                                    <span className="text-[#64748B]">Total</span>
+                                    <p className="font-semibold text-[#111827] tabular-nums">{previewResult.totalFixtures}</p>
+                                </div>
+                                <div className="bg-white rounded p-2 border border-emerald-100">
+                                    <span className="text-[#64748B]">New</span>
+                                    <p className="font-semibold text-emerald-700 tabular-nums">{previewResult.wouldImportCount}</p>
+                                </div>
+                                <div className="bg-white rounded p-2 border border-emerald-100">
+                                    <span className="text-[#64748B]">Updates</span>
+                                    <p className="font-semibold text-[#111827] tabular-nums">{previewResult.wouldUpdateCount}</p>
+                                </div>
+                                <div className="bg-white rounded p-2 border border-emerald-100">
+                                    <span className="text-[#64748B]">Protected</span>
+                                    <p className="font-semibold text-[#64748B] tabular-nums">{previewResult.preservedCompletedCount}</p>
+                                </div>
+                            </div>
+                            {Array.isArray(previewResult.sampleFixtures) && previewResult.sampleFixtures.length > 0 && (
+                                <div className="space-y-1">
+                                    <p className="text-[11px] font-medium text-emerald-900">Sample Fixtures:</p>
+                                    <ul className="space-y-1 text-[11px] text-emerald-800">
+                                        {previewResult.sampleFixtures.map((fx) => (
+                                            <li key={fx.MatchID}>
+                                                #{fx.MatchID} · {fx.MatchDate} {fx.MatchTime} IST — {fx.MatchName}
+                                            </li>
+                                        ))}
+                                    </ul>
+                                </div>
+                            )}
+                        </div>
+                    )}
+                </div>
+            </DetailDrawer>
         </div>
     );
 };

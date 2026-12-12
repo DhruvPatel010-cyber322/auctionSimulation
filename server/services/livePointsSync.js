@@ -15,18 +15,21 @@
  *   8. Auto-stop 4h 30min after start_time
  */
 
-import fs from 'fs';
-import path from 'path';
-import { fileURLToPath } from 'url';
 import Player from '../models/Player.js';
 import SeasonPlayer from '../models/SeasonPlayer.js';
 import Season from '../models/Season.js';
 import Tournament from '../models/Tournament.js';
+import IplSchedule from '../models/IplSchedule.js';
 import getFantasyPlayerModel from '../models/FantasyPlayer.js';
 import getFantasyMatchModel from '../models/FantasyMatch.js';
 import { getLivePointsApiUrl, fetchLivePointsApi, computeSeasonRawPoints } from '../config/livePointsApi.js';
 import { findUniqueDbPlayer, normalizeApiName } from '../utils/playerMatcher.js';
 import { hydrateSeasonPlayer, SEASON_PLAYER_POPULATE } from '../utils/seasonContext.js';
+import {
+    parseFlexibleScheduleTimestamp,
+    formatDateISTDisplay
+} from './scheduleImportHelper.js';
+import { resolveSeasonScheduleYear, getFixturesForIplYear } from './scheduleService.js';
 
 const POLL_INTERVAL_MS  = 2 * 60 * 1000; // 2 minutes
 const MATCH_DURATION_MS = (5 * 60) * 60 * 1000; // 5h (as requested)
@@ -362,21 +365,7 @@ export async function stopAllPolling(options = {}) {
 // ── Entry point ───────────────────────────────────────────────────────────────
 
 function getTodayISTDateString(now = new Date()) {
-    const istOptions = { timeZone: 'Asia/Kolkata', year: 'numeric', month: 'short', day: 'numeric' };
-    return now.toLocaleDateString('en-GB', istOptions);
-}
-
-function parseISTDate(dateStr, timeStr) {
-    const [day, monthStr, year] = dateStr.split(' ');
-    const months = {
-        'Jan': 0, 'Feb': 1, 'Mar': 2, 'Apr': 3, 'May': 4, 'Jun': 5,
-        'Jul': 6, 'Aug': 7, 'Sep': 8, 'Oct': 9, 'Nov': 10, 'Dec': 11
-    };
-    const month = months[monthStr];
-    const [hours, minutes] = timeStr.split(':');
-    const isoMonth = (month + 1).toString().padStart(2, '0');
-    const isoDay = day.padStart(2, '0');
-    return new Date(`${year}-${isoMonth}-${isoDay}T${hours}:${minutes}:00+05:30`);
+    return formatDateISTDisplay(now);
 }
 
 export async function scheduleMatchesForDate(schedule, options = {}) {
@@ -385,7 +374,13 @@ export async function scheduleMatchesForDate(schedule, options = {}) {
     const todayIST = options.todayIST || getTodayISTDateString(now);
     const matchDurationMs = options.matchDurationMs || MATCH_DURATION_MS;
 
-    const todaysMatches = schedule.filter(m => m.MatchDate === todayIST);
+    const todaysMatches = (Array.isArray(schedule) ? schedule : []).filter((m) => {
+        const ts = parseFlexibleScheduleTimestamp(m);
+        if (ts) {
+            return formatDateISTDisplay(ts) === todayIST;
+        }
+        return m.MatchDate === todayIST;
+    });
     if (todaysMatches.length === 0) {
         console.log(`[LiveSync] No matches scheduled for today (${todayIST})`);
         return [];
@@ -401,7 +396,8 @@ export async function scheduleMatchesForDate(schedule, options = {}) {
             continue;
         }
 
-        const matchStart = parseISTDate(match.MatchDate, match.MatchTime);
+        const matchStart = parseFlexibleScheduleTimestamp(match);
+        if (!matchStart) continue;
         const matchEnd   = new Date(matchStart.getTime() + matchDurationMs);
 
         if (now >= matchStart && now < matchEnd) {
@@ -456,18 +452,47 @@ export async function startLivePointsSync(options = {}) {
         if (!options.skipEnvCheck) {
             getLivePointsApiUrl();
         }
-        console.log('[LiveSync] Checking local schedule (ipl_schedule_export.json)...');
 
-        const __filename = fileURLToPath(import.meta.url);
-        const __dirname = path.dirname(__filename);
-        const schedulePath = path.join(__dirname, '..', '..', 'ipl_schedule_export.json');
+        let schedule = Array.isArray(options.schedule) ? options.schedule : null;
+        if (!schedule) {
+            const SeasonModel = options.Season || Season;
+            const IplScheduleModel = options.IplSchedule || IplSchedule;
+            const activeSeasons = await SeasonModel.find({
+                status: { $in: ['ACTIVE', 'RUNNING'] }
+            })
+                .select('seasonYear schedules isDefaultLegacy createdAt')
+                .lean();
 
-        if (!fs.existsSync(schedulePath)) {
-            console.error(`[LiveSync] Schedule file not found at ${schedulePath}`);
+            const targetYears = new Set();
+            for (const s of activeSeasons || []) {
+                const yr = resolveSeasonScheduleYear(s);
+                if (yr !== null) targetYears.add(yr);
+            }
+            if (targetYears.size === 0) {
+                const nowYear = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Kolkata', year: 'numeric' }).format(options.now || new Date()));
+                targetYears.add(nowYear);
+            }
+
+            const combined = [];
+            const seenKeys = new Set();
+            for (const yr of targetYears) {
+                const { rawFixtures } = await getFixturesForIplYear(yr, { IplSchedule: IplScheduleModel });
+                for (const fx of rawFixtures || []) {
+                    const key = `${yr}:${fx.MatchID}`;
+                    if (!seenKeys.has(key)) {
+                        seenKeys.add(key);
+                        combined.push(fx);
+                    }
+                }
+            }
+            schedule = combined;
+        }
+
+        if (!schedule || schedule.length === 0) {
+            console.log('[LiveSync] No IPL schedule fixtures loaded for active season year(s).');
             return;
         }
 
-        const schedule = JSON.parse(fs.readFileSync(schedulePath, 'utf8'));
         await scheduleMatchesForDate(schedule, options);
 
     } catch (err) {

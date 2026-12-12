@@ -1,30 +1,24 @@
-import fs from 'fs';
-import path from 'path';
-import { fileURLToPath } from 'url';
 import Team from '../models/Team.js';
 import Tournament from '../models/Tournament.js';
 import Season from '../models/Season.js';
 import Player from '../models/Player.js';
+import IplSchedule from '../models/IplSchedule.js';
 import { fetchLivePointsApi, computeSeasonRawPoints } from '../config/livePointsApi.js';
 import { findUniqueDbPlayer, normalizeApiName } from './playerMatcher.js';
 import { getSeasonContext, hydrateSeasonPlayer, SEASON_PLAYER_POPULATE, resolveLegacySeasonOneTournament } from './seasonContext.js';
 import { assertTournamentWritable, recordTournamentAudit, TOURNAMENT_OPERATIONS } from './tournamentPolicy.js';
+import { parseFlexibleScheduleTimestamp } from '../services/scheduleImportHelper.js';
+import { getFixturesForSeason } from '../services/scheduleService.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const schedulePath = path.join(__dirname, '..', '..', 'ipl_schedule_export.json');
-
-let cachedScheduleMtimeMs = null;
-let cachedScheduleData = null;
-
-function getStaticScheduleData() {
-    const stat = fs.statSync(schedulePath);
-    if (cachedScheduleData && cachedScheduleMtimeMs === stat.mtimeMs) {
-        return cachedScheduleData;
+async function loadScheduleForSeasonDoc(tournamentDoc, deps = {}) {
+    if (Array.isArray(deps.schedule)) {
+        return deps.schedule;
     }
-    cachedScheduleData = JSON.parse(fs.readFileSync(schedulePath, 'utf8'));
-    cachedScheduleMtimeMs = stat.mtimeMs;
-    return cachedScheduleData;
+    if (!tournamentDoc) return [];
+    const { fixtures } = await getFixturesForSeason(tournamentDoc, {
+        IplSchedule: deps.IplSchedule || IplSchedule
+    });
+    return Array.isArray(fixtures) ? fixtures : [];
 }
 
 /**
@@ -142,23 +136,6 @@ async function syncMatchPointsForAudit(matchId, ctx = null) {
     }
 }
 
-/**
- * Helper to parse IST date strings from schedule JSON
- */
-function parseISTDate(dateStr, timeStr) {
-    const [day, monthStr, year] = dateStr.split(' ');
-    const months = {
-        'Jan': 0, 'Feb': 1, 'Mar': 2, 'Apr': 3, 'May': 4, 'Jun': 5,
-        'Jul': 6, 'Aug': 7, 'Sep': 8, 'Oct': 9, 'Nov': 10, 'Dec': 11
-    };
-    const month = months[monthStr];
-    const [hours, minutes] = timeStr.split(':');
-    const isoMonth = (month + 1).toString().padStart(2, '0');
-    const isoDay = day.padStart(2, '0');
-    const isoString = `${year}-${isoMonth}-${isoDay}T${hours}:${minutes}:00+05:30`;
-    return new Date(isoString);
-}
-
 const activeFinalizations = new Set();
 
 /**
@@ -193,7 +170,9 @@ export function applyWeeklyScoreToTeam(team, weekNum, weekPoints) {
  */
 export const calculatePointsForWindow = async (team, startTime, endTime, snapshot, deps = {}) => {
     const PlayerModel = deps.Player || Player;
-    const scheduleData = deps.schedule || getStaticScheduleData();
+    const scheduleData = deps.schedule !== undefined
+        ? deps.schedule
+        : (deps.tournament ? await loadScheduleForSeasonDoc(deps.tournament, deps) : []);
 
     // Safety check: if snapshot is missing (e.g. for Week 1 transition)
     if (!snapshot) {
@@ -205,8 +184,8 @@ export const calculatePointsForWindow = async (team, startTime, endTime, snapsho
     // Find MatchIDs that started within the window
     const windowMatchIds = scheduleData
         .filter(m => {
-            const start = parseISTDate(m.MatchDate, m.MatchTime);
-            return start >= new Date(startTime) && (!endTime || start <= new Date(endTime));
+            const start = parseFlexibleScheduleTimestamp(m);
+            return start && start >= new Date(startTime) && (!endTime || start <= new Date(endTime));
         })
         .map(m => Number(m.MatchID));
 
@@ -306,11 +285,15 @@ export const startNewWeek = async (tournamentId = null, options = {}) => {
     if (weekIdx !== -1) {
         tournament.weekData[weekIdx].startTime = tournament.weekStartTime;
         tournament.weekData[weekIdx].isFinalized = false;
+        tournament.weekData[weekIdx].playerPointsSyncStatus = 'PENDING';
+        tournament.weekData[weekIdx].playerPointsSyncError = null;
     } else {
         tournament.weekData.push({
             week: currentWeek,
             startTime: tournament.weekStartTime,
-            isFinalized: false
+            isFinalized: false,
+            playerPointsSyncStatus: 'PENDING',
+            playerPointsSyncError: null
         });
     }
 
@@ -330,12 +313,49 @@ export const startNewWeek = async (tournamentId = null, options = {}) => {
     return { week: currentWeek, startTime: tournament.weekStartTime, season: ctx.season };
 };
 
+async function syncSeasonPlayerRawPointsPhase3(PlayerModel, scopeFilter) {
+    const playersQuery = PlayerModel.find(scopeFilter);
+    const projectedQuery = typeof playersQuery.select === 'function'
+        ? playersQuery.select('_id perMatchPoints points')
+        : playersQuery;
+    const allPlayers = typeof projectedQuery.lean === 'function'
+        ? await projectedQuery.lean()
+        : await projectedQuery;
+
+    const sumOps = [];
+    const fallbackUpdates = [];
+    for (const player of allPlayers) {
+        const sumPoints = computeSeasonRawPoints(player.perMatchPoints || []);
+        sumOps.push({
+            updateOne: {
+                filter: { _id: player._id },
+                update: { $set: { points: sumPoints } }
+            }
+        });
+        fallbackUpdates.push({ id: player._id, points: sumPoints });
+    }
+
+    if (sumOps.length > 0) {
+        if (typeof PlayerModel.bulkWrite === 'function') {
+            await PlayerModel.bulkWrite(sumOps, { ordered: false });
+        } else {
+            for (const op of fallbackUpdates) {
+                await PlayerModel.findByIdAndUpdate(op.id, { $set: { points: op.points } });
+            }
+        }
+    }
+    return sumOps.length;
+}
+
 /**
  * Finalizes the current week:
  * 1. Guards against concurrent or duplicate finalization for the same tournament/week.
  * 2. Audits match points (with optional skipAudit fallback to already-saved perMatchPoints).
  * 3. Idempotently updates Team.weeklyPoints and recomputes Team.totalPoints.
- * 4. Marks week finalized, increments Tournament.currentWeek, and syncs Player.points.
+ * 4. Checkpoints Phase 3 PENDING state BEFORE running raw player points bulkWrite.
+ * 5. Marks week finalized (`isFinalized: true`, `playerPointsSyncStatus: 'COMPLETED'`),
+ *    increments `currentWeek`, and clears `weekStartTime` ONLY after Phase 3 succeeds cleanly.
+ *    If Phase 3 fails, keeps `isFinalized: false` & `playerPointsSyncStatus: 'FAILED'` so retries recover idempotently.
  */
 export const finalizeWeek = async (tournamentId = null, options = {}) => {
     const skipAudit = Boolean(options.skipAudit);
@@ -372,7 +392,7 @@ export const finalizeWeek = async (tournamentId = null, options = {}) => {
     }
 
     const tournament = ctx.tournament;
-    if (!tournament || !tournament.weekStartTime) {
+    if (!tournament) {
         throw new Error('Active week not found or not started.');
     }
 
@@ -385,12 +405,24 @@ export const finalizeWeek = async (tournamentId = null, options = {}) => {
             reason: options.reason
         });
 
-    const currentWeek = tournament.currentWeek;
+    // Determine target week (supports recovering incomplete sync where currentWeek wasn't advanced,
+    // or a finalized entry still marked FAILED/PENDING).
+    const rawIncompleteFinalized = (tournament.weekData || []).find(
+        (w) => w.isFinalized && (w.playerPointsSyncStatus === 'FAILED' || w.playerPointsSyncStatus === 'PENDING')
+    );
+
+    const isRecoveringAlreadyFlaggedWeek = Boolean(rawIncompleteFinalized && !tournament.weekStartTime);
+    if (!tournament.weekStartTime && !isRecoveringAlreadyFlaggedWeek) {
+        throw new Error('Active week not found or not started.');
+    }
+
+    const currentWeek = isRecoveringAlreadyFlaggedWeek ? rawIncompleteFinalized.week : tournament.currentWeek;
     const lockKey = `${String(tournament._id)}:${currentWeek}`;
 
-    // Idempotency check: prevent finalizing an already finalized week
     const existingWeekEntry = (tournament.weekData || []).find(w => w.week === currentWeek);
-    if (existingWeekEntry?.isFinalized) {
+    const syncStatus = existingWeekEntry?.playerPointsSyncStatus;
+    const isSyncIncomplete = syncStatus === 'FAILED' || syncStatus === 'PENDING';
+    if (existingWeekEntry?.isFinalized && !isSyncIncomplete) {
         throw new Error(`Week ${currentWeek} is already finalized.`);
     }
 
@@ -402,10 +434,13 @@ export const finalizeWeek = async (tournamentId = null, options = {}) => {
     activeFinalizations.add(lockKey);
 
     try {
-        const endTime = options.now ? new Date(options.now) : new Date();
+        // Reuse persisted endTime on retry of an interrupted Phase 3 so the match window stays deterministic
+        const endTime = existingWeekEntry?.endTime
+            ? new Date(existingWeekEntry.endTime)
+            : (options.now ? new Date(options.now) : new Date());
         const teams = await TeamModel.find(ctx.scopeFilter);
 
-        let actualStartTime = tournament.weekStartTime;
+        let actualStartTime = tournament.weekStartTime || existingWeekEntry?.startTime;
         const prevWeek = (tournament.weekData || []).find(w => w.week === currentWeek - 1);
         if (prevWeek && prevWeek.endTime) {
             actualStartTime = prevWeek.endTime;
@@ -413,11 +448,11 @@ export const finalizeWeek = async (tournamentId = null, options = {}) => {
 
         // --- PHASE 1: Audit & Repair ---
         console.log(`[Finalize] 🚀 Starting Audit for Week ${currentWeek} (skipAudit=${skipAudit})...`);
-        const schedule = options.deps?.schedule || getStaticScheduleData();
+        const schedule = await loadScheduleForSeasonDoc(tournament, options.deps || {});
         const windowMatchIds = schedule
             .filter(m => {
-                const start = parseISTDate(m.MatchDate, m.MatchTime);
-                return start >= new Date(actualStartTime) && start <= endTime;
+                const start = parseFlexibleScheduleTimestamp(m);
+                return start && start >= new Date(actualStartTime) && start <= endTime;
             })
             .map(m => Number(m.MatchID));
 
@@ -473,58 +508,57 @@ export const finalizeWeek = async (tournamentId = null, options = {}) => {
             await team.save();
         }
 
-        // Update Tournament history
-        const weekIdx = (tournament.weekData || []).findIndex(w => w.week === currentWeek);
+        // Checkpoint pre-Phase-3 metadata WITHOUT marking isFinalized=true or incrementing currentWeek yet
+        let weekIdx = (tournament.weekData || []).findIndex(w => w.week === currentWeek);
         if (weekIdx !== -1) {
             tournament.weekData[weekIdx].endTime = endTime;
-            tournament.weekData[weekIdx].isFinalized = true;
+            if (!isRecoveringAlreadyFlaggedWeek) {
+                tournament.weekData[weekIdx].isFinalized = false;
+            }
+            tournament.weekData[weekIdx].playerPointsSyncStatus = 'PENDING';
+            tournament.weekData[weekIdx].playerPointsSyncError = null;
         } else {
             tournament.weekData.push({
                 week: currentWeek,
-                startTime: tournament.weekStartTime,
+                startTime: tournament.weekStartTime || actualStartTime,
                 endTime,
-                isFinalized: true
+                isFinalized: false,
+                playerPointsSyncStatus: 'PENDING',
+                playerPointsSyncError: null
             });
+            weekIdx = tournament.weekData.length - 1;
         }
-
-        // Move to next week
-        tournament.currentWeek += 1;
-        tournament.weekStartTime = null; // Clear until next "Start Week"
         await tournament.save();
 
-        // --- PHASE 3: Universal Summation ---
+        // --- PHASE 3: Universal Summation (must succeed BEFORE marking week finalized!) ---
         console.log('[Finalize] 🔄 Running final universal summation...');
-        const playersQuery = PlayerModel.find(ctx.scopeFilter);
-        const projectedQuery = typeof playersQuery.select === 'function'
-            ? playersQuery.select('_id perMatchPoints points')
-            : playersQuery;
-        const allPlayers = typeof projectedQuery.lean === 'function'
-            ? await projectedQuery.lean()
-            : await projectedQuery;
-
-        const sumOps = [];
-        const fallbackUpdates = [];
-        for (const player of allPlayers) {
-            const sumPoints = computeSeasonRawPoints(player.perMatchPoints || []);
-            sumOps.push({
-                updateOne: {
-                    filter: { _id: player._id },
-                    update: { $set: { points: sumPoints } }
-                }
-            });
-            fallbackUpdates.push({ id: player._id, points: sumPoints });
-        }
-
-        if (sumOps.length > 0) {
-            if (typeof PlayerModel.bulkWrite === 'function') {
-                await PlayerModel.bulkWrite(sumOps, { ordered: false });
-            } else {
-                for (const op of fallbackUpdates) {
-                    await PlayerModel.findByIdAndUpdate(op.id, { $set: { points: op.points } });
-                }
+        try {
+            await syncSeasonPlayerRawPointsPhase3(PlayerModel, ctx.scopeFilter);
+        } catch (phase3Err) {
+            tournament.weekData[weekIdx].playerPointsSyncStatus = 'FAILED';
+            tournament.weekData[weekIdx].playerPointsSyncError = phase3Err?.message || 'Player raw points bulkWrite failed.';
+            try {
+                await tournament.save();
+            } catch {
+                // Best-effort failure persistence
             }
+            console.error(`[Finalize] ❌ Phase 3 player points summation failed for Week ${currentWeek}:`, phase3Err.message);
+            throw phase3Err;
         }
         console.log('[Finalize] ✅ Universal Summation Complete.');
+
+        // Final commit only after Phase 3 succeeded cleanly
+        const wasAlreadyFinalized = Boolean(tournament.weekData[weekIdx].isFinalized);
+        tournament.weekData[weekIdx].isFinalized = true;
+        tournament.weekData[weekIdx].playerPointsSyncStatus = 'COMPLETED';
+        tournament.weekData[weekIdx].playerPointsSyncError = null;
+        tournament.weekData[weekIdx].playerPointsSyncedAt = new Date();
+
+        if (!wasAlreadyFinalized && !isRecoveringAlreadyFlaggedWeek) {
+            tournament.currentWeek += 1;
+            tournament.weekStartTime = null;
+        }
+        await tournament.save();
 
         if (policyRes.overrideUsed) {
             await recordTournamentAudit(TournamentModel, tournament._id, {
@@ -533,13 +567,15 @@ export const finalizeWeek = async (tournamentId = null, options = {}) => {
                 reason: options.reason,
                 affectedCollection: ctx.isSeasonOne ? 'Team' : 'SeasonTeam',
                 affectedIds: teams.map(t => String(t._id)),
-                after: { finalizedWeek: currentWeek, endTime }
+                after: { finalizedWeek: currentWeek, endTime, playerPointsSyncStatus: 'COMPLETED' }
             });
         }
 
         return {
             finalizedWeek: currentWeek,
             endTime,
+            recovered: Boolean(existingWeekEntry?.playerPointsSyncStatus === 'FAILED' || isRecoveringAlreadyFlaggedWeek),
+            playerPointsSyncStatus: 'COMPLETED',
             auditStatus: usedSavedDataFallback ? 'FALLBACK_SAVED_DATA' : 'FRESH_AUDIT',
             auditErrors
         };
@@ -547,3 +583,40 @@ export const finalizeWeek = async (tournamentId = null, options = {}) => {
         activeFinalizations.delete(lockKey);
     }
 };
+
+/**
+ * Recovers incomplete Phase 3 player raw-points updates after process crash or failed bulkWrite.
+ * Invoked at startup without relying on future live match polling.
+ */
+export async function recoverIncompleteWeekFinalizations(deps = {}) {
+    const SeasonModel = deps.Season || Season;
+    const candidates = await SeasonModel.find({
+        status: { $nin: ['CLOSED', 'ARCHIVED'] },
+        seasonPhase: { $ne: 'SEASON_ENDED' },
+        weekData: {
+            $elemMatch: {
+                playerPointsSyncStatus: { $in: ['FAILED', 'PENDING'] },
+                endTime: { $ne: null }
+            }
+        }
+    });
+
+    const results = [];
+    for (const seasonDoc of candidates || []) {
+        const entry = (seasonDoc.weekData || []).find(
+            (w) => w.endTime != null && (w.playerPointsSyncStatus === 'FAILED' || w.playerPointsSyncStatus === 'PENDING')
+        );
+        if (!entry) continue;
+
+        try {
+            const res = await finalizeWeek(seasonDoc._id, {
+                skipAudit: true,
+                ...(deps.finalizeDeps ? { deps: deps.finalizeDeps } : {})
+            });
+            results.push({ seasonId: String(seasonDoc._id), week: entry.week, status: 'RECOVERED', ...res });
+        } catch (err) {
+            results.push({ seasonId: String(seasonDoc._id), week: entry.week, status: 'FAILED', error: err.message });
+        }
+    }
+    return results;
+}

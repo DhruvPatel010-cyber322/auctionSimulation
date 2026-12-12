@@ -278,8 +278,26 @@ export const getProfileStatus = async () => {
 };
 
 // --- SCHEDULE API ---
-export const getSchedule = async () => {
-    const response = await api.get('/api/schedule');
+export const getSchedule = async (params = {}) => {
+    const query = {};
+    if (params?.year) query.year = params.year;
+    if (params?.seasonId) query.seasonId = params.seasonId;
+    const response = await api.get('/api/schedule', Object.keys(query).length > 0 ? { params: query } : undefined);
+    return response.data;
+};
+
+export const getScheduleYears = async () => {
+    const response = await api.get('/api/schedule/years');
+    return response.data;
+};
+
+export const previewAdminIplSchedule = async ({ jsonPayload, targetYear = null, seasonId = null }) => {
+    const response = await api.post('/api/schedule/admin/preview', { jsonPayload, targetYear, seasonId });
+    return response.data;
+};
+
+export const importAdminIplSchedule = async ({ jsonPayload, targetYear = null, seasonId = null }) => {
+    const response = await api.post('/api/schedule/admin/import', { jsonPayload, targetYear, seasonId });
     return response.data;
 };
 

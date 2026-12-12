@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Calendar, Clock, MapPin, Trophy, X, Construction, Filter, ChevronDown, Loader2, Users, TableProperties, LineChart } from 'lucide-react';
 import { getSchedule, getSquads, getTeams } from '../services/api';
+import { useAuth } from '../context/AuthContext';
 import { getFantasyTeamBrand } from '../utils/fantasyBranding';
 
 // --- HELPERS ---
@@ -551,6 +552,8 @@ const PointsTableView = ({ teamLogoMap = {} }) => {
 // --- MAIN PAGE ---
 
 const MatchCentrePage = () => {
+    const { user } = useAuth();
+    const activeSeasonId = user?.seasonId || user?.tournamentId || null;
     const [schedule, setSchedule] = useState([]);
     const [loading, setLoading] = useState(true);
     const [activeTab, setActiveTab] = useState('schedule');
@@ -560,7 +563,7 @@ const MatchCentrePage = () => {
         const fetchInitialData = async () => {
             try {
                 const [scheduleData, teamsData] = await Promise.all([
-                    getSchedule(),
+                    getSchedule(activeSeasonId ? { seasonId: activeSeasonId } : {}),
                     getTeams().catch(() => [])
                 ]);
                 
@@ -580,7 +583,7 @@ const MatchCentrePage = () => {
             }
         };
         fetchInitialData();
-    }, []);
+    }, [activeSeasonId]);
 
     if (loading) {
         return (

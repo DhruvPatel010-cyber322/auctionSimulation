@@ -1,27 +1,8 @@
 import { calculatePointsForWindow } from '../utils/weekManager.js';
 import { resolveControllerContext, SeasonContextError } from '../utils/seasonContext.js';
 import { TOURNAMENT_OPERATIONS, TournamentPolicyError } from '../utils/tournamentPolicy.js';
-import fs from 'fs';
-import path from 'path';
-import { fileURLToPath } from 'url';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const schedulePath = path.join(__dirname, '..', '..', 'ipl_schedule_export.json');
-
-/** Parse IST date string from schedule JSON */
-function parseISTDate(dateStr, timeStr) {
-    const [day, monthStr, year] = dateStr.split(' ');
-    const months = {
-        'Jan': 0, 'Feb': 1, 'Mar': 2, 'Apr': 3, 'May': 4, 'Jun': 5,
-        'Jul': 6, 'Aug': 7, 'Sep': 8, 'Oct': 9, 'Nov': 10, 'Dec': 11
-    };
-    const month = months[monthStr];
-    const [hours, minutes] = timeStr.split(':');
-    const isoMonth = (month + 1).toString().padStart(2, '0');
-    const isoDay = day.padStart(2, '0');
-    return new Date(`${year}-${isoMonth}-${isoDay}T${hours}:${minutes}:00+05:30`);
-}
+import { getFixturesForSeason } from '../services/scheduleService.js';
+import { parseFlexibleScheduleTimestamp } from '../services/scheduleImportHelper.js';
 
 /**
  * Builds a full per-player breakdown for every player in the squad.
@@ -36,9 +17,13 @@ function parseISTDate(dateStr, timeStr) {
  * @param {Object} livePlayerPoints - Map of { playerId: { total, batting, bowling, fielding } } from calculatePointsForWindow
  * @returns {Object} breakdown map: { playerId: { seasonTotal, contributed, benched, livePoints, weekBreakdown } }
  */
-async function buildPlayerBreakdown(team, tournament, squadPlayers, livePlayerPoints = {}) {
+async function buildPlayerBreakdown(team, tournament, squadPlayers, livePlayerPoints = {}, preloadedSchedule = null) {
     try {
-        const schedule = JSON.parse(fs.readFileSync(schedulePath, 'utf8'));
+        let schedule = Array.isArray(preloadedSchedule) ? preloadedSchedule : null;
+        if (!schedule) {
+            const res = await getFixturesForSeason(tournament);
+            schedule = res.fixtures || [];
+        }
         const breakdown = {};
 
         // --- Initialise breakdown for each player ---
@@ -90,8 +75,8 @@ async function buildPlayerBreakdown(team, tournament, squadPlayers, livePlayerPo
             // Find all match IDs in this week's window
             const weekMatchIds = schedule
                 .filter(m => {
-                    const start = parseISTDate(m.MatchDate, m.MatchTime);
-                    return start >= startTime && start <= endTime;
+                    const start = parseFlexibleScheduleTimestamp(m);
+                    return start && start >= startTime && start <= endTime;
                 })
                 .map(m => Number(m.MatchID));
 
@@ -166,6 +151,16 @@ export const getTeamScoringSummary = async (team, tournament, ctx = null) => {
     const currentWeekNum = tournament?.currentWeek || 1;
     const weekStartTime = tournament?.weekStartTime;
 
+    let seasonFixtures = null;
+    if (weekStartTime || (team.playersBought?.[0] && typeof team.playersBought[0] === 'object' && team.playersBought[0].perMatchPoints !== undefined)) {
+        try {
+            const schedRes = await getFixturesForSeason(tournament);
+            seasonFixtures = schedRes.fixtures || [];
+        } catch {
+            seasonFixtures = [];
+        }
+    }
+
     // 3. Add live points only for Week 2+ (or if Week 1 snapshot somehow existed)
     if (weekStartTime) {
         const snapshot = (team.playing11History || []).find(h => h.week === currentWeekNum);
@@ -182,7 +177,10 @@ export const getTeamScoringSummary = async (team, tournament, ctx = null) => {
                 actualStartTime, 
                 new Date(), // Current live window
                 snapshot,
-                ctx ? { Player: ctx.models.Player, scopeFilter: ctx.scopeFilter } : {}
+                {
+                    ...(ctx ? { Player: ctx.models.Player, scopeFilter: ctx.scopeFilter } : {}),
+                    schedule: seasonFixtures || []
+                }
             );
             currentWeekLivePoints = result.total;
             playerWeekPoints = result.playerPoints;
@@ -201,7 +199,7 @@ export const getTeamScoringSummary = async (team, tournament, ctx = null) => {
     const firstPlayer = team.playersBought?.[0];
     const isPopulated = firstPlayer && typeof firstPlayer === 'object' && firstPlayer.perMatchPoints !== undefined;
     if (isPopulated) {
-        playerBreakdown = await buildPlayerBreakdown(team, tournament, team.playersBought, playerWeekPoints);
+        playerBreakdown = await buildPlayerBreakdown(team, tournament, team.playersBought, playerWeekPoints, seasonFixtures);
     }
 
     return {

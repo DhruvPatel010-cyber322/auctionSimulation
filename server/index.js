@@ -30,7 +30,7 @@ import fantasyRoutes from './routes/fantasyRoutes.js';
 import { startLivePointsSync, stopAllPolling } from './services/livePointsSync.js';
 import { createGracefulShutdown } from './utils/gracefulShutdown.js';
 import { protect, adminOnly } from './middleware/auth.js';
-import { startNewWeek, finalizeWeek } from './utils/weekManager.js';
+import { startNewWeek, finalizeWeek, recoverIncompleteWeekFinalizations } from './utils/weekManager.js';
 import { hydrateSeasonPlayer, SEASON_PLAYER_POPULATE, resolveControllerContext, SeasonContextError } from './utils/seasonContext.js';
 import { TOURNAMENT_OPERATIONS, TournamentPolicyError } from './utils/tournamentPolicy.js';
 import { loginRateLimiter } from './middleware/rateLimiters.js';
@@ -426,8 +426,11 @@ const shutdownServer = createGracefulShutdown({
 process.once('SIGINT', () => { shutdownServer('SIGINT'); });
 process.once('SIGTERM', () => { shutdownServer('SIGTERM'); });
 
-// Run Timer Restoration
-restoreAuctionTimer().then(() => {
+// Run Timer Restoration & Recover any incomplete weekly scoring sync on startup
+Promise.all([
+  restoreAuctionTimer(),
+  recoverIncompleteWeekFinalizations().catch(err => console.error('[WeekRecovery] Startup error:', err.message))
+]).then(() => {
   httpServer.listen(PORT, () => {
     console.log(`Server running on port ${PORT}`);
   });

@@ -140,6 +140,7 @@ server/scripts/*
 !server/scripts/migrate_hierarchy_to_seasons.mjs
 !server/scripts/rollback_hierarchy_migration.mjs
 !server/scripts/migrate_players_to_global_master.mjs
+!server/scripts/migrate_ipl_schedule_year.mjs
 *.csv
 
 # Schedule data
@@ -174,6 +175,7 @@ server/tests/phase4AdminModules.test.mjs
 server/tests/phase7dConfigAndSchedule.test.mjs
 server/tests/phase7e1MigrationStabilization.test.mjs
 server/tests/phase8PerformanceAndStability.test.mjs
+server/tests/phase11ScheduleAndScoringRecovery.test.mjs
 server/tests/playingXiAndSchedule.test.mjs
 server/tests/tradeSystem.test.mjs
 

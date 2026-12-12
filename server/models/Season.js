@@ -105,7 +105,14 @@ const seasonSchema = new mongoose.Schema({
         week: Number,
         startTime: Date,
         endTime: Date,
-        isFinalized: { type: Boolean, default: false }
+        isFinalized: { type: Boolean, default: false },
+        playerPointsSyncStatus: {
+            type: String,
+            enum: ['PENDING', 'COMPLETED', 'FAILED'],
+            default: 'COMPLETED'
+        },
+        playerPointsSyncError: { type: String, default: null },
+        playerPointsSyncedAt: { type: Date, default: null }
     }],
     // Retention & RTM Configuration (Season 2+)
     retentionLocked: {

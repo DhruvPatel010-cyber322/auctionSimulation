@@ -55,6 +55,58 @@ export function resolveIplTeamInfo(nameOrCode) {
     return null;
 }
 
+const MONTH_NUM_MAP = {
+    Jan: '01', Feb: '02', Mar: '03', Apr: '04', May: '05', Jun: '06',
+    Jul: '07', Aug: '08', Sep: '09', Oct: '10', Nov: '11', Dec: '12'
+};
+
+export function parseIplYearValue(raw) {
+    if (raw === undefined || raw === null || raw === '') return null;
+    const n = Number(raw);
+    if (!Number.isInteger(n) || n < 2000 || n > 2100) return null;
+    return n;
+}
+
+export function formatDateISTDisplay(dateObj) {
+    if (!(dateObj instanceof Date) || Number.isNaN(dateObj.getTime())) return null;
+    return dateObj.toLocaleDateString('en-GB', {
+        timeZone: 'Asia/Kolkata',
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric'
+    });
+}
+
+export function formatCommenceIST(dateObj) {
+    if (!(dateObj instanceof Date) || Number.isNaN(dateObj.getTime())) return null;
+    const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Kolkata',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: false
+    }).formatToParts(dateObj);
+    const map = {};
+    for (const p of parts) {
+        if (p.type !== 'literal') map[p.type] = p.value;
+    }
+    const hh = map.hour === '24' ? '00' : map.hour;
+    return `${map.year}-${map.month}-${map.day} ${hh}:${map.minute}:${map.second}`;
+}
+
+export function formatTimeIST(dateObj) {
+    if (!(dateObj instanceof Date) || Number.isNaN(dateObj.getTime())) return '19:30';
+    return new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Asia/Kolkata',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false
+    }).format(dateObj);
+}
+
 /**
  * Parses a known IPL schedule timestamp string into a UTC Date treating naïve local times as IST (+05:30).
  */
@@ -87,13 +139,9 @@ export function parseScheduleTimestampIST(commenceStartDate, matchDate, matchTim
         }
 
         // DD Mon YYYY (e.g. "28 Mar 2026")
-        const months = {
-            Jan: '01', Feb: '02', Mar: '03', Apr: '04', May: '05', Jun: '06',
-            Jul: '07', Aug: '08', Sep: '09', Oct: '10', Nov: '11', Dec: '12'
-        };
         const dmy = dateStr.match(/^(\d{1,2})\s+([A-Za-z]{3})\s+(\d{4})$/);
-        if (dmy && months[dmy[2]]) {
-            const iso = `${dmy[3]}-${months[dmy[2]]}-${dmy[1].padStart(2, '0')}T${hh}:${mm}:00+05:30`;
+        if (dmy && MONTH_NUM_MAP[dmy[2]]) {
+            const iso = `${dmy[3]}-${MONTH_NUM_MAP[dmy[2]]}-${dmy[1].padStart(2, '0')}T${hh}:${mm}:00+05:30`;
             const d = new Date(iso);
             return Number.isNaN(d.getTime()) ? null : d;
         }
@@ -102,13 +150,30 @@ export function parseScheduleTimestampIST(commenceStartDate, matchDate, matchTim
     return null;
 }
 
+export function parseFlexibleScheduleTimestamp(match) {
+    if (!match || typeof match !== 'object') return null;
+    return parseScheduleTimestampIST(
+        match.MATCH_COMMENCE_START_DATE || null,
+        match.MatchDate || match.MatchDateNew || null,
+        match.MatchTime || null
+    );
+}
+
 /**
  * Validates and normalizes known existing IPL schedule JSON formats:
  *   1. `ipl_schedule_export.json` array (IplSchedule collection documents)
  *   2. `{ Matchsummary: [...] }` raw IPL schedule JSON (as in `ipl_schedule.json`)
  * Does NOT invent support for unseen future formats.
  */
-export function validateAndNormalizeExistingIplScheduleJson(rawJson) {
+export function validateAndNormalizeExistingIplScheduleJson(rawJson, options = {}) {
+    const requestedTargetYear =
+        options.targetYear !== undefined && options.targetYear !== null && options.targetYear !== ''
+            ? parseIplYearValue(options.targetYear)
+            : null;
+    if (options.targetYear !== undefined && options.targetYear !== null && options.targetYear !== '' && requestedTargetYear === null) {
+        throw new ScheduleImportError(`Invalid target IPL year "${options.targetYear}". Expected an integer year between 2000 and 2100.`, 400);
+    }
+
     let parsed = rawJson;
     if (typeof rawJson === 'string') {
         try {
@@ -131,11 +196,15 @@ export function validateAndNormalizeExistingIplScheduleJson(rawJson) {
     }
 
     if (entries.length === 0) {
+        if (options.rejectEmpty) {
+            throw new ScheduleImportError('Uploaded schedule JSON contains zero fixtures.', 400);
+        }
         return {
             valid: true,
             records: [],
             duplicates: [],
             yearsDetected: [],
+            targetYear: requestedTargetYear,
             empty: true
         };
     }
@@ -144,6 +213,11 @@ export function validateAndNormalizeExistingIplScheduleJson(rawJson) {
     const duplicates = [];
     const yearsDetected = new Set();
     const records = [];
+
+    const yearFormatter = new Intl.DateTimeFormat('en-US', {
+        timeZone: 'Asia/Kolkata',
+        year: 'numeric'
+    });
 
     for (let idx = 0; idx < entries.length; idx++) {
         const item = entries[idx];
@@ -181,7 +255,7 @@ export function validateAndNormalizeExistingIplScheduleJson(rawJson) {
         }
 
         const commenceStr = item.MATCH_COMMENCE_START_DATE || null;
-        const matchDateStr = item.MatchDate || null;
+        const matchDateStr = item.MatchDate || item.MatchDateNew || null;
         const matchTimeStr = item.MatchTime || null;
         const parsedTimestamp = parseScheduleTimestampIST(commenceStr, matchDateStr, matchTimeStr);
         if (!parsedTimestamp) {
@@ -191,21 +265,21 @@ export function validateAndNormalizeExistingIplScheduleJson(rawJson) {
             );
         }
 
-        const yearFormatter = new Intl.DateTimeFormat('en-US', {
-            timeZone: 'Asia/Kolkata',
-            year: 'numeric'
-        });
-        yearsDetected.add(Number(yearFormatter.format(parsedTimestamp)));
+        const fixtureYear = Number(yearFormatter.format(parsedTimestamp));
+        yearsDetected.add(fixtureYear);
+
+        const displayDate = formatDateISTDisplay(parsedTimestamp);
+        const normalizedCommence = formatCommenceIST(parsedTimestamp);
+        const normalizedTime = matchTimeStr || formatTimeIST(parsedTimestamp);
 
         records.push({
+            iplYear: fixtureYear,
             MatchID: matchId,
             MatchName: item.MatchName || `${homeInfo.name} vs ${awayInfo.name}`,
             MatchStatus: item.MatchStatus || 'UpComing',
-            MATCH_COMMENCE_START_DATE:
-                commenceStr ||
-                `${matchDateStr} ${matchTimeStr || '19:30'}:00`,
-            MatchDate: matchDateStr || commenceStr.substring(0, 10),
-            MatchTime: matchTimeStr || '19:30',
+            MATCH_COMMENCE_START_DATE: normalizedCommence,
+            MatchDate: displayDate,
+            MatchTime: normalizedTime,
             GroundName: item.GroundName || item.Ground || '',
             city: item.city || item.City || '',
             HomeTeamID: item.HomeTeamID ? String(item.HomeTeamID) : '',
@@ -225,29 +299,73 @@ export function validateAndNormalizeExistingIplScheduleJson(rawJson) {
         );
     }
 
+    const sortedYears = Array.from(yearsDetected).sort((a, b) => a - b);
+    if (sortedYears.length > 1) {
+        throw new ScheduleImportError(
+            `Uploaded schedule JSON contains mixed IPL years (${sortedYears.join(', ')}). Upload fixtures for a single IPL year at a time.`,
+            400,
+            { yearsDetected: sortedYears }
+        );
+    }
+
+    const detectedYear = sortedYears[0] ?? requestedTargetYear;
+    if (requestedTargetYear !== null && detectedYear !== requestedTargetYear) {
+        throw new ScheduleImportError(
+            `IPL year mismatch: uploaded file contains ${detectedYear} fixtures, which cannot be imported into IPL ${requestedTargetYear}.`,
+            400,
+            { targetYear: requestedTargetYear, yearsDetected: sortedYears }
+        );
+    }
+
     return {
         valid: true,
         records,
         duplicates: [],
-        yearsDetected: Array.from(yearsDetected).sort((a, b) => a - b),
+        yearsDetected: sortedYears,
+        targetYear: requestedTargetYear ?? detectedYear,
         empty: false
     };
 }
 
+function isCompletedFixtureStatus(status) {
+    const s = String(status || '').trim().toLowerCase();
+    return s === 'completed' || s === 'complete' || s === 'finished';
+}
+
 /**
- * Safely imports validated IplSchedule records idempotently without overwriting completed fixtures
- * or deleting historical fixtures from other years.
+ * Safely previews or imports validated IplSchedule records idempotently by `(iplYear, MatchID)`
+ * without overwriting completed fixtures or deleting historical fixtures from other years.
  */
-export async function importIplScheduleSafe(rawJson, deps = {}) {
+export async function importIplScheduleSafe(rawJson, optionsOrDeps = {}, maybeDeps = {}) {
+    const isLegacyDepsOnly =
+        optionsOrDeps &&
+        typeof optionsOrDeps === 'object' &&
+        'IplSchedule' in optionsOrDeps &&
+        !('targetYear' in optionsOrDeps) &&
+        !('previewOnly' in optionsOrDeps);
+
+    const options = isLegacyDepsOnly ? {} : (optionsOrDeps || {});
+    const deps = isLegacyDepsOnly ? optionsOrDeps : { ...options, ...(maybeDeps || {}) };
     const IplScheduleModel = deps.IplSchedule || IplSchedule;
-    const validation = validateAndNormalizeExistingIplScheduleJson(rawJson);
+
+    const previewOnly = Boolean(options.previewOnly);
+    const validation = validateAndNormalizeExistingIplScheduleJson(rawJson, {
+        targetYear: options.targetYear,
+        rejectEmpty: Boolean(options.rejectEmpty)
+    });
 
     if (validation.empty) {
         return {
+            dryRun: previewOnly,
             importedCount: 0,
             updatedCount: 0,
+            wouldImportCount: 0,
+            wouldUpdateCount: 0,
             preservedCompletedCount: 0,
             yearsDetected: [],
+            targetYear: validation.targetYear,
+            totalFixtures: 0,
+            sampleFixtures: [],
             empty: true
         };
     }
@@ -257,29 +375,58 @@ export async function importIplScheduleSafe(rawJson, deps = {}) {
     let preservedCompletedCount = 0;
 
     for (const rec of validation.records) {
-        const existing = await IplScheduleModel.findOne({ MatchID: rec.MatchID });
+        // Match first within same iplYear, then legacy un-yeared MatchID, then completed MatchID protection
+        let existing = await IplScheduleModel.findOne({ iplYear: rec.iplYear, MatchID: rec.MatchID });
         if (!existing) {
-            await IplScheduleModel.create(rec);
+            const sameMatchAny = await IplScheduleModel.findOne({ MatchID: rec.MatchID });
+            if (sameMatchAny) {
+                const sameYearOrUnset =
+                    sameMatchAny.iplYear === undefined ||
+                    sameMatchAny.iplYear === null ||
+                    Number(sameMatchAny.iplYear) === Number(rec.iplYear);
+                if (sameYearOrUnset || isCompletedFixtureStatus(sameMatchAny.MatchStatus)) {
+                    existing = sameMatchAny;
+                }
+            }
+        }
+
+        if (!existing) {
+            if (!previewOnly) {
+                await IplScheduleModel.create(rec);
+            }
             importedCount += 1;
             continue;
         }
 
-        const existingStatus = String(existing.MatchStatus || '').trim().toLowerCase();
-        if (existingStatus === 'completed' || existingStatus === 'complete' || existingStatus === 'finished') {
+        if (isCompletedFixtureStatus(existing.MatchStatus)) {
             preservedCompletedCount += 1;
             continue;
         }
 
-        Object.assign(existing, rec);
-        await existing.save();
+        if (!previewOnly) {
+            Object.assign(existing, rec);
+            await existing.save();
+        }
         updatedCount += 1;
     }
 
     return {
-        importedCount,
-        updatedCount,
+        dryRun: previewOnly,
+        importedCount: previewOnly ? 0 : importedCount,
+        updatedCount: previewOnly ? 0 : updatedCount,
+        wouldImportCount: importedCount,
+        wouldUpdateCount: updatedCount,
         preservedCompletedCount,
         yearsDetected: validation.yearsDetected,
+        targetYear: validation.targetYear,
+        totalFixtures: validation.records.length,
+        sampleFixtures: validation.records.slice(0, 5).map((r) => ({
+            MatchID: r.MatchID,
+            MatchDate: r.MatchDate,
+            MatchTime: r.MatchTime,
+            MatchName: r.MatchName,
+            iplYear: r.iplYear
+        })),
         empty: false
     };
 }
