@@ -376,7 +376,7 @@ export async function executeHierarchyRollback({
         return { executed: true, stage: 'ROLLBACK_STAGE_2_DATA_RESTORED' };
     }
 
-    // ── STAGE 3 (Targeted DDL, outside txn): Restore original 7 flat unique indexes ──
+    // ── STAGE 3 (Targeted DDL, outside txn): Restore original 7 flat unique indexes + any pre-existing scoped indexes ──
     let createdCount = 0;
     for (const spec of ORIGINAL_FLAT_INDEX_SPECS) {
         await db.collection(spec.collection).createIndex(spec.keys, spec.options);
@@ -384,6 +384,14 @@ export async function executeHierarchyRollback({
         if (stopAfterCreateIndexCount !== null && createdCount >= stopAfterCreateIndexCount) {
             throw new Error(`Simulated crash after restoring ${createdCount} original index(es).`);
         }
+    }
+
+    const preExistingConflictIndexes = Array.isArray(stateDoc.preExistingConflictIndexes)
+        ? stateDoc.preExistingConflictIndexes
+        : [];
+    for (const preSpec of preExistingConflictIndexes) {
+        await db.collection(preSpec.collection).createIndex(preSpec.keys, preSpec.options);
+        logger.log(`[Rollback Index] Restored pre-existing index ${preSpec.collection}.${preSpec.options?.name || ''}`);
     }
 
     await stateCol.updateOne(

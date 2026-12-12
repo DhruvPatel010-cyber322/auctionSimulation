@@ -64,6 +64,16 @@ export const OBSOLETE_FLAT_UNIQUE_INDEXES = [
     ['seasonuserinteractions', 'userId_1_tournamentId_1']
 ];
 
+export const SEASON_SCOPED_CONFLICT_INDEX_NAMES = [
+    ['seasonteams', 'seasonId_1_code_1'],
+    ['seasonplayers', 'seasonId_1_globalPlayerId_1'],
+    ['seasonplayers', 'seasonId_1_masterPlayerId_1'],
+    ['seasonauctionstates', 'seasonId_1'],
+    ['seasonuserinteractions', 'userId_1_seasonId_1'],
+    ['tournamentusers', 'seasonId_1_user_1'],
+    ['tournamentusers', 'seasonId_1_teamCode_1']
+];
+
 export const REPLACEMENT_INDEX_SPECS = [
     { collection: 'tournaments', keys: { slug: 1 }, options: { name: 'slug_1', unique: true, sparse: true } },
     { collection: 'seasons', keys: { tournamentId: 1, seasonNumber: 1 }, options: { name: 'tournamentId_1_seasonNumber_1', unique: true } },
@@ -760,6 +770,35 @@ export async function executeHierarchyMigration({
         plan.seasonInserts.length > 0 ||
         recoveryEvidence.hasUnbackfilledRecords;
 
+    // Snapshot any pre-existing season-scoped indexes BEFORE Stage 2 modifies/drops/adds indexes
+    // so rollback can restore pre-migration database index state identically.
+    let preExistingConflictIndexes = Array.isArray(existingState?.preExistingConflictIndexes)
+        ? existingState.preExistingConflictIndexes
+        : null;
+    if (!preExistingConflictIndexes) {
+        preExistingConflictIndexes = [];
+        const colsToCheck = Array.from(new Set(SEASON_SCOPED_CONFLICT_INDEX_NAMES.map(([c]) => c)));
+        const idxByCol = new Map();
+        for (const colName of colsToCheck) {
+            try {
+                const idxs = await getCollectionIndexesSafe(db.collection(colName));
+                idxByCol.set(colName, idxs);
+            } catch {
+                idxByCol.set(colName, []);
+            }
+        }
+        for (const [colName, idxName] of SEASON_SCOPED_CONFLICT_INDEX_NAMES) {
+            const match = (idxByCol.get(colName) || []).find(i => i.name === idxName);
+            if (match) {
+                const opts = { name: match.name };
+                if (match.unique) opts.unique = true;
+                if (match.sparse) opts.sparse = true;
+                if (match.partialFilterExpression) opts.partialFilterExpression = match.partialFilterExpression;
+                preExistingConflictIndexes.push({ collection: colName, keys: match.key, options: opts });
+            }
+        }
+    }
+
     // ── STAGE 1 (Transaction): Backup + Seed Parents/Seasons + Backfill ONLY seasonId ──
     if (needsStage1) {
         const session1 = await startSession();
@@ -864,6 +903,7 @@ export async function executeHierarchyMigration({
                             stage: 'STAGE_1_DONE',
                             childBackfills: activeBackfills,
                             flatIds: activeFlatIds,
+                            preExistingConflictIndexes,
                             updatedAt: new Date()
                         }
                     },
