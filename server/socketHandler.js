@@ -151,6 +151,11 @@ export const setupSocket = (io) => {
             if (err) return next(new Error('Authentication error: Invalid token'));
 
             try {
+                const role = decoded.role?.toLowerCase();
+                if (role !== 'admin' && role !== 'spectator' && !decoded.userId) {
+                    return next(new Error('Authentication error: Legacy team-password sessions are retired'));
+                }
+
                 // Prefer explicit seasonId over tournamentId (tournamentId is the Parent Tournament in hierarchy)
                 const requestedSeasonId =
                     decoded.seasonId ||
@@ -165,7 +170,6 @@ export const setupSocket = (io) => {
                         return next(new Error('Authentication error: Season not found'));
                     }
 
-                    const role = decoded.role?.toLowerCase();
                     if (role !== 'admin' && role !== 'spectator' && decoded.userId) {
                         let membership = await TournamentUser.findOne({
                             seasonId: seasonDoc._id,
@@ -188,34 +192,6 @@ export const setupSocket = (io) => {
                     socket.parentTournamentId = seasonDoc.tournamentId ? String(seasonDoc.tournamentId) : null;
                     socket.tournamentRoom = `season:${seasonDoc._id}`;
                     socket.legacyRoom = `tournament:${seasonDoc._id}`;
-                    socket.user = decoded;
-                    return next();
-                }
-
-                // Legacy Season 1 team-code token (no userId, has sessionId)
-                if (decoded.role?.toLowerCase() === 'team' && decoded.sessionId && !decoded.userId) {
-                    const team = await Team.findOne({ code: decoded.teamCode });
-                    if (!team) {
-                        return next(new Error('Authentication error: Team not found'));
-                    }
-                    if (team.activeSessionId !== decoded.sessionId) {
-                        return next(new Error('Authentication error: Session expired or invalid'));
-                    }
-
-                    let legacySeason = null;
-                    try {
-                        legacySeason = await resolveLegacySeasonOneTournament();
-                    } catch {
-                        legacySeason = null;
-                    }
-
-                    socket.seasonId = legacySeason ? String(legacySeason._id) : null;
-                    socket.tournamentId = socket.seasonId;
-                    socket.parentTournamentId = legacySeason?.tournamentId ? String(legacySeason.tournamentId) : null;
-                    socket.tournamentRoom = legacySeason
-                        ? `season:${legacySeason._id}`
-                        : 'tournament:season1';
-                    socket.legacyRoom = legacySeason ? `tournament:${legacySeason._id}` : null;
                     socket.user = decoded;
                     return next();
                 }

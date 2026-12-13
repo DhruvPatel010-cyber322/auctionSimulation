@@ -102,7 +102,10 @@ app.post('/api/auth/login', loginRateLimiter, async (req, res) => {
 
   try {
     // Admin Login (no session restriction for admin)
-    if (id === adminUsername.toLowerCase() && password === process.env.ADMIN_PASSWORD) {
+    if (id === adminUsername.toLowerCase()) {
+      if (!process.env.ADMIN_PASSWORD || password !== process.env.ADMIN_PASSWORD) {
+        return res.status(401).json({ success: false, message: 'Invalid credentials' });
+      }
       const sessionId = crypto.randomUUID();
       const token = jwt.sign({ teamCode: 'admin', role: 'admin', sessionId }, process.env.JWT_SECRET, { expiresIn: '12h' });
       return res.json({
@@ -112,61 +115,11 @@ app.post('/api/auth/login', loginRateLimiter, async (req, res) => {
       });
     }
 
-    // Team Login
-    // 1. Check Config (Static Data)
-    const teamConfig = TEAMS.find(t => t.id === id);
-    if (!teamConfig) {
-      return res.status(404).json({ message: 'Team not found in configuration' });
-    }
-
-    // 2. Check Password
-    if (teamConfig.password !== password) {
-      return res.status(401).json({ message: 'Invalid credentials' });
-    }
-
-    // 3. Fetch DB State (Case Insensitive Query for Safety)
-    const dbTeam = await Team.findOne({ code: id.toUpperCase() });
-
-    if (!dbTeam) {
-      return res.status(500).json({ message: 'Team data missing in database. Please contact admin.' });
-    }
-
-    // 4. Check if team is already logged in (DB is source of truth)
-    if (dbTeam.isLoggedIn && dbTeam.activeSessionId) {
-      return res.status(409).json({
-        success: false,
-        message: 'Team is already logged in on another tab or device. Please logout from the other session first.'
-      });
-    }
-
-    // 5. Generate unique sessionId and update DB
-    const sessionId = crypto.randomUUID();
-    dbTeam.isLoggedIn = true;
-    dbTeam.activeSessionId = sessionId;
-    dbTeam.lastLoginAt = new Date();
-    await dbTeam.save();
-
-    // 6. Generate Token with sessionId
-    // STRICT FIX: Payload contains ONLY teamCode and sessionId (plus role for middleware)
-    const token = jwt.sign({
-      teamCode: dbTeam.code, // Ensure we use DB code (should be uppercase)
-      role: 'team',
-      sessionId,
-      userId: null,
-      tournamentId: null
-    }, process.env.JWT_SECRET, { expiresIn: '5d' });
-
-    res.json({
-      success: true,
-      token,
-      team: {
-        ...teamConfig,
-        remainingPurse: dbTeam.remainingPurse,
-        squadSize: dbTeam.squadSize,
-        overseasCount: dbTeam.overseasCount,
-        role: 'team',
-        logo: dbTeam.logo
-      }
+    // Legacy shared team-password authentication has been retired.
+    return res.status(410).json({
+      success: false,
+      code: 'LEGACY_TEAM_LOGIN_RETIRED',
+      message: 'Legacy team-password login has been retired. Please sign in with your account at /email-login.'
     });
   } catch (error) {
     console.error(error);

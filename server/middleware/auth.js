@@ -25,6 +25,15 @@ export const protect = async (req, res, next) => {
         return next();
       }
 
+      // Reject obsolete password-based legacy team tokens that lack an authenticated userId
+      if (!decoded.userId) {
+        return res.status(401).json({
+          message: 'Legacy team-password sessions are no longer supported. Please sign in with your account.',
+          code: 'LEGACY_TOKEN_RETIRED',
+          forceLogout: true
+        });
+      }
+
       // --- teamCode check ---
       const teamCode = decoded.teamCode || null;
 

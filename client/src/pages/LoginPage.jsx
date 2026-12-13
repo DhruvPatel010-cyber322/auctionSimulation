@@ -1,17 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { useNavigate, Navigate, useSearchParams } from 'react-router-dom';
 import { Trophy, ArrowRight, Lock, Shield, Clock } from 'lucide-react';
-import TeamSelector from '../components/TeamSelector';
 import { useAuth } from '../context/AuthContext';
 
-import { API_BASE_URL as API_URL } from '../config';
-
-
 const LoginPage = () => {
-    const [teams, setTeams] = useState([]);
-    const [teamsLoading, setTeamsLoading] = useState(true);
-    const [teamsError, setTeamsError] = useState('');
-    const [selectedTeam, setSelectedTeam] = useState(null);
     const [isAdminLogin, setIsAdminLogin] = useState(false);
     const [password, setPassword] = useState('');
     const [error, setError] = useState('');
@@ -21,54 +13,17 @@ const LoginPage = () => {
     const sessionExpiredReason = searchParams.get('reason') === 'session_expired';
     const { login, user, loading: authLoading } = useAuth(); // AuthContext
 
-    useEffect(() => {
-        let cancelled = false;
-
-        const fetchPublicTeams = async () => {
-            setTeamsLoading(true);
-            setTeamsError('');
-            try {
-                const res = await fetch(`${API_URL}/api/teams/public`);
-                const data = await res.json().catch(() => null);
-
-                if (!res.ok) {
-                    throw new Error(data?.message || `Failed to load teams (${res.status})`);
-                }
-                if (!Array.isArray(data)) {
-                    throw new Error('Invalid teams response format from server');
-                }
-                if (!cancelled) {
-                    setTeams(data);
-                }
-            } catch (err) {
-                console.error('Failed to load teams', err);
-                if (!cancelled) {
-                    setTeams([]);
-                    setTeamsError(err.message || 'Failed to load teams');
-                }
-            } finally {
-                if (!cancelled) {
-                    setTeamsLoading(false);
-                }
-            }
-        };
-
-        fetchPublicTeams();
-        return () => { cancelled = true; };
-    }, []);
-
     const handleLogin = async (e) => {
         e.preventDefault();
-        if ((!isAdminLogin && !selectedTeam) || !password) return;
+        if (!isAdminLogin || !password) return;
 
         setLoading(true);
         setError('');
 
-        const targetCode = isAdminLogin ? 'admin' : selectedTeam.id;
-        const res = await login(targetCode, password);
+        const res = await login('admin', password);
 
         if (res.success) {
-            navigate(isAdminLogin ? '/admin' : '/dashboard');
+            navigate('/admin');
         } else {
             setError(res.message);
         }
@@ -110,7 +65,6 @@ const LoginPage = () => {
                             type="button"
                             onClick={() => {
                                 setIsAdminLogin(prev => !prev);
-                                setSelectedTeam(null);
                                 setPassword('');
                                 setError('');
                             }}
@@ -129,35 +83,34 @@ const LoginPage = () => {
                     </div>
                 )}
 
-                {/* Team Selector Component */}
+                {/* Legacy Team-Password Login Retired Notice — direct team owners to Email Login */}
                 {!isAdminLogin && (
-                    <div className="w-full mb-12">
-                        <TeamSelector
-                            teams={teams}
-                            selectedTeam={selectedTeam}
-                            loading={teamsLoading}
-                            error={teamsError}
-                            onSelect={(team) => {
-                                setSelectedTeam(team);
-                                setError('');
-                                setPassword('');
-                            }}
-                        />
+                    <div className="w-full max-w-md mb-8 bg-white/5 backdrop-blur-xl border border-white/10 p-8 rounded-3xl shadow-2xl text-center">
+                        <h3 className="text-xl font-bold text-white mb-2">Team Owner Sign-In</h3>
+                        <p className="text-sm text-gray-300 mb-6">
+                            Shared team-password login has been retired. Sign in with your registered account to access your tournament seasons and teams.
+                        </p>
+                        <button
+                            type="button"
+                            onClick={() => navigate('/email-login')}
+                            className="w-full bg-gradient-to-r from-blue-600 to-purple-600 hover:from-blue-500 hover:to-purple-500 text-white font-bold py-3.5 px-6 rounded-xl shadow-lg flex items-center justify-center gap-2 transition-all"
+                        >
+                            <span>Continue to Email Login</span>
+                            <ArrowRight size={18} />
+                        </button>
                     </div>
                 )}
 
-                {/* Login Form Section - Appears when team is selected or Admin Login is active */}
+                {/* Admin Login Form */}
                 <div className={`
                     w-full max-w-md transition-all duration-700 ease-in-out
-                    ${(selectedTeam || isAdminLogin) ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-10 pointer-events-none h-0'}
+                    ${isAdminLogin ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-10 pointer-events-none h-0 overflow-hidden'}
                 `}>
-                    {(selectedTeam || isAdminLogin) && (
+                    {isAdminLogin && (
                         <form onSubmit={handleLogin} className="bg-white/5 backdrop-blur-xl border border-white/10 p-8 rounded-3xl shadow-2xl">
                             <div className="text-center mb-6">
                                 <p className="text-gray-400 text-sm mb-1">Authenticating as</p>
-                                <h3 className="text-2xl font-bold text-white">
-                                    {isAdminLogin ? 'Administrator' : selectedTeam.name}
-                                </h3>
+                                <h3 className="text-2xl font-bold text-white">Administrator</h3>
                             </div>
 
                             <div className="space-y-4">
@@ -197,14 +150,13 @@ const LoginPage = () => {
                                 <button
                                     type="button"
                                     onClick={() => {
-                                        setSelectedTeam(null);
                                         setIsAdminLogin(false);
                                         setPassword('');
                                         setError('');
                                     }}
                                     className="w-full py-2 text-sm text-gray-500 hover:text-white transition-colors"
                                 >
-                                    Cancel Selection
+                                    Cancel Admin Login
                                 </button>
                             </div>
                         </form>

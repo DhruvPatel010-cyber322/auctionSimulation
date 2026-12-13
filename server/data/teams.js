@@ -2,7 +2,6 @@ export const TEAMS = [
     {
         id: 'rcb',
         name: 'Royal Challengers Bengaluru',
-        password: 'rcb',
         logo: 'https://documents.iplt20.com/ipl/RCB/Logos/Logooutline/RCBoutline.png',
         color: 'from-red-600 to-black', // Keep for backward compat if needed, but new UI uses specific hex
         primaryColor: '#D71920',
@@ -13,7 +12,6 @@ export const TEAMS = [
     {
         id: 'csk',
         name: 'Chennai Super Kings',
-        password: 'csk',
         logo: 'https://documents.iplt20.com/ipl/CSK/logos/Logooutline/CSKoutline.png',
         color: 'from-yellow-500 to-yellow-600',
         primaryColor: '#F9CD05',
@@ -24,7 +22,6 @@ export const TEAMS = [
     {
         id: 'mi',
         name: 'Mumbai Indians',
-        password: 'mi',
         logo: 'https://documents.iplt20.com/ipl/MI/Logos/Logooutline/MIoutline.png',
         color: 'from-blue-600 to-blue-800',
         primaryColor: '#004BA0',
@@ -35,7 +32,6 @@ export const TEAMS = [
     {
         id: 'kkr',
         name: 'Kolkata Knight Riders',
-        password: 'kkr',
         logo: 'https://documents.iplt20.com/ipl/KKR/Logos/Logooutline/KKRoutline.png',
         color: 'from-purple-700 to-black',
         primaryColor: '#3A225D',
@@ -46,7 +42,6 @@ export const TEAMS = [
     {
         id: 'srh',
         name: 'Sunrisers Hyderabad',
-        password: 'srh',
         logo: 'https://documents.iplt20.com/ipl/SRH/Logos/Logooutline/SRHoutline.png',
         color: 'from-orange-500 to-orange-700',
         primaryColor: '#F26522',
@@ -57,7 +52,6 @@ export const TEAMS = [
     {
         id: 'dc',
         name: 'Delhi Capitals',
-        password: 'dc',
         logo: 'https://documents.iplt20.com/ipl/DC/Logos/LogoOutline/DCoutline.png',
         color: 'from-blue-500 to-red-500',
         primaryColor: '#17479E',
@@ -68,7 +62,6 @@ export const TEAMS = [
     {
         id: 'pbks',
         name: 'Punjab Kings',
-        password: 'pbks',
         logo: 'https://documents.iplt20.com/ipl/PBKS/Logos/Logooutline/PBKSoutline.png',
         color: 'from-red-600 to-gray-200',
         // PBKS not in list, using safe default similar to DC/RCB or generic
@@ -80,7 +73,6 @@ export const TEAMS = [
     {
         id: 'rr',
         name: 'Rajasthan Royals',
-        password: 'rr',
         logo: 'https://documents.iplt20.com/ipl/RR/Logos/Logooutline/RRoutline.png',
         color: 'from-pink-500 to-blue-900',
         primaryColor: '#EA1A85',
@@ -91,7 +83,6 @@ export const TEAMS = [
     {
         id: 'lsg',
         name: 'Lucknow Super Giants',
-        password: 'lsg',
         logo: 'https://documents.iplt20.com/ipl/LSG/Logos/Logooutline/LSGoutline.png',
         color: 'from-cyan-400 to-blue-600',
         primaryColor: '#DA291C',
@@ -102,7 +93,6 @@ export const TEAMS = [
     {
         id: 'gt',
         name: 'Gujarat Titans',
-        password: 'gt',
         logo: 'https://documents.iplt20.com/ipl/GT/Logos/Logooutline/GToutline.png',
         color: 'from-slate-700 to-yellow-400',
         primaryColor: '#1C1C1C',
