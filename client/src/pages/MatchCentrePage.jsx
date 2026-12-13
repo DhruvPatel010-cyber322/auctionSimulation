@@ -3,6 +3,9 @@ import { Calendar, Clock, MapPin, Trophy, X, Construction, Filter, ChevronDown, 
 import { getSchedule, getSquads, getTeams } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { getFantasyTeamBrand } from '../utils/fantasyBranding';
+import { PageErrorState } from '../components/FormFeedback';
+import EmptyState from '../components/admin/EmptyState';
+import { extractApiError, retryReadOperation } from '../utils/errorHandling';
 
 // --- HELPERS ---
 const formatDate = (dateStr) => {
@@ -383,20 +386,25 @@ const SquadsView = ({ teamLogoMap = {} }) => {
     const [squads, setSquads] = useState({});
     const [loading, setLoading] = useState(true);
     const [selectedTeam, setSelectedTeam] = useState('All');
+    const [squadError, setSquadError] = useState('');
+
+    const fetchSquads = React.useCallback(async () => {
+        setLoading(true);
+        setSquadError('');
+        try {
+            const data = await retryReadOperation(() => getSquads());
+            setSquads(data || {});
+        } catch (err) {
+            console.error('Failed to load squads:', err);
+            setSquadError(extractApiError(err, 'Failed to load IPL squads.').message);
+        } finally {
+            setLoading(false);
+        }
+    }, []);
 
     useEffect(() => {
-        const fetchSquads = async () => {
-            try {
-                const data = await getSquads();
-                setSquads(data);
-            } catch (err) {
-                console.error("Failed to load squads:", err);
-            } finally {
-                setLoading(false);
-            }
-        };
         fetchSquads();
-    }, []);
+    }, [fetchSquads]);
 
     if (loading) {
         return (
@@ -439,6 +447,21 @@ const SquadsView = ({ teamLogoMap = {} }) => {
             </div>
 
             {/* Squad Grids */}
+            {squadError ? (
+                <PageErrorState
+                    className="mb-6"
+                    title="Could not load franchise squads"
+                    message={squadError}
+                    onRetry={fetchSquads}
+                    retrying={loading}
+                />
+            ) : teamKeys.length === 0 ? (
+                <EmptyState
+                    icon={Users}
+                    title="No franchise squads available yet"
+                    description="Squad lists will appear once players are assigned or uploaded for this IPL year."
+                />
+            ) : null}
             <div className="space-y-12 pb-20">
                 {teamKeys.filter(t => selectedTeam === 'All' || selectedTeam === t).map(teamCode => (
                     <div key={teamCode} className="bg-white rounded-3xl p-6 md:p-8 shadow-sm border border-gray-100 flex flex-col items-start">
@@ -556,40 +579,58 @@ const MatchCentrePage = () => {
     const activeSeasonId = user?.seasonId || user?.tournamentId || null;
     const [schedule, setSchedule] = useState([]);
     const [loading, setLoading] = useState(true);
+    const [loadError, setLoadError] = useState('');
     const [activeTab, setActiveTab] = useState('schedule');
     const [teamLogoMap, setTeamLogoMap] = useState({});
 
-    useEffect(() => {
-        const fetchInitialData = async () => {
-            try {
-                const [scheduleData, teamsData] = await Promise.all([
-                    getSchedule(activeSeasonId ? { seasonId: activeSeasonId } : {}),
-                    getTeams().catch(() => [])
-                ]);
-                
-                setSchedule(scheduleData);
-                
-                const logoMap = {};
-                if (teamsData && teamsData.length > 0) {
-                    teamsData.forEach(team => {
-                        if (team.logo) logoMap[team.code || team.id] = team.logo;
-                    });
-                }
-                setTeamLogoMap(logoMap);
-            } catch (error) {
-                console.error("Failed to fetch match centre data", error);
-            } finally {
-                setLoading(false);
+    const fetchInitialData = React.useCallback(async () => {
+        setLoading(true);
+        setLoadError('');
+        try {
+            const [scheduleData, teamsData] = await Promise.all([
+                retryReadOperation(() => getSchedule(activeSeasonId ? { seasonId: activeSeasonId } : {})),
+                getTeams().catch(() => [])
+            ]);
+
+            setSchedule(Array.isArray(scheduleData) ? scheduleData : []);
+
+            const logoMap = {};
+            if (teamsData && teamsData.length > 0) {
+                teamsData.forEach(team => {
+                    if (team.logo) logoMap[team.code || team.id] = team.logo;
+                });
             }
-        };
-        fetchInitialData();
+            setTeamLogoMap(logoMap);
+        } catch (error) {
+            console.error('Failed to fetch match centre data', error);
+            setLoadError(extractApiError(error, 'Failed to load match schedule.').message);
+        } finally {
+            setLoading(false);
+        }
     }, [activeSeasonId]);
+
+    useEffect(() => {
+        fetchInitialData();
+    }, [fetchInitialData]);
 
     if (loading) {
         return (
             <div className="flex flex-col items-center justify-center min-h-[60vh]">
                 <Loader2 className="w-12 h-12 text-emerald-600 animate-spin mb-4" />
                 <p className="text-gray-500 font-bold">Loading portal...</p>
+            </div>
+        );
+    }
+
+    if (loadError && schedule.length === 0) {
+        return (
+            <div className="max-w-3xl mx-auto p-6">
+                <PageErrorState
+                    title="Failed to load Match Centre"
+                    message={loadError}
+                    onRetry={fetchInitialData}
+                    retrying={loading}
+                />
             </div>
         );
     }

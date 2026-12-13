@@ -21,20 +21,15 @@ import {
     submitFormerFinalDecision,
     RtmError
 } from '../services/rtmService.js';
+import { respondWithDomainError } from '../utils/errorResponse.js';
 
 const router = express.Router();
 
 function handleError(res, err, fallback) {
-    if (
-        err instanceof RetentionError ||
-        err instanceof RtmError ||
-        err instanceof SeasonContextError ||
-        err instanceof TournamentPolicyError
-    ) {
-        return res.status(err.statusCode).json({ message: err.message });
-    }
-    console.error(fallback, err);
-    return res.status(500).json({ message: err.message || fallback });
+    return respondWithDomainError(res, err, fallback, {
+        logLabel: '[RetentionRtm Error]',
+        domainErrorClasses: [RetentionError, RtmError, SeasonContextError, TournamentPolicyError]
+    });
 }
 
 async function resolveTeamCodeForUser(seasonId, user) {

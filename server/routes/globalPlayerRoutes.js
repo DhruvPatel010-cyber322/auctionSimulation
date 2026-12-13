@@ -15,6 +15,7 @@ import {
     updateSeasonPlayerSettings,
     removeSeasonPlayerFromPool
 } from '../services/globalPlayerService.js';
+import { respondWithDomainError, sendErrorResponse } from '../utils/errorResponse.js';
 
 const router = express.Router();
 
@@ -22,27 +23,18 @@ const requireAdmin = (req, res, next) => {
     if (req.user && req.user.role === 'admin') {
         return next();
     }
-    return res.status(403).json({ message: 'Admin access required.' });
+    return sendErrorResponse(res, {
+        statusCode: 403,
+        code: 'ADMIN_ACCESS_REQUIRED',
+        message: 'Admin access required.'
+    });
 };
 
 function handleGlobalPlayerError(res, err, fallback) {
-    if (
-        err instanceof GlobalPlayerError ||
-        err instanceof SeasonContextError ||
-        err instanceof TournamentPolicyError
-    ) {
-        return res.status(err.statusCode).json({
-            message: err.message,
-            ...(err.details ? err.details : {})
-        });
-    }
-    if (err?.code === 11000) {
-        return res.status(409).json({
-            message: 'Duplicate global player identity or code already exists.'
-        });
-    }
-    console.error(fallback, err);
-    return res.status(500).json({ message: err.message || fallback });
+    return respondWithDomainError(res, err, fallback, {
+        logLabel: '[GlobalPlayer Error]',
+        domainErrorClasses: [GlobalPlayerError, SeasonContextError, TournamentPolicyError]
+    });
 }
 
 // ── Global Player Master Admin Routes ─────────────────────────────────────────

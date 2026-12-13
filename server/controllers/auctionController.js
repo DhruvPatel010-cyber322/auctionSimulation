@@ -28,16 +28,13 @@ import {
     resolveTransitionDurationSeconds,
     roundCurrency
 } from '../utils/acquisitionConfig.js';
+import { respondWithDomainError } from '../utils/errorResponse.js';
 
 function handleControllerError(res, error) {
-    if (
-        error instanceof SeasonContextError ||
-        error instanceof TournamentPolicyError ||
-        error instanceof AcquisitionError
-    ) {
-        return res.status(error.statusCode).json({ message: error.message });
-    }
-    return res.status(500).json({ message: error.message });
+    return respondWithDomainError(res, error, 'Auction operation failed. Please try again.', {
+        logLabel: '[AuctionController Error]',
+        domainErrorClasses: [SeasonContextError, TournamentPolicyError, AcquisitionError]
+    });
 }
 
 // Helper to get or create the scoped AuctionState

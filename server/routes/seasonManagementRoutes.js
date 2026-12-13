@@ -38,6 +38,7 @@ import {
     recordSeasonEndedPromptAction
 } from '../services/seasonManagementService.js';
 import { detectAutomaticIplMatchStatus, resolveStoredSeasonPhase } from '../services/seasonMatchStatusService.js';
+import { respondWithDomainError, sendErrorResponse } from '../utils/errorResponse.js';
 
 const router = express.Router();
 
@@ -45,23 +46,23 @@ const requireAdmin = (req, res, next) => {
     if (req.user && req.user.role === 'admin') {
         return next();
     }
-    return res.status(403).json({ message: 'Admin access required.' });
+    return sendErrorResponse(res, {
+        statusCode: 403,
+        code: 'ADMIN_ACCESS_REQUIRED',
+        message: 'Admin access required.'
+    });
 };
 
 function handleSeasonError(res, err, fallbackMessage) {
-    if (
-        err instanceof SeasonManagementError ||
-        err instanceof SeasonContextError ||
-        err instanceof TournamentPolicyError ||
-        err instanceof SeasonSeederError
-    ) {
-        return res.status(err.statusCode).json({
-            message: err.message,
-            ...(err.details ? err.details : {})
-        });
-    }
-    console.error(fallbackMessage, err);
-    return res.status(500).json({ message: err.message || fallbackMessage });
+    return respondWithDomainError(res, err, fallbackMessage, {
+        logLabel: '[SeasonManagement Error]',
+        domainErrorClasses: [
+            SeasonManagementError,
+            SeasonContextError,
+            TournamentPolicyError,
+            SeasonSeederError
+        ]
+    });
 }
 
 function emitSeasonScopedEvent(req, seasonId, eventName, payload) {

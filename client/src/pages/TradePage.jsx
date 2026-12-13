@@ -31,6 +31,8 @@ import {
 } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { toast } from 'react-hot-toast';
+import { PageErrorState } from '../components/FormFeedback';
+import { extractApiError, retryReadOperation } from '../utils/errorHandling';
 
 const STATUS_BADGE_MAP = {
     PENDING: 'bg-yellow-100 text-yellow-800 border-yellow-200',
@@ -148,6 +150,7 @@ const TradePage = () => {
     const [teams, setTeams] = useState([]);
     const [myTeam, setMyTeam] = useState(null);
     const [loading, setLoading] = useState(true);
+    const [loadError, setLoadError] = useState('');
     const [isTradingOpen, setIsTradingOpen] = useState(false);
     const [isReadOnly, setIsReadOnly] = useState(false);
     const [seasonStatus, setSeasonStatus] = useState('ACTIVE');
@@ -254,10 +257,13 @@ const TradePage = () => {
         const loadData = async () => {
             try {
                 setLoading(true);
-                await refreshTeamsAndProposals();
+                setLoadError('');
+                await retryReadOperation(() => refreshTeamsAndProposals());
             } catch (error) {
                 console.error('Error loading trade data:', error);
-                toast.error('Failed to load trade data');
+                const msg = extractApiError(error, 'Failed to load trade data').message;
+                setLoadError(msg);
+                toast.error(msg);
             } finally {
                 setLoading(false);
             }
@@ -485,6 +491,28 @@ const TradePage = () => {
 
     if (loading) {
         return <div className="p-10 text-center text-gray-400 font-bold animate-pulse">Loading Trade System...</div>;
+    }
+
+    if (loadError && teams.length === 0) {
+        return (
+            <div className="max-w-3xl mx-auto p-6">
+                <PageErrorState
+                    title="Failed to load Trade Center"
+                    message={loadError}
+                    onRetry={async () => {
+                        setLoading(true);
+                        setLoadError('');
+                        try {
+                            await refreshTeamsAndProposals();
+                        } catch (err) {
+                            setLoadError(extractApiError(err, 'Failed to load trade data').message);
+                        } finally {
+                            setLoading(false);
+                        }
+                    }}
+                />
+            </div>
+        );
     }
 
     if (!myTeam || user?.role === 'admin') {

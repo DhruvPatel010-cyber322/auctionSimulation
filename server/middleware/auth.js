@@ -1,5 +1,6 @@
 import jwt from 'jsonwebtoken';
 import Team from '../models/Team.js';
+import { sendErrorResponse } from '../utils/errorResponse.js';
 
 export const protect = async (req, res, next) => {
   let token;
@@ -27,10 +28,11 @@ export const protect = async (req, res, next) => {
 
       // Reject obsolete password-based legacy team tokens that lack an authenticated userId
       if (!decoded.userId) {
-        return res.status(401).json({
-          message: 'Legacy team-password sessions are no longer supported. Please sign in with your account.',
+        return sendErrorResponse(res, {
+          statusCode: 401,
           code: 'LEGACY_TOKEN_RETIRED',
-          forceLogout: true
+          message: 'Legacy team-password sessions are no longer supported. Please sign in with your account.',
+          extra: { forceLogout: true }
         });
       }
 
@@ -75,14 +77,21 @@ export const protect = async (req, res, next) => {
 
       if (!team) {
         console.error(`[Protect] Team not found for code: ${normalizedCode}`);
-        return res.status(401).json({ message: 'Team not found', forceLogout: true });
+        return sendErrorResponse(res, {
+          statusCode: 401,
+          code: 'TEAM_NOT_FOUND',
+          message: 'Team not found',
+          extra: { forceLogout: true }
+        });
       }
 
       // Legacy: validate sessionId against DB
       if (team.activeSessionId !== decoded.sessionId) {
-        return res.status(401).json({
+        return sendErrorResponse(res, {
+          statusCode: 401,
+          code: 'SESSION_SUPERSEDED',
           message: 'Session invalid. You have been logged out from another location.',
-          forceLogout: true
+          extra: { forceLogout: true }
         });
       }
 
@@ -101,15 +110,22 @@ export const protect = async (req, res, next) => {
     } catch (error) {
       console.error('Token Failed:', error.message);
       const isExpired = error?.name === 'TokenExpiredError';
-      res.status(401).json({
-        message: isExpired ? 'Session expired. Please sign in again.' : 'Not authorized, token failed',
+      return sendErrorResponse(res, {
+        statusCode: 401,
         code: isExpired ? 'TOKEN_EXPIRED' : 'INVALID_TOKEN',
-        expired: isExpired,
-        forceLogout: true
+        message: isExpired ? 'Session expired. Please sign in again.' : 'Not authorized, token failed',
+        extra: {
+          expired: isExpired,
+          forceLogout: true
+        }
       });
     }
   } else {
-    res.status(401).json({ message: 'Not authorized, no token' });
+    return sendErrorResponse(res, {
+      statusCode: 401,
+      code: 'AUTH_TOKEN_MISSING',
+      message: 'Not authorized, no token'
+    });
   }
 };
 
@@ -117,6 +133,10 @@ export const adminOnly = (req, res, next) => {
   if (req.user && req.user.role === 'admin') {
     next();
   } else {
-    res.status(403).json({ message: 'Admin access required' });
+    return sendErrorResponse(res, {
+      statusCode: 403,
+      code: 'ADMIN_ACCESS_REQUIRED',
+      message: 'Admin access required'
+    });
   }
 };

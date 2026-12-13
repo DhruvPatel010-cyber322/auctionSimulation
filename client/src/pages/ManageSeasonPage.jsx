@@ -250,12 +250,21 @@ const ManageSeasonPage = () => {
                 title="Season workspace unavailable"
                 description={error || 'The requested season could not be found.'}
                 action={
-                    <Link
-                        to="/admin/tournaments"
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#059669] text-white text-sm font-medium"
-                    >
-                        <ArrowLeft size={14} /> Back to Tournaments
-                    </Link>
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                        <button
+                            type="button"
+                            onClick={loadWorkspace}
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-white border border-[#E2E8F0] hover:bg-[#F8FAFC] text-[#111827] text-sm font-medium"
+                        >
+                            <RefreshCw size={14} /> Retry
+                        </button>
+                        <Link
+                            to="/admin/tournaments"
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#059669] text-white text-sm font-medium"
+                        >
+                            <ArrowLeft size={14} /> Back to Tournaments
+                        </Link>
+                    </div>
                 }
             />
         );

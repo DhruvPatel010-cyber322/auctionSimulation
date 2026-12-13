@@ -4,6 +4,7 @@ import { TOURNAMENT_OPERATIONS, TournamentPolicyError } from '../utils/tournamen
 import { getFixturesForSeason } from '../services/scheduleService.js';
 import { parseFlexibleScheduleTimestamp } from '../services/scheduleImportHelper.js';
 import { resolveTeamLogo } from '../data/teams.js';
+import { respondWithDomainError } from '../utils/errorResponse.js';
 
 /**
  * Builds a full per-player breakdown for every player in the squad.
@@ -242,10 +243,9 @@ export const getPointsTable = async (req, res) => {
         });
 
     } catch (error) {
-        if (error instanceof SeasonContextError || error instanceof TournamentPolicyError) {
-            return res.status(error.statusCode).json({ message: error.message });
-        }
-        console.error("Get Points Table Error:", error);
-        res.status(500).json({ message: 'Failed to fetch points table' });
+        return respondWithDomainError(res, error, 'Failed to fetch points table.', {
+            logLabel: '[GetPointsTable Error]',
+            domainErrorClasses: [SeasonContextError, TournamentPolicyError]
+        });
     }
 };

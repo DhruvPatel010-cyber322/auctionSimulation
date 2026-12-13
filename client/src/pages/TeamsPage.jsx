@@ -10,6 +10,9 @@ import { PLAYER_SETS } from '../constants/playerSets'; // Optional if needed for
 
 import { API_BASE_URL as API_URL } from '../config';
 import TeamLogo from '../components/TeamLogo';
+import { PageErrorState } from '../components/FormFeedback';
+import EmptyState from '../components/admin/EmptyState';
+import { extractApiError, retryReadOperation } from '../utils/errorHandling';
 
 
 const TeamsPage = () => {
@@ -17,49 +20,62 @@ const TeamsPage = () => {
     const { user } = useAuth();
     const [teams, setTeams] = useState([]);
     const [loading, setLoading] = useState(true);
+    const [loadError, setLoadError] = useState('');
+    const [squadError, setSquadError] = useState('');
     const [selectedTeam, setSelectedTeam] = useState(null);
     const scrollRef = useRef(null);
 
-    // Fetch Logic
-    useEffect(() => {
-        const fetchTeams = async () => {
-            try {
-                let data = [];
-                // V2: Check if user is in a season session (or admin inspecting a selected season)
-                const seasonId = user?.seasonId || user?.tournamentId || (
-                    user?.role === 'admin' ? sessionStorage.getItem('admin_selected_season_id') : null
-                );
-                const token = localStorage.getItem('token');
+    const fetchTeams = React.useCallback(async () => {
+        setLoading(true);
+        setLoadError('');
+        try {
+            let data = [];
+            // V2: Check if user is in a season session (or admin inspecting a selected season)
+            const seasonId = user?.seasonId || user?.tournamentId || (
+                user?.role === 'admin' ? sessionStorage.getItem('admin_selected_season_id') : null
+            );
+            const token = localStorage.getItem('token');
 
-                if (seasonId && token) {
+            if (seasonId && token) {
+                data = await retryReadOperation(async () => {
                     const res = await fetch(`${API_URL}/api/v2/auth/seasons/${seasonId}/teams`, {
                         headers: { 'Authorization': `Bearer ${token}` }
                     });
-                    const resData = await res.json();
-                    data = resData.teams || [];
-                } else {
-                    // Legacy Fallback
-                    data = await getTeams();
-                }
-
-                setTeams(data);
-
-                // Default Selection: Logged In User's Team
-                if (user?.code) {
-                    const targetCode = String(user.code).toUpperCase();
-                    const myTeam = data.find(t => String(t.code || t.id || '').toUpperCase() === targetCode);
-                    if (myTeam) setSelectedTeam(myTeam);
-                    else if (data.length > 0) setSelectedTeam(data[0]);
-                } else if (data.length > 0) {
-                    setSelectedTeam(data[0]);
-                }
-
-                setLoading(false);
-            } catch (err) {
-                console.error("Failed to fetch teams", err);
-                setLoading(false);
+                    const resData = await res.json().catch(() => ({}));
+                    if (!res.ok) {
+                        const err = new Error(resData?.message || 'Failed to load season teams.');
+                        err.response = { status: res.status, data: resData };
+                        throw err;
+                    }
+                    return resData.teams || [];
+                });
+            } else {
+                // Legacy Fallback
+                data = await retryReadOperation(() => getTeams());
             }
-        };
+
+            setTeams(data);
+
+            // Default Selection: Logged In User's Team
+            const myCode = user?.code || user?.teamCode;
+            if (myCode) {
+                const targetCode = String(myCode).toUpperCase();
+                const myTeam = data.find(t => String(t.code || t.id || '').toUpperCase() === targetCode);
+                if (myTeam) setSelectedTeam(myTeam);
+                else if (data.length > 0) setSelectedTeam(data[0]);
+            } else if (data.length > 0) {
+                setSelectedTeam(data[0]);
+            }
+        } catch (err) {
+            console.error('Failed to fetch teams', err);
+            setLoadError(extractApiError(err, 'Failed to load teams. Please retry.').message);
+        } finally {
+            setLoading(false);
+        }
+    }, [user?.seasonId, user?.tournamentId, user?.role, user?.code, user?.teamCode]);
+
+    // Fetch Logic
+    useEffect(() => {
         fetchTeams();
 
         // Socket Logic (Keep consistent with previous implementation)
@@ -183,13 +199,17 @@ const TeamsPage = () => {
         if (selectedTeam.playersBought && selectedTeam.playersBought.length > 0 && typeof selectedTeam.playersBought[0] === 'object') return;
 
         const fetchSquad = async () => {
+            setSquadError('');
             try {
                 const res = await fetch(
                     `${API_URL}/api/v2/auth/seasons/${seasonId}/teams/${teamCode}/squad`,
                     { headers: { 'Authorization': `Bearer ${token}` } }
                 );
-                if (!res.ok) return;
-                const data = await res.json();
+                const data = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    setSquadError(data?.message || 'Unable to load squad details for this team.');
+                    return;
+                }
                 // Merge populated players into selectedTeam
                 setSelectedTeam(prev => {
                     if (!prev) return prev;
@@ -199,6 +219,7 @@ const TeamsPage = () => {
                 });
             } catch (e) {
                 console.error('Failed to fetch squad for team:', teamCode, e);
+                setSquadError('Network error while loading squad details.');
             }
         };
         fetchSquad();
@@ -376,6 +397,14 @@ const TeamsPage = () => {
                         </div>
 
                         {/* Player Categories Below */}
+                        {squadError && (
+                            <PageErrorState
+                                className="mt-6"
+                                title="Could not load full squad"
+                                message={squadError}
+                                onRetry={() => setSelectedTeam((prev) => (prev ? { ...prev } : prev))}
+                            />
+                        )}
                         <div className="mt-8 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-6">
                             {['Batsman', 'Wicket Keeper', 'All Rounder', 'Bowler'].map(category => {
                                 const players = groupedPlayers[category] || [];
@@ -418,6 +447,21 @@ const TeamsPage = () => {
                         </div>
                     </div>
                 </div>
+            ) : loadError ? (
+                <div className="max-w-2xl mx-auto w-full my-8">
+                    <PageErrorState
+                        title="Could not load teams"
+                        message={loadError}
+                        onRetry={fetchTeams}
+                        retrying={loading}
+                    />
+                </div>
+            ) : teams.length === 0 ? (
+                <EmptyState
+                    icon={Trophy}
+                    title="No teams found"
+                    description="No franchises are registered for this season yet."
+                />
             ) : (
                 <div className="flex-1 flex flex-col items-center justify-center text-gray-400">
                     <Trophy size={48} className="mb-4 opacity-20" />

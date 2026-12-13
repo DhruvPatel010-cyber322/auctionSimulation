@@ -7,6 +7,9 @@ import {
     removeRetentionPlayer
 } from '../services/api';
 import { decodeJwtPayload } from '../utils/jwt';
+import { PageErrorState } from '../components/FormFeedback';
+import { extractApiError, retryReadOperation } from '../utils/errorHandling';
+import notify from '../utils/notify';
 
 function decodeSeasonId() {
     const token = localStorage.getItem('token');
@@ -33,10 +36,10 @@ const RetentionPage = () => {
         setLoading(true);
         setError('');
         try {
-            const data = await getMyTeamRetention(seasonId);
+            const data = await retryReadOperation(() => getMyTeamRetention(seasonId));
             setState(data);
         } catch (err) {
-            setError(err.response?.data?.message || err.message || 'Failed to load retention state.');
+            setError(extractApiError(err, 'Failed to load retention state.').message);
         } finally {
             setLoading(false);
         }
@@ -70,9 +73,12 @@ const RetentionPage = () => {
         try {
             await selectRetentionPlayer(seasonId, seasonPlayerId);
             setSuccessMsg('Player retained successfully.');
+            notify.success('Player retained successfully.');
             await loadRetention();
         } catch (err) {
-            setError(err.response?.data?.message || err.message || 'Failed to retain player.');
+            const msg = extractApiError(err, 'Failed to retain player.').message;
+            setError(msg);
+            notify.error(msg);
         } finally {
             setBusyId(null);
         }
@@ -85,9 +91,12 @@ const RetentionPage = () => {
         try {
             await removeRetentionPlayer(seasonId, seasonPlayerId);
             setSuccessMsg('Player removed from retention list.');
+            notify.success('Player removed from retention list.');
             await loadRetention();
         } catch (err) {
-            setError(err.response?.data?.message || err.message || 'Failed to remove player.');
+            const msg = extractApiError(err, 'Failed to remove player.').message;
+            setError(msg);
+            notify.error(msg);
         } finally {
             setBusyId(null);
         }
@@ -100,13 +109,12 @@ const RetentionPage = () => {
     if (!state) {
         return (
             <div className="max-w-3xl mx-auto p-6">
-                <div className="bg-amber-50 border border-amber-200 rounded-2xl p-6 text-amber-800 flex items-center gap-3">
-                    <AlertTriangle size={22} className="shrink-0" />
-                    <div>
-                        <h2 className="font-bold">Retention Not Available</h2>
-                        <p className="text-sm">{error || 'This tournament does not use Season 2+ retention.'}</p>
-                    </div>
-                </div>
+                <PageErrorState
+                    title="Retention Not Available"
+                    message={error || 'This tournament does not use Season 2+ retention.'}
+                    onRetry={seasonId ? loadRetention : null}
+                    retrying={loading}
+                />
             </div>
         );
     }

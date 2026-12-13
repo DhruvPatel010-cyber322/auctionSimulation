@@ -9,6 +9,7 @@ import {
     getAvailableScheduleYears,
     adminPreviewOrImportIplSchedule
 } from '../services/scheduleService.js';
+import { respondWithDomainError, sendErrorResponse } from '../utils/errorResponse.js';
 
 const router = express.Router();
 const scheduleJsonParser = express.json({ limit: '5mb' });
@@ -22,11 +23,10 @@ router.get('/', async (req, res) => {
         });
         res.json(formatted);
     } catch (error) {
-        if (error instanceof SeasonContextError) {
-            return res.status(error.statusCode).json({ message: error.message });
-        }
-        console.error('Error fetching schedule:', error);
-        res.status(500).json({ message: 'Failed to fetch schedule from DB' });
+        return respondWithDomainError(res, error, 'Failed to fetch schedule from DB.', {
+            logLabel: '[ScheduleFetch Error]',
+            domainErrorClasses: [SeasonContextError]
+        });
     }
 });
 
@@ -36,8 +36,9 @@ router.get('/years', async (req, res) => {
         const years = await getAvailableScheduleYears();
         res.json({ success: true, years });
     } catch (error) {
-        console.error('Error fetching available schedule years:', error);
-        res.status(500).json({ message: 'Failed to fetch available schedule years' });
+        return respondWithDomainError(res, error, 'Failed to fetch available schedule years.', {
+            logLabel: '[ScheduleYears Error]'
+        });
     }
 });
 
@@ -46,7 +47,12 @@ router.post('/admin/preview', scheduleJsonParser, protect, adminOnly, async (req
     try {
         const { jsonPayload, targetYear, seasonId } = req.body || {};
         if (jsonPayload === undefined || jsonPayload === null || jsonPayload === '') {
-            return res.status(400).json({ message: 'Schedule JSON payload is required.' });
+            return sendErrorResponse(res, {
+                statusCode: 400,
+                code: 'SCHEDULE_PAYLOAD_REQUIRED',
+                message: 'Schedule JSON payload is required.',
+                fieldErrors: { jsonPayload: 'Select a valid IPL schedule JSON file.' }
+            });
         }
         const result = await adminPreviewOrImportIplSchedule({
             jsonPayload,
@@ -56,14 +62,10 @@ router.post('/admin/preview', scheduleJsonParser, protect, adminOnly, async (req
         });
         res.json(result);
     } catch (error) {
-        if (error instanceof ScheduleImportError || error instanceof SeasonContextError) {
-            return res.status(error.statusCode).json({
-                message: error.message,
-                ...(error.details ? { details: error.details } : {})
-            });
-        }
-        console.error('Schedule preview error:', error);
-        res.status(500).json({ message: error.message || 'Failed to validate schedule JSON.' });
+        return respondWithDomainError(res, error, 'Failed to validate schedule JSON.', {
+            logLabel: '[SchedulePreview Error]',
+            domainErrorClasses: [ScheduleImportError, SeasonContextError]
+        });
     }
 });
 
@@ -72,7 +74,12 @@ router.post('/admin/import', scheduleJsonParser, protect, adminOnly, async (req,
     try {
         const { jsonPayload, targetYear, seasonId } = req.body || {};
         if (jsonPayload === undefined || jsonPayload === null || jsonPayload === '') {
-            return res.status(400).json({ message: 'Schedule JSON payload is required.' });
+            return sendErrorResponse(res, {
+                statusCode: 400,
+                code: 'SCHEDULE_PAYLOAD_REQUIRED',
+                message: 'Schedule JSON payload is required.',
+                fieldErrors: { jsonPayload: 'Select a valid IPL schedule JSON file.' }
+            });
         }
         const result = await adminPreviewOrImportIplSchedule({
             jsonPayload,
@@ -82,14 +89,10 @@ router.post('/admin/import', scheduleJsonParser, protect, adminOnly, async (req,
         });
         res.json(result);
     } catch (error) {
-        if (error instanceof ScheduleImportError || error instanceof SeasonContextError) {
-            return res.status(error.statusCode).json({
-                message: error.message,
-                ...(error.details ? { details: error.details } : {})
-            });
-        }
-        console.error('Schedule import error:', error);
-        res.status(500).json({ message: error.message || 'Failed to import schedule JSON.' });
+        return respondWithDomainError(res, error, 'Failed to import schedule JSON.', {
+            logLabel: '[ScheduleImport Error]',
+            domainErrorClasses: [ScheduleImportError, SeasonContextError]
+        });
     }
 });
 
@@ -99,11 +102,10 @@ router.get('/season/:seasonId', protect, async (req, res) => {
         const payload = await getSeasonScopedSchedule(req.params.seasonId, req.user);
         res.json(payload);
     } catch (error) {
-        if (error instanceof SeasonContextError) {
-            return res.status(error.statusCode).json({ message: error.message });
-        }
-        console.error('Error fetching season-scoped schedule:', error);
-        res.status(500).json({ message: 'Failed to fetch season schedule from DB' });
+        return respondWithDomainError(res, error, 'Failed to fetch season schedule from DB.', {
+            logLabel: '[SeasonSchedule Error]',
+            domainErrorClasses: [SeasonContextError]
+        });
     }
 });
 
@@ -113,8 +115,9 @@ router.get('/squads', async (req, res) => {
         const grouped = await getRealWorldSquadsGrouped();
         res.json(grouped);
     } catch (error) {
-        console.error('Error fetching real IPL squads:', error);
-        res.status(500).json({ message: 'Failed to fetch squads from DB' });
+        return respondWithDomainError(res, error, 'Failed to fetch squads from DB.', {
+            logLabel: '[RealSquads Error]'
+        });
     }
 });
 
@@ -124,11 +127,10 @@ router.get('/season/:seasonId/squads', protect, async (req, res) => {
         const grouped = await getRealWorldSquadsGrouped({ seasonId: req.params.seasonId });
         res.json(grouped);
     } catch (error) {
-        if (error instanceof SeasonContextError) {
-            return res.status(error.statusCode).json({ message: error.message });
-        }
-        console.error('Error fetching season real squads:', error);
-        res.status(500).json({ message: 'Failed to fetch season squads from DB' });
+        return respondWithDomainError(res, error, 'Failed to fetch season squads from DB.', {
+            logLabel: '[SeasonRealSquads Error]',
+            domainErrorClasses: [SeasonContextError]
+        });
     }
 });
 

@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronUp, RefreshCw, Zap, Activity, Trophy, User } from 'lucide-react';
 import { fetchAllPastMatches, fetchLivePoints, fetchAllPlayersWithPoints, fetchCapStats } from '../services/fantasyApi';
+import { PageErrorState } from '../components/FormFeedback';
+import EmptyState from '../components/admin/EmptyState';
+import { extractApiError, retryReadOperation } from '../utils/errorHandling';
 
 // ─── helpers ────────────────────────────────────────────────────────────────
 const fmt = (v) => (v == null ? '—' : v);
@@ -40,6 +43,7 @@ export default function PlayerPointsPage() {
     // all-players tab
     const [allPlayers, setAllPlayers]       = useState([]);
     const [loadingPlayers, setLoadingPlayers] = useState(true);
+    const [playersError, setPlayersError]   = useState('');
 
     // ui
     const [tab, setTab]                     = useState('match');  // 'match' | 'total' | 'orange' | 'purple'
@@ -50,6 +54,7 @@ export default function PlayerPointsPage() {
     // caps tab
     const [capStats, setCapStats]           = useState(null);
     const [loadingCaps, setLoadingCaps]     = useState(false);
+    const [capsError, setCapsError]         = useState('');
 
     // ── matchId → sequential number map ─────────────────────────────────────
     const matchNumMap = useMemo(() => {
@@ -83,22 +88,40 @@ export default function PlayerPointsPage() {
     useEffect(() => { if (selMatch) loadMatchPoints(selMatch); }, [selMatch, loadMatchPoints]);
 
     // ── load all players ─────────────────────────────────────────────────────
-    useEffect(() => {
-        fetchAllPlayersWithPoints().then(setAllPlayers).catch(() => {}).finally(() => setLoadingPlayers(false));
+    const loadAllPlayers = useCallback(() => {
+        setLoadingPlayers(true);
+        setPlayersError('');
+        retryReadOperation(() => fetchAllPlayersWithPoints())
+            .then((data) => setAllPlayers(Array.isArray(data) ? data : []))
+            .catch((err) => {
+                setPlayersError(extractApiError(err, 'Failed to load player points leaderboard.').message);
+            })
+            .finally(() => setLoadingPlayers(false));
     }, []);
 
     useEffect(() => {
-        if ((tab === 'orange' || tab === 'purple') && !capStats) {
-            setLoadingCaps(true);
-            fetchCapStats().then(data => {
+        loadAllPlayers();
+    }, [loadAllPlayers]);
+
+    const loadCaps = useCallback(() => {
+        setLoadingCaps(true);
+        setCapsError('');
+        retryReadOperation(() => fetchCapStats())
+            .then((data) => {
                 setCapStats(data);
-                setLoadingCaps(false);
-            }).catch(e => {
+            })
+            .catch((e) => {
                 console.error(e);
-                setLoadingCaps(false);
-            });
+                setCapsError(extractApiError(e, 'Failed to load Orange & Purple cap stats.').message);
+            })
+            .finally(() => setLoadingCaps(false));
+    }, []);
+
+    useEffect(() => {
+        if ((tab === 'orange' || tab === 'purple') && !capStats && !capsError) {
+            loadCaps();
         }
-    }, [tab, capStats]);
+    }, [tab, capStats, capsError, loadCaps]);
 
     // ── selected match meta ──────────────────────────────────────────────────
     const selMatchMeta = useMemo(() => matches.find(m => String(m.match_id) === String(selMatch)), [matches, selMatch]);
@@ -348,8 +371,24 @@ export default function PlayerPointsPage() {
                 </div>
 
                 {loadingPlayers && <div className="ppg-loading"><div className="ppg-spin" /><span>Loading players…</span></div>}
+                {!loadingPlayers && playersError && (
+                    <PageErrorState
+                        className="mb-4"
+                        title="Could not load cumulative player points"
+                        message={playersError}
+                        onRetry={loadAllPlayers}
+                        retrying={loadingPlayers}
+                    />
+                )}
+                {!loadingPlayers && !playersError && sortedPlayers.length === 0 && (
+                    <EmptyState
+                        icon={User}
+                        title="No player points recorded yet"
+                        description="Cumulative batting, bowling, and fielding points will appear once matches begin."
+                    />
+                )}
 
-                {!loadingPlayers && (<>
+                {!loadingPlayers && !playersError && sortedPlayers.length > 0 && (<>
                     <div className="ppg-thead2">
                         <span>#</span><span>Player</span><span>Auction Team</span><span>Role</span>
                         <span style={{textAlign:'center'}}>Bat</span>
@@ -433,7 +472,23 @@ export default function PlayerPointsPage() {
             {/* ── ORANGE / PURPLE CAP TABS ────────────────────────────────── */}
             {(tab === 'orange' || tab === 'purple') && (<>
                 {loadingCaps && <div className="ppg-loading"><div className="ppg-spin" /><span>Fetching live stats…</span></div>}
-                {!loadingCaps && capStats && (<>
+                {!loadingCaps && capsError && (
+                    <PageErrorState
+                        className="mb-4"
+                        title={`Could not load ${tab === 'orange' ? 'Orange Cap' : 'Purple Cap'} standings`}
+                        message={capsError}
+                        onRetry={loadCaps}
+                        retrying={loadingCaps}
+                    />
+                )}
+                {!loadingCaps && !capsError && !capStats && (
+                    <EmptyState
+                        icon={Trophy}
+                        title="No cap race data available yet"
+                        description="Live Orange Cap and Purple Cap standings will appear once match statistics are synced."
+                    />
+                )}
+                {!loadingCaps && !capsError && capStats && (<>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
                         <h2 style={{ margin: 0, fontSize: '1rem', fontWeight: 900, color: '#1e293b' }}>
                             {tab === 'orange' ? 'Orange Cap Standings' : 'Purple Cap Standings'}

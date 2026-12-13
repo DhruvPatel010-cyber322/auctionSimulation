@@ -25,6 +25,10 @@ import {
 import { getSeasonPhaseMeta, formatDisplayDate } from '../utils/seasonStatus';
 import { useAuth } from '../context/AuthContext';
 import SeasonEndedModal from '../components/SeasonEndedModal';
+import ConfirmDialog from '../components/admin/ConfirmDialog';
+import { PageErrorState } from '../components/FormFeedback';
+import { extractApiError, retryReadOperation } from '../utils/errorHandling';
+import notify from '../utils/notify';
 
 const TournamentSelectPage = () => {
     const navigate = useNavigate();
@@ -53,6 +57,8 @@ const TournamentSelectPage = () => {
     const [createDescription, setCreateDescription] = useState('');
     const [createMode, setCreateMode] = useState('USER_CHOICE');
     const [creating, setCreating] = useState(false);
+    const [confirmDeleteSeasonId, setConfirmDeleteSeasonId] = useState(null);
+    const [deletingSeason, setDeletingSeason] = useState(false);
 
     const loadData = useCallback(async () => {
         const token = localStorage.getItem('token');
@@ -71,7 +77,7 @@ const TournamentSelectPage = () => {
             if (routeParentId) {
                 // Step 2: Fetch ONLY seasons under this selected Parent Tournament
                 const [seasonsRes, userRes] = await Promise.all([
-                    getUserTournamentSeasons(routeParentId, false),
+                    retryReadOperation(() => getUserTournamentSeasons(routeParentId, false)),
                     userPromise
                 ]);
                 setSelectedParent(seasonsRes?.tournament || null);
@@ -97,7 +103,7 @@ const TournamentSelectPage = () => {
             } else {
                 // Step 1: Fetch authorized Parent Tournaments
                 const [parentsRes, userRes] = await Promise.all([
-                    getUserParentTournaments(false),
+                    retryReadOperation(() => getUserParentTournaments(false)),
                     userPromise
                 ]);
                 setSelectedParent(null);
@@ -113,7 +119,8 @@ const TournamentSelectPage = () => {
             }
         } catch (err) {
             console.error('Failed to load tournament/season explorer data', err);
-            setError(err.response?.data?.message || 'Failed to load tournaments.');
+            const parsed = extractApiError(err, 'Failed to load tournaments.');
+            setError(parsed.message);
         } finally {
             setLoading(false);
         }
@@ -228,6 +235,10 @@ const TournamentSelectPage = () => {
 
     const handleCreateParentTournament = async (e) => {
         e.preventDefault();
+        if (!createName.trim()) {
+            setError('Tournament name is required.');
+            return;
+        }
         setCreating(true);
         setError('');
 
@@ -241,28 +252,35 @@ const TournamentSelectPage = () => {
             setCreateName('');
             setCreateDescription('');
             setCreateMode('USER_CHOICE');
+            notify.success('Parent tournament created.');
             await loadData();
             if (res?.tournament?._id) {
                 navigate(`/admin/tournaments/${res.tournament._id}/seasons`);
             }
         } catch (err) {
-            setError(err.response?.data?.message || 'Failed to create parent tournament');
+            setError(extractApiError(err, 'Failed to create parent tournament').message);
         } finally {
             setCreating(false);
         }
     };
 
-    const handleDeleteSeason = async (e, seasonId) => {
+    const handleDeleteSeason = (e, seasonId) => {
         e.stopPropagation();
-        if (!window.confirm('Are you sure you want to delete this season? Only its isolated records will be deleted.')) {
-            return;
-        }
+        setConfirmDeleteSeasonId(seasonId);
+    };
 
+    const confirmSeasonDeletion = async () => {
+        if (!confirmDeleteSeasonId || deletingSeason) return;
+        setDeletingSeason(true);
         try {
-            await deleteAdminSeason(seasonId);
-            setSeasons(prev => prev.filter(s => s._id !== seasonId));
+            await deleteAdminSeason(confirmDeleteSeasonId);
+            setSeasons(prev => prev.filter(s => s._id !== confirmDeleteSeasonId));
+            notify.success('Season deleted successfully.');
+            setConfirmDeleteSeasonId(null);
         } catch (err) {
-            alert(err.response?.data?.message || 'Failed to delete season');
+            notify.error(extractApiError(err, 'Failed to delete season').message);
+        } finally {
+            setDeletingSeason(false);
         }
     };
 
@@ -331,9 +349,13 @@ const TournamentSelectPage = () => {
                 </div>
 
                 {error && !selectedSeason && (
-                    <div className="mb-4 p-3 bg-red-50 text-red-600 font-bold text-sm text-center rounded-xl border border-red-100">
-                        {error}
-                    </div>
+                    <PageErrorState
+                        className="mb-5"
+                        title="Could not load tournaments"
+                        message={error}
+                        onRetry={loadData}
+                        retrying={loading}
+                    />
                 )}
 
                 {selectedSeason ? (
@@ -588,6 +610,17 @@ const TournamentSelectPage = () => {
                     </div>
                 </div>
             )}
+
+            <ConfirmDialog
+                open={Boolean(confirmDeleteSeasonId)}
+                title="Delete Season"
+                description="Only this child season's isolated records will be permanently removed. Historical data in other seasons and parent tournament settings will remain untouched. This cannot be undone."
+                confirmLabel="Delete Season"
+                variant="danger"
+                loading={deletingSeason}
+                onConfirm={confirmSeasonDeletion}
+                onCancel={() => !deletingSeason && setConfirmDeleteSeasonId(null)}
+            />
 
             {endedPopupData && (
                 <SeasonEndedModal

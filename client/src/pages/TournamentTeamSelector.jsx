@@ -5,6 +5,9 @@ import { Shield, ArrowRight, Trophy, User, Check, X as XIcon, Edit2, Eye, Lock }
 import TeamSelector from '../components/TeamSelector';
 import SeasonEndedModal from '../components/SeasonEndedModal';
 import { getSeasonEntryStatus, enterHistoricalSeason } from '../services/api';
+import { PageErrorState } from '../components/FormFeedback';
+import { extractApiError } from '../utils/errorHandling';
+import notify from '../utils/notify';
 
 import { API_BASE_URL as API_URL } from '../config';
 
@@ -15,6 +18,7 @@ const TournamentTeamSelector = () => {
     const { refreshUser } = useAuth();
     const bottomRef = React.useRef(null);
     const [teams, setTeams] = useState([]);
+    const [initialLoading, setInitialLoading] = useState(true);
     const [selectedTeam, setSelectedTeam] = useState(null);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState('');
@@ -67,62 +71,67 @@ const TournamentTeamSelector = () => {
         return () => clearInterval(interval);
     }, [assignmentPending, isAdmin, selectionMode, tournamentId]);
 
-    useEffect(() => {
-        const fetchTeams = async () => {
-            const firebaseToken = localStorage.getItem('token');
-            if (!firebaseToken) {
-                navigate('/email-login');
-                return;
+    const fetchTeams = React.useCallback(async () => {
+        const firebaseToken = localStorage.getItem('token');
+        if (!firebaseToken) {
+            navigate('/email-login');
+            return;
+        }
+
+        setInitialLoading(true);
+        setError('');
+        try {
+            // Fetch teams specific to this season with "isTaken" status
+            const res = await fetch(`${API_URL}/api/v2/auth/seasons/${tournamentId}/teams`, {
+                headers: { 'Authorization': `Bearer ${firebaseToken}` }
+            });
+            const data = await res.json().catch(() => null);
+
+            if (!res.ok) {
+                throw new Error(data?.message || `Failed to load team availability (${res.status})`);
+            }
+            if (!Array.isArray(data?.teams)) {
+                throw new Error('Invalid team list response from server');
             }
 
+            if (data.startDashboard && data.myTeamCode) {
+                // Auto-redirect if they already have a team and it's their turn (or just auto-login)
+                setMyAssignedTeam(data.teams.find(t => t.id.toLowerCase() === data.myTeamCode.toLowerCase()));
+            }
+
+            setTeams(data.teams);
+            setSelectionMode(data.selectionMode || 'USER_CHOICE');
+            setIsAdmin(!!data.isAdmin);
+            setJoinedUsers(data.joinedUsers || []);
+
+            // If Admin Assign mode and I don't have a team, show pending
+            if (data.selectionMode === 'ADMIN_ASSIGN' && !data.myTeamCode && !data.isAdmin) {
+                setAssignmentPending(true);
+            }
+
+            // Check season lifecycle / first-time Season Ended popup state
             try {
-                // Fetch teams specific to this season with "isTaken" status
-                const res = await fetch(`${API_URL}/api/v2/auth/seasons/${tournamentId}/teams`, {
-                    headers: { 'Authorization': `Bearer ${firebaseToken}` }
-                });
-                const data = await res.json().catch(() => null);
-
-                if (!res.ok) {
-                    throw new Error(data?.message || `Failed to load team availability (${res.status})`);
+                const statusRes = await getSeasonEntryStatus(tournamentId);
+                setEntryStatus(statusRes);
+                if (statusRes?.shouldShowEndedPopup) {
+                    setEndedPopupOpen(true);
                 }
-                if (!Array.isArray(data?.teams)) {
-                    throw new Error('Invalid team list response from server');
+            } catch (statusErr) {
+                if (statusErr.response?.status === 403) {
+                    setError(statusErr.response?.data?.message || 'Not authorized for this tournament.');
                 }
-
-                if (data.startDashboard && data.myTeamCode) {
-                    // Auto-redirect if they already have a team and it's their turn (or just auto-login)
-                    setMyAssignedTeam(data.teams.find(t => t.id.toLowerCase() === data.myTeamCode.toLowerCase()));
-                }
-
-                setTeams(data.teams);
-                setSelectionMode(data.selectionMode || 'USER_CHOICE');
-                setIsAdmin(!!data.isAdmin);
-                setJoinedUsers(data.joinedUsers || []);
-
-                // If Admin Assign mode and I don't have a team, show pending
-                if (data.selectionMode === 'ADMIN_ASSIGN' && !data.myTeamCode && !data.isAdmin) {
-                    setAssignmentPending(true);
-                }
-
-                // Check season lifecycle / first-time Season Ended popup state
-                try {
-                    const statusRes = await getSeasonEntryStatus(tournamentId);
-                    setEntryStatus(statusRes);
-                    if (statusRes?.shouldShowEndedPopup) {
-                        setEndedPopupOpen(true);
-                    }
-                } catch (statusErr) {
-                    if (statusErr.response?.status === 403) {
-                        setError(statusErr.response?.data?.message || 'Not authorized for this tournament.');
-                    }
-                }
-            } catch (err) {
-                console.error(err);
-                setError(err.message || 'Failed to load team availability');
             }
-        };
-        fetchTeams();
+        } catch (err) {
+            console.error(err);
+            setError(extractApiError(err, 'Failed to load team availability').message);
+        } finally {
+            setInitialLoading(false);
+        }
     }, [tournamentId, navigate]);
+
+    useEffect(() => {
+        fetchTeams();
+    }, [fetchTeams]);
 
     // Standard User Selection
     const handleTeamSelect = async (manualTeamId = null, isAuto = false) => {
@@ -331,10 +340,13 @@ const TournamentTeamSelector = () => {
 
                 {/* Global Error Display */}
                 {error && (
-                    <div className="w-full max-w-2xl mb-8 p-4 bg-red-500/20 border border-red-500/30 rounded-xl flex items-center gap-3 text-red-200 animate-in fade-in slide-in-from-top-4">
-                        <Shield className="shrink-0" size={24} />
-                        <span className="font-bold">{error}</span>
-                    </div>
+                    <PageErrorState
+                        className="w-full max-w-2xl mb-8"
+                        title="Could not load season teams"
+                        message={error}
+                        onRetry={fetchTeams}
+                        retrying={initialLoading}
+                    />
                 )}
 
                 {/* --- READ-ONLY BANNER FOR ENDED TOURNAMENTS --- */}
@@ -352,12 +364,18 @@ const TournamentTeamSelector = () => {
                         <button
                             type="button"
                             onClick={async () => {
-                                const histRes = await enterHistoricalSeason(tournamentId);
-                                if (histRes?.token && histRes?.team) {
-                                    localStorage.setItem('token', histRes.token);
-                                    localStorage.setItem('user', JSON.stringify(histRes.team));
-                                    refreshUser?.();
-                                    window.location.href = '/points-table';
+                                try {
+                                    const histRes = await enterHistoricalSeason(tournamentId);
+                                    if (histRes?.token && histRes?.team) {
+                                        localStorage.setItem('token', histRes.token);
+                                        localStorage.setItem('user', JSON.stringify(histRes.team));
+                                        refreshUser?.();
+                                        window.location.href = '/points-table';
+                                    } else {
+                                        notify.error(histRes?.message || 'Unable to enter historical board.');
+                                    }
+                                } catch (histErr) {
+                                    notify.error(extractApiError(histErr, 'Unable to open historical board.').message);
                                 }
                             }}
                             className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-black font-bold text-xs flex items-center gap-1.5 shrink-0"

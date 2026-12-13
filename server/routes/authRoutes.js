@@ -33,6 +33,7 @@ import { getSeasonContext, hydrateSeasonPlayer, SEASON_PLAYER_POPULATE, SeasonCo
 import retentionRtmRoutes from './retentionRtmRoutes.js';
 import seasonManagementRoutes from './seasonManagementRoutes.js';
 import globalPlayerRoutes from './globalPlayerRoutes.js';
+import { respondWithDomainError, sendErrorResponse } from '../utils/errorResponse.js';
 
 export function createAuthRouter({
     loginLimiter = loginRateLimiter,
@@ -80,53 +81,86 @@ router.post('/login', loginLimiter, firebaseAuthMiddleware, (req, res) => {
 
 // 1.5 Set Username
 router.post('/set-username', actionLimiter, protect, async (req, res) => {
-    const { username } = req.body;
-    if (!username || username.length < 3) {
-        return res.status(400).json({ message: 'Username must be at least 3 characters' });
+    const rawUsername = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
+    if (!rawUsername || rawUsername.length < 3 || rawUsername.length > 30 || !/^[a-zA-Z0-9_.]+$/.test(rawUsername)) {
+        return sendErrorResponse(res, {
+            statusCode: 400,
+            code: 'INVALID_USERNAME',
+            message: 'Username must be 3–30 characters (letters, numbers, underscores, or periods).',
+            fieldErrors: {
+                username: 'Use 3–30 characters with letters, numbers, underscores, or periods.'
+            }
+        });
     }
 
     try {
+        const normalizedUsername = rawUsername.toLowerCase();
         // Check uniqueness
-        const existing = await User.findOne({ username: username.toLowerCase() });
+        const existing = await User.findOne({ username: normalizedUsername });
         if (existing) {
-            return res.status(409).json({ message: 'Username already taken' });
+            return sendErrorResponse(res, {
+                statusCode: 409,
+                code: 'USERNAME_TAKEN',
+                message: 'Username already taken',
+                fieldErrors: { username: 'This username is already taken.' }
+            });
         }
 
         const user = await User.findById(req.user.userId);
-        if (!user) return res.status(404).json({ message: 'User not found' });
+        if (!user) return sendErrorResponse(res, { statusCode: 404, code: 'USER_NOT_FOUND', message: 'User not found' });
 
-        user.username = username.toLowerCase();
+        user.username = normalizedUsername;
         await user.save();
 
         res.json({ success: true, username: user.username });
     } catch (err) {
         if (err.code === 11000) {
-            return res.status(409).json({ message: 'Username already taken' });
+            return sendErrorResponse(res, {
+                statusCode: 409,
+                code: 'USERNAME_TAKEN',
+                message: 'Username already taken',
+                fieldErrors: { username: 'This username is already taken.' }
+            });
         }
-        res.status(500).json({ message: 'Failed to set username' });
+        return respondWithDomainError(res, err, 'Failed to set username.', { logLabel: '[SetUsername Error]' });
     }
 });
 
 // 1.6 Set Password (also handles change password — verifies currentPassword if user already has one)
 router.post('/set-password', actionLimiter, protect, async (req, res) => {
-    const { password, currentPassword } = req.body;
-    if (!password || password.length < 6) {
-        return res.status(400).json({ message: 'Password must be at least 6 characters' });
+    const { password, currentPassword } = req.body || {};
+    if (!password || typeof password !== 'string' || password.length < 6) {
+        return sendErrorResponse(res, {
+            statusCode: 400,
+            code: 'INVALID_PASSWORD',
+            message: 'Password must be at least 6 characters',
+            fieldErrors: { password: 'Password must be at least 6 characters.' }
+        });
     }
 
     try {
         const userId = req.user.userId;
         const dbUser = await User.findById(userId).select('+password');
-        if (!dbUser) return res.status(404).json({ message: 'User not found' });
+        if (!dbUser) return sendErrorResponse(res, { statusCode: 404, code: 'USER_NOT_FOUND', message: 'User not found' });
 
         // If user already has a password, require currentPassword to verify identity
         if (dbUser.password) {
             if (!currentPassword) {
-                return res.status(400).json({ message: 'Current password is required to change your password.' });
+                return sendErrorResponse(res, {
+                    statusCode: 400,
+                    code: 'CURRENT_PASSWORD_REQUIRED',
+                    message: 'Current password is required to change your password.',
+                    fieldErrors: { currentPassword: 'Enter your current password.' }
+                });
             }
             const isValid = await bcrypt.compare(currentPassword, dbUser.password);
             if (!isValid) {
-                return res.status(401).json({ message: 'Current password is incorrect.' });
+                return sendErrorResponse(res, {
+                    statusCode: 401,
+                    code: 'INVALID_CURRENT_PASSWORD',
+                    message: 'Current password is incorrect.',
+                    fieldErrors: { currentPassword: 'Current password is incorrect.' }
+                });
             }
         }
 
@@ -136,8 +170,7 @@ router.post('/set-password', actionLimiter, protect, async (req, res) => {
 
         res.json({ success: true, message: 'Password updated successfully' });
     } catch (err) {
-        console.error('Set Password Error:', err);
-        res.status(500).json({ message: 'Failed to set password' });
+        return respondWithDomainError(res, err, 'Failed to set password.', { logLabel: '[SetPassword Error]' });
     }
 });
 
@@ -1028,14 +1061,9 @@ router.post(['/seasons/:id/select-team', '/tournaments/:id/select-team'], protec
         });
 
     } catch (err) {
-        if (err instanceof SeasonContextError || err instanceof TournamentPolicyError) {
-            return res.status(err.statusCode).json({ message: err.message });
-        }
-        console.error("Select Team Error:", err);
-        res.status(500).json({
-            message: 'Failed to select team',
-            error: err.message,
-            stack: process.env.NODE_ENV === 'development' ? err.stack : undefined
+        return respondWithDomainError(res, err, 'Failed to select team.', {
+            logLabel: '[SelectTeam Error]',
+            domainErrorClasses: [SeasonContextError, TournamentPolicyError]
         });
     }
 });
@@ -1172,16 +1200,24 @@ router.post('/admin/login', actionLimiter, protect, async (req, res) => {
             firebaseUid: req.user.firebaseUid || null
         }, process.env.JWT_SECRET, { expiresIn: '24h' });
 
-        const dbUser = await User.findById(req.user.userId);
-        
+        const dbUser = await User.findById(req.user.userId).select('_id name email username firebaseUid');
+
         res.json({
             success: true,
             token,
-            user: { ...(dbUser ? dbUser.toObject() : req.user), role: 'admin' }
+            user: {
+                _id: dbUser?._id || req.user.userId || null,
+                name: dbUser?.name || req.user.name || 'Administrator',
+                email: dbUser?.email || req.user.email || null,
+                username: dbUser?.username || req.user.username || 'admin',
+                firebaseUid: dbUser?.firebaseUid || req.user.firebaseUid || null,
+                role: 'admin'
+            }
         });
     } catch (err) {
-        console.error("Admin Login Error:", err);
-        res.status(500).json({ message: 'Admin login failed' });
+        return respondWithDomainError(res, err, 'Admin login failed.', {
+            logLabel: '[AdminLogin Error]'
+        });
     }
 });
 

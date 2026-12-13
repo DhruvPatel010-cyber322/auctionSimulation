@@ -2,6 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { UserCircle, KeyRound, ShieldCheck, Mail, Save, Lock, Eye, EyeOff, CheckCircle } from 'lucide-react';
 import { API_BASE_URL } from '../config';
+import { InlineFieldError, PageErrorState } from '../components/FormFeedback';
+import notify from '../utils/notify';
 
 const ProfilePage = () => {
     const { user, token } = useAuth();
@@ -14,43 +16,64 @@ const ProfilePage = () => {
     const [profileUsername, setProfileUsername] = useState('');
     const [loading, setLoading] = useState(false);
     const [checkingStatus, setCheckingStatus] = useState(true);
+    const [statusError, setStatusError] = useState('');
+    const [fieldErrors, setFieldErrors] = useState({});
     const [message, setMessage] = useState('');
     const [error, setError] = useState('');
 
     // On mount, fetch profile info (email, username, hasPassword) from DB
-    useEffect(() => {
-        const fetchProfileStatus = async () => {
-            if (!token) return;
-            try {
-                const res = await fetch(`${API_BASE_URL}/api/v2/auth/profile-status`, {
-                    headers: { 'Authorization': `Bearer ${token}` }
-                });
-                if (res.ok) {
-                    const data = await res.json();
-                    setHasPassword(data.hasPassword);
-                    setProfileEmail(data.email || '');
-                    setProfileUsername(data.username || '');
-                }
-            } catch (err) {
-                console.error('Failed to fetch profile status', err);
-            } finally {
-                setCheckingStatus(false);
+    const fetchProfileStatus = React.useCallback(async () => {
+        if (!token) {
+            setCheckingStatus(false);
+            setStatusError('Please sign in again to view your profile details.');
+            return;
+        }
+        setCheckingStatus(true);
+        setStatusError('');
+        try {
+            const res = await fetch(`${API_BASE_URL}/api/v2/auth/profile-status`, {
+                headers: { 'Authorization': `Bearer ${token}` }
+            });
+            const data = await res.json().catch(() => null);
+            if (res.ok && data) {
+                setHasPassword(Boolean(data.hasPassword));
+                setProfileEmail(data.email || '');
+                setProfileUsername(data.username || '');
+            } else {
+                setStatusError(data?.message || 'Unable to load your profile status. Please retry.');
             }
-        };
-        fetchProfileStatus();
+        } catch (err) {
+            console.error('Failed to fetch profile status', err);
+            setStatusError('Network error while loading profile details. Please retry.');
+        } finally {
+            setCheckingStatus(false);
+        }
     }, [token]);
+
+    useEffect(() => {
+        fetchProfileStatus();
+    }, [fetchProfileStatus]);
 
     const handleSetPassword = async (e) => {
         e.preventDefault();
         setMessage('');
         setError('');
-
+        const nextErrors = {};
+        if (hasPassword && !currentPassword) {
+            nextErrors.currentPassword = 'Enter your current password.';
+        }
         if (password.length < 6) {
-            return setError('Password must be at least 6 characters long.');
+            nextErrors.password = 'Password must be at least 6 characters long.';
         }
         if (password !== confirmPassword) {
-            return setError('Passwords do not match.');
+            nextErrors.confirmPassword = 'Passwords do not match.';
         }
+        if (Object.keys(nextErrors).length > 0) {
+            setFieldErrors(nextErrors);
+            setError('Please fix the highlighted fields.');
+            return;
+        }
+        setFieldErrors({});
 
         setLoading(true);
         try {
@@ -69,29 +92,32 @@ const ProfilePage = () => {
                 body: JSON.stringify(body)
             });
 
-            const data = await res.json();
+            const data = await res.json().catch(() => ({}));
             if (res.ok) {
-                setMessage(hasPassword
+                const successMsg = hasPassword
                     ? 'Password changed successfully!'
-                    : 'Password set! You can now log in with your username and password.');
+                    : 'Password set! You can now log in with your username and password.';
+                setMessage(successMsg);
+                notify.success(successMsg);
                 setPassword('');
                 setConfirmPassword('');
                 setCurrentPassword('');
                 setHasPassword(true);
             } else {
-                setError(data.message || 'Failed to update password.');
+                if (data?.fieldErrors) setFieldErrors(data.fieldErrors);
+                setError(data?.message || 'Failed to update password.');
             }
         } catch (err) {
             console.error(err);
-            setError('An error occurred while updating the password.');
+            setError('Network error while updating the password. Please try again.');
         } finally {
             setLoading(false);
         }
     };
 
     // Determine display values from DB (fetched via profile-status)
-    const displayEmail = profileEmail || 'Loading...';
-    const displayUsername = profileUsername || null;
+    const displayEmail = profileEmail || user?.email || (checkingStatus ? 'Loading...' : 'Unavailable');
+    const displayUsername = profileUsername || user?.username || null;
 
     return (
         <div className="max-w-3xl mx-auto space-y-6">
@@ -102,6 +128,14 @@ const ProfilePage = () => {
 
             <div className="bg-white rounded-2xl shadow-sm border border-gray-200 overflow-hidden">
                 <div className="p-6 md:p-8 space-y-8">
+                    {statusError && (
+                        <PageErrorState
+                            title="Profile status error"
+                            message={statusError}
+                            onRetry={fetchProfileStatus}
+                            retrying={checkingStatus}
+                        />
+                    )}
 
                     {/* Account Info */}
                     <div>
@@ -173,10 +207,14 @@ const ProfilePage = () => {
                                     <input
                                         type="password"
                                         value={currentPassword}
-                                        onChange={(e) => setCurrentPassword(e.target.value)}
+                                        onChange={(e) => {
+                                            setCurrentPassword(e.target.value);
+                                            if (fieldErrors.currentPassword) setFieldErrors((p) => ({ ...p, currentPassword: '' }));
+                                        }}
                                         className="w-full px-4 py-3 bg-gray-50 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all font-medium"
                                         placeholder="Enter current password"
                                     />
+                                    <InlineFieldError message={fieldErrors.currentPassword} />
                                 </div>
                             )}
 
@@ -186,7 +224,10 @@ const ProfilePage = () => {
                                     <input
                                         type={showPassword ? 'text' : 'password'}
                                         value={password}
-                                        onChange={(e) => setPassword(e.target.value)}
+                                        onChange={(e) => {
+                                            setPassword(e.target.value);
+                                            if (fieldErrors.password) setFieldErrors((p) => ({ ...p, password: '' }));
+                                        }}
                                         className="w-full px-4 py-3 pr-12 bg-gray-50 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all font-medium"
                                         placeholder="Minimum 6 characters"
                                         required
@@ -196,6 +237,7 @@ const ProfilePage = () => {
                                         {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
                                     </button>
                                 </div>
+                                <InlineFieldError message={fieldErrors.password} />
                             </div>
 
                             <div className="space-y-1">
@@ -203,11 +245,15 @@ const ProfilePage = () => {
                                 <input
                                     type="password"
                                     value={confirmPassword}
-                                    onChange={(e) => setConfirmPassword(e.target.value)}
+                                    onChange={(e) => {
+                                        setConfirmPassword(e.target.value);
+                                        if (fieldErrors.confirmPassword) setFieldErrors((p) => ({ ...p, confirmPassword: '' }));
+                                    }}
                                     className="w-full px-4 py-3 bg-gray-50 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all font-medium"
                                     placeholder="Must match password"
                                     required
                                 />
+                                <InlineFieldError message={fieldErrors.confirmPassword} />
                             </div>
 
                             <button

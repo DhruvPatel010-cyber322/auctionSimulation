@@ -1,11 +1,13 @@
 import React, { Suspense } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { Toaster } from 'react-hot-toast';
 import { SocketProvider } from './context/SocketContext';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import ErrorBoundary from './components/ErrorBoundary';
 import RequireAuth from './components/RequireAuth';
 import RequireAdmin from './components/RequireAdmin';
 import RouteFallback from './components/RouteFallback';
+import NetworkStatusBanner from './components/NetworkStatusBanner';
 import { lazyWithRetry } from './utils/lazyWithRetry';
 import { resolveRootEntryDestination } from './utils/authRouting';
 
@@ -78,6 +80,21 @@ function App() {
     <ErrorBoundary>
       <AuthProvider>
         <SocketProvider>
+          <Toaster
+            position="top-right"
+            gutter={8}
+            containerStyle={{ top: 16, right: 16, zIndex: 9999 }}
+            toastOptions={{
+              duration: 4000,
+              style: {
+                borderRadius: '12px',
+                fontSize: '13px',
+                fontWeight: 600,
+                boxShadow: '0 10px 25px -5px rgba(15, 23, 42, 0.12)'
+              }
+            }}
+          />
+          <NetworkStatusBanner />
           <BrowserRouter>
             <RouterScopedShell>
             <Suspense fallback={<RouteFallback />}>

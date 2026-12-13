@@ -18,20 +18,13 @@ import {
     listTeamProposals,
     getAdminTradeMonitorData
 } from '../services/tradeService.js';
+import { respondWithDomainError } from '../utils/errorResponse.js';
 
 function handleControllerError(res, error) {
-    if (
-        error instanceof TradeError ||
-        error instanceof SeasonContextError ||
-        error instanceof TournamentPolicyError
-    ) {
-        return res.status(error.statusCode).json({
-            message: error.message,
-            ...(error.details ? { details: error.details } : {})
-        });
-    }
-    console.error('[TradeController Error]', error);
-    return res.status(500).json({ message: error.message || 'Internal Server Error' });
+    return respondWithDomainError(res, error, 'Trade operation failed. Please try again.', {
+        logLabel: '[TradeController Error]',
+        domainErrorClasses: [TradeError, SeasonContextError, TournamentPolicyError]
+    });
 }
 
 export const getCompletedTrades = async (req, res) => {

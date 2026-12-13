@@ -135,8 +135,13 @@ const SelectPlayingXI = () => {
     useEffect(() => {
         const init = async () => {
             const localToken = localStorage.getItem('token');
-            if (!localToken) return;
+            if (!localToken) {
+                setError('Please sign in to access Playing XI.');
+                setLoading(false);
+                return;
+            }
 
+            setLoading(true);
             setIsEditMode(false);
             setShowCaptainModal(false);
             setExpandedPlayerId(null);
@@ -154,7 +159,7 @@ const SelectPlayingXI = () => {
                 }
                 const seasonId = user?.seasonId || user?.tournamentId || payload.seasonId || payload.tournamentId;
                 if (!seasonId) {
-                    setError("No active season session.");
+                    setError('No active season session.');
                     setLoading(false);
                     return;
                 }
@@ -165,22 +170,28 @@ const SelectPlayingXI = () => {
                 const res = await fetch(`${API_URL}/api/v2/auth/seasons/${seasonId}/teams`, {
                     headers: { 'Authorization': `Bearer ${fbToken || localToken}` }
                 });
-                const data = await res.json();
+                const data = await res.json().catch(() => null);
 
-                if (res.ok) {
-                    setAllTeams(data.teams);
+                if (res.ok && data) {
+                    setAllTeams(data.teams || []);
                     // Determine My Team
                     if (data.myTeamCode) {
                         const myTeam = data.myTeamCode.toLowerCase();
                         setMyTeamCode(myTeam);
                         setSelectedTeam(myTeam); // Default to viewing my team
-                    } else if (data.teams.length > 0) {
+                    } else if (data.teams?.length > 0) {
                         setSelectedTeam(data.teams[0].id.toLowerCase()); // Default to first if I have no team
+                    } else {
+                        setLoading(false);
                     }
+                } else {
+                    setError(data?.message || 'Failed to load season teams.');
+                    setLoading(false);
                 }
             } catch (e) {
-                console.error("Init Error", e);
-                setError("Failed to load tournament data");
+                console.error('Init Error', e);
+                setError('Failed to load tournament data. Please retry.');
+                setLoading(false);
             }
         };
         init();
@@ -210,7 +221,11 @@ const SelectPlayingXI = () => {
             setLoading(true);
             setError('');
             const localToken = localStorage.getItem('token');
-            if (!localToken) return;
+            if (!localToken) {
+                setError('Please sign in again.');
+                setLoading(false);
+                return;
+            }
 
             try {
                 const payload = decodeJwtPayload(localToken);
@@ -219,7 +234,11 @@ const SelectPlayingXI = () => {
                     return;
                 }
                 const seasonId = payload.seasonId || payload.tournamentId;
-                if (!seasonId) return;
+                if (!seasonId) {
+                    setError('No active season session.');
+                    setLoading(false);
+                    return;
+                }
                 const fbToken = localStorage.getItem('token');
 
                 // Use the Public Endpoint for consistency

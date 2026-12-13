@@ -11,6 +11,7 @@ import { PLAYER_SETS } from '../constants/playerSets';
 import RtmAuctionPanel from '../components/RtmAuctionPanel';
 import TeamLogo from '../components/TeamLogo';
 import { decodeJwtPayload } from '../utils/jwt';
+import { extractApiError } from '../utils/errorHandling';
 
 // Isolated countdown components avoid re-rendering bidHistory & recentSales on every timer tick
 const AuctionTimerCard = React.memo(({ timerEndsAt, status, remainingTime, bidDuration, timer, isSold }) => {
@@ -442,7 +443,16 @@ const AuctionPage = () => {
             await placeBid(amount);
             // Socket will update state
         } catch (err) {
-            addToast(err.response?.data?.message || 'Bid failed', 'error');
+            const parsed = extractApiError(err, 'Bid failed.');
+            if (parsed.isTimeout || parsed.isServerUnavailable) {
+                addToast(
+                    'Bid confirmation timed out. Syncing live auction state before placing another bid...',
+                    'error'
+                );
+                if (socket) socket.emit('auction:request_sync');
+            } else {
+                addToast(parsed.message, 'error');
+            }
         } finally {
             setIsBidding(false);
         }

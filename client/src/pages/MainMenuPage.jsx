@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { Trophy, Sparkles, LogOut, ArrowRight, ShieldCheck, UserCircle, AlertCircle } from 'lucide-react';
 import { API_BASE_URL as API_URL } from '../config';
 import { useAuth } from '../context/AuthContext';
+import notify from '../utils/notify';
 
 const MainMenuPage = () => {
     const navigate = useNavigate();
@@ -70,7 +71,11 @@ const MainMenuPage = () => {
     }, [initValues]);
 
     const handleSaveUsername = async () => {
-        if (!newUsername.trim()) return;
+        const trimmed = newUsername.trim();
+        if (!trimmed || trimmed.length < 3 || trimmed.length > 30 || !/^[a-zA-Z0-9_.]+$/.test(trimmed)) {
+            setError('Username must be 3–30 characters using letters, numbers, underscores, or periods.');
+            return;
+        }
         setError('');
         const token = localStorage.getItem('token');
         
@@ -81,18 +86,19 @@ const MainMenuPage = () => {
                     'Authorization': `Bearer ${token}`,
                     'Content-Type': 'application/json'
                 },
-                body: JSON.stringify({ username: newUsername })
+                body: JSON.stringify({ username: trimmed })
             });
 
             const data = await res.json();
             if (res.ok) {
                 setUsername(data.username);
                 setShowUsernameModal(false);
+                notify.success('Username saved!');
             } else {
                 setError(data.message || 'Failed to set username. It may be taken.');
             }
-        } catch (err) {
-            setError('Network error. Please try again.');
+        } catch {
+            setError('Network error while saving username. Please try again.');
         }
     };
 

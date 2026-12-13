@@ -34,6 +34,12 @@ import { startNewWeek, finalizeWeek, recoverIncompleteWeekFinalizations } from '
 import { hydrateSeasonPlayer, SEASON_PLAYER_POPULATE, resolveControllerContext, SeasonContextError } from './utils/seasonContext.js';
 import { TOURNAMENT_OPERATIONS, TournamentPolicyError } from './utils/tournamentPolicy.js';
 import { loginRateLimiter } from './middleware/rateLimiters.js';
+import {
+  attachRequestId,
+  sendErrorResponse,
+  respondWithDomainError,
+  globalErrorHandler
+} from './utils/errorResponse.js';
 dotenv.config();
 
 // Connect to Database
@@ -58,6 +64,7 @@ setupSocket(io);
 startAuctionCheckLoop();
 
 app.use(cors());
+app.use(attachRequestId);
 app.use(express.json());
 if (process.env.TRUST_PROXY === 'true') {
   app.set('trust proxy', 1);
@@ -104,7 +111,11 @@ app.post('/api/auth/login', loginRateLimiter, async (req, res) => {
     // Admin Login (no session restriction for admin)
     if (id === adminUsername.toLowerCase()) {
       if (!process.env.ADMIN_PASSWORD || password !== process.env.ADMIN_PASSWORD) {
-        return res.status(401).json({ success: false, message: 'Invalid credentials' });
+        return sendErrorResponse(res, {
+          statusCode: 401,
+          code: 'INVALID_CREDENTIALS',
+          message: 'Invalid credentials'
+        });
       }
       const sessionId = crypto.randomUUID();
       const token = jwt.sign({ teamCode: 'admin', role: 'admin', sessionId }, process.env.JWT_SECRET, { expiresIn: '12h' });
@@ -116,8 +127,8 @@ app.post('/api/auth/login', loginRateLimiter, async (req, res) => {
     }
 
     // Legacy shared team-password authentication has been retired.
-    return res.status(410).json({
-      success: false,
+    return sendErrorResponse(res, {
+      statusCode: 410,
       code: 'LEGACY_TEAM_LOGIN_RETIRED',
       message: 'Legacy team-password login has been retired. Please sign in with your account at /email-login.'
     });
@@ -264,11 +275,10 @@ app.get('/api/teams', protect, async (req, res) => {
     });
     res.json(response);
   } catch (err) {
-    if (err instanceof SeasonContextError || err instanceof TournamentPolicyError) {
-      return res.status(err.statusCode).json({ message: err.message });
-    }
-    console.error(err);
-    res.status(500).json({ message: 'Server Error' });
+    return respondWithDomainError(res, err, 'Failed to load season teams.', {
+      logLabel: '[GetTeams Error]',
+      domainErrorClasses: [SeasonContextError, TournamentPolicyError]
+    });
   }
 });
 
@@ -289,10 +299,10 @@ app.get('/api/players', protect, async (req, res) => {
     const players = ctx.isSeasonOne ? docs : docs.map(hydrateSeasonPlayer);
     res.json(players);
   } catch (err) {
-    if (err instanceof SeasonContextError || err instanceof TournamentPolicyError) {
-      return res.status(err.statusCode).json({ message: err.message });
-    }
-    res.status(500).json({ message: 'Server Error' });
+    return respondWithDomainError(res, err, 'Failed to load players.', {
+      logLabel: '[GetPlayers Error]',
+      domainErrorClasses: [SeasonContextError, TournamentPolicyError]
+    });
   }
 });
 
@@ -320,11 +330,10 @@ app.post('/api/admin/start-week', protect, adminOnly, async (req, res) => {
         });
         res.json({ success: true, message: `Week ${result.week} started and Playing 11 locked.`, ...result });
     } catch (error) {
-        if (error instanceof SeasonContextError || error instanceof TournamentPolicyError) {
-            return res.status(error.statusCode).json({ message: error.message });
-        }
-        console.error("Start Week Error:", error);
-        res.status(500).json({ message: error.message || 'Failed to start week' });
+        return respondWithDomainError(res, error, 'Failed to start week.', {
+            logLabel: '[StartWeek Error]',
+            domainErrorClasses: [SeasonContextError, TournamentPolicyError]
+        });
     }
 });
 
@@ -343,11 +352,10 @@ app.post('/api/admin/finalize-week', protect, adminOnly, async (req, res) => {
             : `Week ${result.finalizedWeek} finalized successfully.`;
         res.json({ success: true, message, ...result });
     } catch (error) {
-        if (error instanceof SeasonContextError || error instanceof TournamentPolicyError) {
-            return res.status(error.statusCode).json({ message: error.message });
-        }
-        console.error("Finalize Week Error:", error);
-        res.status(500).json({ message: error.message || 'Failed to finalize week' });
+        return respondWithDomainError(res, error, 'Failed to finalize week.', {
+            logLabel: '[FinalizeWeek Error]',
+            domainErrorClasses: [SeasonContextError, TournamentPolicyError]
+        });
     }
 });
 
@@ -366,6 +374,8 @@ app.use('/api/fantasy', fantasyRoutes);
 app.get('/', (req, res) => {
   res.send('Auction Server is Running with DB & Auth');
 });
+
+app.use(globalErrorHandler);
 
 const PORT = process.env.PORT || 5000;
 

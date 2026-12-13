@@ -4,6 +4,8 @@ import { Trophy, Star, AlertCircle } from 'lucide-react';
 import { cn } from '../lib/utils';
 import TeamLogo from '../components/TeamLogo';
 import { decodeJwtPayload } from '../utils/jwt';
+import { PageErrorState } from '../components/FormFeedback';
+import { extractApiError, retryReadOperation } from '../utils/errorHandling';
 
 const getTeamPoints = (team) => team.totalPoints ?? 0;
 
@@ -20,7 +22,10 @@ const PointsTablePage = () => {
         const fetchPoints = async () => {
             const localToken = localStorage.getItem('token');
             if (!localToken) {
-                if (!cancelled) setLoading(false);
+                if (!cancelled) {
+                    setError('Please sign in to view the points table.');
+                    setLoading(false);
+                }
                 return;
             }
 
@@ -37,25 +42,30 @@ const PointsTablePage = () => {
                     return;
                 }
 
-                const res = await fetch(`${API_URL}/api/v2/auth/seasons/${seasonId}/points-table`, {
-                    headers: { 'Authorization': `Bearer ${localToken}` }
+                const data = await retryReadOperation(async () => {
+                    const res = await fetch(`${API_URL}/api/v2/auth/seasons/${seasonId}/points-table`, {
+                        headers: { 'Authorization': `Bearer ${localToken}` }
+                    });
+                    const json = await res.json().catch(() => ({}));
+                    if (!res.ok) {
+                        const err = new Error(json?.message || 'Failed to load points table.');
+                        err.response = { status: res.status, data: json };
+                        throw err;
+                    }
+                    return json;
                 });
 
-                const data = await res.json();
                 if (cancelled) return;
-                if (res.ok) {
-                    setPointsTable(data.pointsTable || []);
-                    if (data.isReadOnly && interval) {
-                        clearInterval(interval);
-                        interval = null;
-                    }
-                } else {
-                    setError('Failed to load points table.');
+                setError('');
+                setPointsTable(data.pointsTable || []);
+                if (data.isReadOnly && interval) {
+                    clearInterval(interval);
+                    interval = null;
                 }
             } catch (err) {
                 if (!cancelled) {
                     console.error(err);
-                    setError('Network error');
+                    setError(extractApiError(err, 'Failed to load points table.').message);
                 }
             } finally {
                 if (!cancelled) setLoading(false);
@@ -90,7 +100,21 @@ const PointsTablePage = () => {
     }, [pointsTable, showAllWeeks]);
 
     if (loading) return <div className="min-h-screen flex items-center justify-center text-gray-400">Loading Points Table...</div>;
-    if (error)   return <div className="min-h-screen flex items-center justify-center text-red-500">{error}</div>;
+    if (error) {
+        return (
+            <div className="max-w-3xl mx-auto p-6">
+                <PageErrorState
+                    title="Failed to load Points Table"
+                    message={error}
+                    onRetry={() => {
+                        setError('');
+                        setLoading(true);
+                        window.location.reload();
+                    }}
+                />
+            </div>
+        );
+    }
 
     return (
         <div className="max-w-7xl mx-auto p-4 md:p-8">

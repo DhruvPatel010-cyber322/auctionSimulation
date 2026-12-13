@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Trophy, Plus, Edit2, Layers, Archive, RotateCcw, AlertTriangle } from 'lucide-react';
+import { Trophy, Plus, Edit2, Layers, Archive, RotateCcw } from 'lucide-react';
 import { useAdminContext } from '../components/admin/AdminContext';
 import PageHeader from '../components/admin/PageHeader';
 import DataTable from '../components/admin/DataTable';
@@ -9,6 +9,7 @@ import EmptyState from '../components/admin/EmptyState';
 import ConfirmDialog from '../components/admin/ConfirmDialog';
 import CreateParentTournamentModal from '../components/admin/CreateParentTournamentModal';
 import EditParentTournamentModal from '../components/EditParentTournamentModal';
+import { PageErrorState } from '../components/FormFeedback';
 import { updateAdminParentTournament } from '../services/api';
 import { formatDisplayDate } from '../utils/seasonStatus';
 import { cn } from '../lib/utils';
@@ -183,10 +184,16 @@ const AdminTournamentsPage = () => {
             />
 
             {(error || actionError) && (
-                <div className="p-4 rounded-lg bg-red-50 border border-red-200 text-[#DC2626] text-xs font-medium flex items-center gap-2">
-                    <AlertTriangle size={15} className="shrink-0" />
-                    <span>{actionError || error}</span>
-                </div>
+                <PageErrorState
+                    title="Tournament action error"
+                    message={actionError || error}
+                    onRetry={() => {
+                        setActionError('');
+                        refreshContext(true);
+                    }}
+                    retrying={loading}
+                    onDismiss={actionError ? () => setActionError('') : null}
+                />
             )}
 
             {!loading && parentTournaments.length === 0 ? (

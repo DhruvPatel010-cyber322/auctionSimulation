@@ -6,6 +6,8 @@ import { Link } from 'react-router-dom';
 import { TEAM_COLORS } from '../constants/teamColors';
 import { getTeams } from '../services/api';
 import { toCr } from '../utils/formatCurrency';
+import { PageErrorState } from '../components/FormFeedback';
+import { extractApiError, retryReadOperation } from '../utils/errorHandling';
 
 const DashboardPage = () => {
     const { socket } = useSocket();
@@ -23,37 +25,43 @@ const DashboardPage = () => {
         timer: 20,
         isSold: false
     });
+    const [loadError, setLoadError] = useState('');
+    const [retrying, setRetrying] = useState(false);
 
     // Get static team info for ID/Name
-    const teamId = user?.id || user?.code;
+    const teamId = user?.id || user?.code || user?.teamCode;
     const activeSeasonId = user?.seasonId || user?.tournamentId || null;
     const teamColor = TEAM_COLORS[teamId?.toLowerCase()] || '#2563eb';
+
+    const fetchTeamData = React.useCallback(async () => {
+        if (!teamId || user?.role === 'spectator') return;
+        setRetrying(true);
+        setLoadError('');
+        try {
+            const teams = await retryReadOperation(() => getTeams(activeSeasonId));
+            const myData = teams.find(t => (t.code || t.id)?.toLowerCase() === teamId?.toLowerCase());
+            if (myData) {
+                setStats({
+                    budget: myData.remainingPurse,
+                    squadCount: myData.squadSize,
+                    overseasCount: myData.overseasCount,
+                    totalSpent: 120 - myData.remainingPurse
+                });
+            }
+        } catch (err) {
+            console.error('Failed to fetch team data via API', err);
+            setLoadError(extractApiError(err, 'Failed to refresh team stats.').message);
+        } finally {
+            setRetrying(false);
+        }
+    }, [teamId, user?.role, activeSeasonId]);
 
     useEffect(() => {
         if (!socket) return;
         let cancelled = false;
-
-        // Fetch initial state via API for reliability (scoped to active season)
-        const fetchTeamData = async () => {
-            if (teamId && user?.role !== 'spectator') {
-                try {
-                    const teams = await getTeams(activeSeasonId);
-                    if (cancelled) return;
-                    const myData = teams.find(t => (t.code || t.id)?.toLowerCase() === teamId?.toLowerCase());
-                    if (myData) {
-                        setStats({
-                            budget: myData.remainingPurse,
-                            squadCount: myData.squadSize,
-                            overseasCount: myData.overseasCount,
-                            totalSpent: 120 - myData.remainingPurse
-                        });
-                    }
-                } catch (err) {
-                    if (!cancelled) console.error("Failed to fetch team data via API", err);
-                }
-            }
-        };
-        fetchTeamData();
+        if (!cancelled) {
+            fetchTeamData();
+        }
 
         // Server pushes auction:sync on initial connect; request sync here when navigating with an existing socket
         if (socket.connected) {
@@ -130,7 +138,7 @@ const DashboardPage = () => {
             socket.off('auctionStart', handleAuctionStart);
             socket.off('bidPlaced', handleBidPlaced);
         };
-    }, [socket, teamId, activeSeasonId, user?.role]);
+    }, [socket, teamId, activeSeasonId, user?.role, fetchTeamData]);
 
     // Calculate progress
     const pursePercentage = (stats.budget / 120) * 100;
@@ -153,6 +161,15 @@ const DashboardPage = () => {
                     </Link>
                 )}
             </div>
+
+            {loadError && (
+                <PageErrorState
+                    title="Could not sync latest team stats"
+                    message={loadError}
+                    onRetry={fetchTeamData}
+                    retrying={retrying}
+                />
+            )}
 
             {/* Stats Grid */}
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">

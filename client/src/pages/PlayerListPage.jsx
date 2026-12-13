@@ -4,29 +4,43 @@ import { useSocket } from '../context/SocketContext';
 import { Search, User, Plane, ChevronDown, ChevronRight, Gavel, Award } from 'lucide-react';
 import { PLAYER_SETS, SET_ORDER } from '../constants/playerSets';
 import { toCr } from '../utils/formatCurrency';
+import { PageErrorState } from '../components/FormFeedback';
+import EmptyState from '../components/admin/EmptyState';
+import { extractApiError, retryReadOperation } from '../utils/errorHandling';
 
 const PlayerListPage = () => {
     const { socket } = useSocket();
     const [players, setPlayers] = useState([]);
+    const [loading, setLoading] = useState(true);
+    const [loadError, setLoadError] = useState('');
     const [search, setSearch] = useState('');
     const [selectedRole, setSelectedRole] = useState('All');
     const [selectedStatus, setSelectedStatus] = useState('All');
     const [expandedSets, setExpandedSets] = useState({}); // { 0: true, 1: true ... }
     const expandedInitializedRef = useRef(false);
 
-    const fetchPlayers = useCallback(async (signalRef = null) => {
+    const fetchPlayers = useCallback(async (signalRef = null, { showSpinner = false } = {}) => {
+        if (showSpinner) setLoading(true);
+        setLoadError('');
         try {
-            const data = await getPlayers();
+            const data = await retryReadOperation(() => getPlayers());
             if (signalRef?.cancelled) return;
             setPlayers(Array.isArray(data) ? data : []);
         } catch (error) {
-            if (!signalRef?.cancelled) console.error('Failed to fetch players', error);
+            if (!signalRef?.cancelled) {
+                console.error('Failed to fetch players', error);
+                setLoadError(extractApiError(error, 'Failed to load player catalog.').message);
+            }
+        } finally {
+            if (!signalRef?.cancelled) {
+                setLoading(false);
+            }
         }
     }, []);
 
     useEffect(() => {
         const ref = { cancelled: false };
-        fetchPlayers(ref);
+        fetchPlayers(ref, { showSpinner: true });
 
         // Fallback poll only when visible AND socket isn't actively driving events
         const interval = setInterval(() => {
@@ -174,6 +188,26 @@ const PlayerListPage = () => {
 
             {/* List Content */}
             <div className="flex-1 overflow-y-auto custom-scrollbar space-y-6 px-1">
+                {loadError && (
+                    <PageErrorState
+                        title="Could not load player catalog"
+                        message={loadError}
+                        onRetry={() => fetchPlayers(null, { showSpinner: true })}
+                        retrying={loading}
+                    />
+                )}
+                {loading && players.length === 0 && !loadError && (
+                    <div className="p-10 text-center text-gray-400 font-semibold">Loading players...</div>
+                )}
+                {!loading && !loadError && setsToRender.every(setId => !groupedPlayers[setId] || groupedPlayers[setId].length === 0) && (
+                    <EmptyState
+                        icon={User}
+                        title={players.length === 0 ? 'No players in this season pool' : 'No players match your filters'}
+                        description={players.length === 0
+                            ? 'Players will appear here once added to this season.'
+                            : 'Try adjusting your search query, role, or status filter.'}
+                    />
+                )}
                 {setsToRender.map(setId => {
                     const setPlayers = groupedPlayers[setId];
                     if (!setPlayers || setPlayers.length === 0) return null;

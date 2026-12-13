@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 import { useLocation } from 'react-router-dom';
 import { getAdminParentTournamentsOverview } from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
+import { extractApiError, retryReadOperation } from '../../utils/errorHandling';
 
 const AdminContext = createContext(null);
 
@@ -39,14 +40,14 @@ export const AdminProvider = ({ children }) => {
             setLoading(true);
             setError('');
             try {
-                const res = await getAdminParentTournamentsOverview(includeMatchStatus);
+                const res = await retryReadOperation(() => getAdminParentTournamentsOverview(includeMatchStatus));
                 const parents = Array.isArray(res?.tournaments) ? res.tournaments : [];
                 setParentTournaments(parents);
                 if (res?.autoMatchStatus !== undefined) {
                     setAutoMatchStatus(res.autoMatchStatus);
                 }
             } catch (err) {
-                setError(err?.response?.data?.message || err?.message || 'Failed to load tournament context');
+                setError(extractApiError(err, 'Failed to load tournament context').message);
             } finally {
                 setLoading(false);
             }
