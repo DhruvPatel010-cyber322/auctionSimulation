@@ -16,6 +16,7 @@ import {
     resolveTransitionDurationSeconds
 } from '../utils/acquisitionConfig.js';
 import { getEffectivePlayerSet, getSetName } from '../utils/playerSets.js';
+import { resolveTeamLogo } from '../data/teams.js';
 
 function attachSession(query, session) {
     if (session && query && typeof query.session === 'function') {
@@ -156,19 +157,23 @@ export async function buildAuctionPayload(state, teams, ctx = null, precomputedS
 
     const standardizedTeams = (teams || []).map((t) => {
         const tObj = t.toObject ? t.toObject() : { ...t };
+        const code = String(tObj.code || tObj.id || '').trim().toUpperCase();
         return {
             ...tObj,
-            id: tObj.code,
+            id: code || tObj.code,
+            code: code || tObj.code,
+            logo: resolveTeamLogo(code, tObj.logo),
             budget: tObj.remainingPurse
         };
     });
 
     let highestBidderObj = null;
     if (stateObj.highestBidder) {
-        const bidderTeam = standardizedTeams.find((t) => t.code === stateObj.highestBidder);
+        const upperBidder = String(stateObj.highestBidder).trim().toUpperCase();
+        const bidderTeam = standardizedTeams.find((t) => String(t.code || '').toUpperCase() === upperBidder);
         highestBidderObj = bidderTeam
             ? { id: bidderTeam.code, name: bidderTeam.name, logo: bidderTeam.logo }
-            : { id: stateObj.highestBidder, name: 'Unknown' };
+            : { id: stateObj.highestBidder, name: 'Unknown', logo: resolveTeamLogo(upperBidder, null) };
     }
 
     const activeSeasonDoc = ctx?.seasonDoc || ctx?.tournament || null;

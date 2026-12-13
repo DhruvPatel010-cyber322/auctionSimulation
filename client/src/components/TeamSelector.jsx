@@ -1,6 +1,7 @@
 import React, { useRef, useEffect } from 'react';
 import { cn } from '../lib/utils';
 import { TEAM_COLORS } from '../constants/teamColors';
+import { getTeamLogo } from '../utils/teamLogos';
 
 const TeamSelector = ({ teams, selectedTeam, onSelect, loading = false, error = '' }) => {
     const scrollRef = useRef(null);
@@ -119,20 +120,26 @@ const TeamSelector = ({ teams, selectedTeam, onSelect, loading = false, error = 
 
                                 {/* Top: Team Abbreviation or Logo */}
                                 <div className="mt-8 z-10 relative flex items-center justify-center w-full">
-                                    {team.logo ? (
-                                        <img
-                                            src={team.logo}
-                                            alt={team.id}
-                                            className="w-40 h-40 object-contain drop-shadow-2xl transition-transform duration-300 group-hover/card:scale-110"
-                                        />
-                                    ) : (
-                                        <h2
-                                            className="text-7xl font-black tracking-tighter uppercase drop-shadow-xl transition-colors duration-300"
-                                            style={{ color: isSelected || !isTaken ? 'var(--team-color)' : '#64748b' }}
-                                        >
-                                            {team.id}
-                                        </h2>
-                                    )}
+                                    {(() => {
+                                        const resolvedLogo = getTeamLogo(team.code || team.id, team.logo);
+                                        if (resolvedLogo) {
+                                            return (
+                                                <img
+                                                    src={resolvedLogo}
+                                                    alt={team.id || team.code}
+                                                    className="w-40 h-40 object-contain drop-shadow-2xl transition-transform duration-300 group-hover/card:scale-110"
+                                                />
+                                            );
+                                        }
+                                        return (
+                                            <h2
+                                                className="text-7xl font-black tracking-tighter uppercase drop-shadow-xl transition-colors duration-300"
+                                                style={{ color: isSelected || !isTaken ? 'var(--team-color)' : '#64748b' }}
+                                            >
+                                                {team.id}
+                                            </h2>
+                                        );
+                                    })()}
                                 </div>
 
                                 {/* Bottom: Info & Status */}

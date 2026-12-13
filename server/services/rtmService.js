@@ -19,6 +19,7 @@ import {
     roundCurrency
 } from '../utils/acquisitionConfig.js';
 import { buildAuctionPayload, recordPlayerCompletionAndMaybeStartTransition } from './auctionSetService.js';
+import { resolveTeamLogo } from '../data/teams.js';
 
 export class RtmError extends Error {
     constructor(message, statusCode = 400) {
@@ -351,7 +352,7 @@ async function completeRtmSale({
         auctionState: updatedAuctionState,
         transitionOutcome,
         player: hydrateSeasonPlayer(playerDoc),
-        winningTeam: { id: winningTeam.code, name: winningTeam.name, logo: winningTeam.logo },
+        winningTeam: { id: winningTeam.code, name: winningTeam.name, logo: resolveTeamLogo(winningTeam.code, winningTeam.logo) },
         formerTeamRemainingRtmCards: formerTeam ? formerTeam.remainingRtmCards : null,
         finalPrice,
         rtmCardConsumed: Boolean(consumeRtmCard),

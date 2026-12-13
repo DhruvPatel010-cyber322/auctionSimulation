@@ -6,7 +6,7 @@ import { useAuth } from '../context/AuthContext';
 
 const MainMenuPage = () => {
     const navigate = useNavigate();
-    const { logout } = useAuth();
+    const { user: authUser, loading: authLoading, isAuthenticated, logout } = useAuth();
     const [loading, setLoading] = useState(true);
     
     // Auth and User State
@@ -18,6 +18,12 @@ const MainMenuPage = () => {
     const [loadError, setLoadError] = useState('');
 
     const initValues = useCallback(async () => {
+        if (authLoading) return;
+        if (isAuthenticated && String(authUser?.role || '').toLowerCase() === 'admin') {
+            navigate('/admin', { replace: true });
+            return;
+        }
+
         const token = localStorage.getItem('token');
         if (!token) {
             navigate('/email-login', { replace: true });
@@ -34,6 +40,10 @@ const MainMenuPage = () => {
 
             if (userRes.ok) {
                 const userData = await userRes.json();
+                if (String(userData?.role || '').toLowerCase() === 'admin') {
+                    navigate('/admin', { replace: true });
+                    return;
+                }
                 setUser(userData);
                 if (userData.username) {
                     setUsername(userData.username);
@@ -53,7 +63,7 @@ const MainMenuPage = () => {
         } finally {
             setLoading(false);
         }
-    }, [navigate, logout]);
+    }, [authLoading, isAuthenticated, authUser?.role, navigate, logout]);
 
     useEffect(() => {
         initValues();

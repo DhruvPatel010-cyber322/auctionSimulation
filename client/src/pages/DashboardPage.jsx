@@ -39,7 +39,7 @@ const DashboardPage = () => {
                 try {
                     const teams = await getTeams(activeSeasonId);
                     if (cancelled) return;
-                    const myData = teams.find(t => t.id?.toLowerCase() === teamId?.toLowerCase());
+                    const myData = teams.find(t => (t.code || t.id)?.toLowerCase() === teamId?.toLowerCase());
                     if (myData) {
                         setStats({
                             budget: myData.remainingPurse,
@@ -76,7 +76,7 @@ const DashboardPage = () => {
             // 2. Find MY updated team stats from the array
             // Socket sync is still real-time source of truth
             if (state.teams && teamId) {
-                const myData = state.teams.find(t => t.id?.toLowerCase() === teamId?.toLowerCase());
+                const myData = state.teams.find(t => (t.code || t.id)?.toLowerCase() === teamId?.toLowerCase());
                 if (myData) {
                     setStats({
                         budget: myData.budget || myData.remainingPurse, // Handle both structures if mixed

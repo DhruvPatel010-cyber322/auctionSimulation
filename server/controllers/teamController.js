@@ -3,6 +3,7 @@ import { resolveControllerContext, SeasonContextError } from '../utils/seasonCon
 import { TOURNAMENT_OPERATIONS, TournamentPolicyError } from '../utils/tournamentPolicy.js';
 import { getFixturesForSeason } from '../services/scheduleService.js';
 import { parseFlexibleScheduleTimestamp } from '../services/scheduleImportHelper.js';
+import { resolveTeamLogo } from '../data/teams.js';
 
 /**
  * Builds a full per-player breakdown for every player in the squad.
@@ -205,7 +206,7 @@ export const getTeamScoringSummary = async (team, tournament, ctx = null) => {
     return {
         id: team.code,
         name: team.name,
-        logo: team.logo,
+        logo: resolveTeamLogo(team.code, team.logo),
         totalPoints: Number((totalFinalized + currentWeekLivePoints).toFixed(2)),
         finalizedTotal: totalFinalized,
         livePoints: currentWeekLivePoints,

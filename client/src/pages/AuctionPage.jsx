@@ -9,6 +9,8 @@ import { placeBid, getPlayers, getRtmState } from '../services/api';
 import { toCr } from '../utils/formatCurrency';
 import { PLAYER_SETS } from '../constants/playerSets';
 import RtmAuctionPanel from '../components/RtmAuctionPanel';
+import TeamLogo from '../components/TeamLogo';
+import { decodeJwtPayload } from '../utils/jwt';
 
 // Isolated countdown components avoid re-rendering bidHistory & recentSales on every timer tick
 const AuctionTimerCard = React.memo(({ timerEndsAt, status, remainingTime, bidDuration, timer, isSold }) => {
@@ -116,14 +118,9 @@ const SetTransitionBadge = React.memo(({ status, transitionEndsAt, remainingTran
 });
 
 function decodeSeasonId() {
-    try {
-        const token = localStorage.getItem('token');
-        if (!token) return null;
-        const payload = JSON.parse(atob(token.split('.')[1]));
-        return payload.seasonId || payload.tournamentId || null;
-    } catch {
-        return null;
-    }
+    const token = localStorage.getItem('token');
+    const payload = decodeJwtPayload(token);
+    return payload?.seasonId || payload?.tournamentId || null;
 }
 
 const AuctionPage = () => {
@@ -762,14 +759,12 @@ const AuctionPage = () => {
                                         <>
                                             <p className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-1">Held By</p>
                                             <div className="flex items-center justify-end gap-2">
-                                                {highestBidder.logo ? (
-                                                    <img src={highestBidder.logo} alt={highestBidder.name} className="w-8 h-8 object-contain" />
-                                                ) : (
-                                                    <div
-                                                        className="w-4 h-4 rounded-full shadow-sm"
-                                                        style={{ backgroundColor: TEAM_COLORS[highestBidder.id?.toLowerCase()] || '#666' }}
-                                                    ></div>
-                                                )}
+                                                <TeamLogo
+                                                    team={highestBidder}
+                                                    className="w-8 h-8 object-contain"
+                                                    fallbackClassName="w-4 h-4 rounded-full shadow-sm text-[8px] text-white"
+                                                    fallbackStyle={{ backgroundColor: TEAM_COLORS[highestBidder.id?.toLowerCase()] || '#666' }}
+                                                />
                                                 <span
                                                     className="text-2xl font-black"
                                                     style={{ color: TEAM_COLORS[highestBidder.id?.toLowerCase()] || '#000' }}
@@ -939,17 +934,13 @@ const AuctionPage = () => {
                                         <div
                                             className="w-10 h-10 rounded-full flex items-center justify-center text-white font-black text-[10px] shadow-sm shrink-0 bg-white overflow-hidden border border-gray-100 p-1"
                                         >
-                                            {teamMeta?.logo ? (
-                                                <img
-                                                    src={teamMeta.logo}
-                                                    alt={bid.team}
-                                                    className="w-full h-full object-contain"
-                                                />
-                                            ) : (
-                                                <div style={{ backgroundColor: tColor, width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                                                    {bid.team?.substring(0, 3).toUpperCase()}
-                                                </div>
-                                            )}
+                                            <TeamLogo
+                                                code={bid.team}
+                                                src={teamMeta?.logo}
+                                                className="w-full h-full object-contain"
+                                                fallbackClassName="w-full h-full text-white text-[10px] font-black rounded-full"
+                                                fallbackStyle={{ backgroundColor: tColor }}
+                                            />
                                         </div>
                                         <div className="flex-1">
                                             <div className="flex items-center justify-between mb-0.5">

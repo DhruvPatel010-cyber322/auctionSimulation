@@ -11,6 +11,7 @@ import {
     Eye
 } from 'lucide-react';
 import { useAdminContext } from '../../components/admin/AdminContext';
+import TeamLogo from '../../components/TeamLogo';
 import {
     getAdminSeasonDetail,
     getSeasonPointsTable,
@@ -241,9 +242,12 @@ const PointsLeaderboardPage = () => {
             label: 'Team',
             render: (row) => (
                 <div className="flex items-center gap-2.5">
-                    {row.logo && (
-                        <img src={row.logo} alt={row.id} className="w-7 h-7 rounded object-contain border border-[#E2E8F0] p-0.5" />
-                    )}
+                    <TeamLogo
+                        code={row.id}
+                        src={row.logo}
+                        className="w-7 h-7 rounded object-contain border border-[#E2E8F0] p-0.5 shrink-0"
+                        fallbackClassName="w-7 h-7 rounded bg-[#F8FAFC] border border-[#E2E8F0] text-[10px] font-semibold text-[#111827] shrink-0"
+                    />
                     <div>
                         <p className="font-medium text-[#111827]">{row.id}</p>
                         <p className="text-xs text-[#64748B]">{row.name}</p>

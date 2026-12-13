@@ -9,7 +9,7 @@ import Season from '../models/Season.js';
 import TournamentUser from '../models/TournamentUser.js';
 import Player from '../models/Player.js';
 import Team from '../models/Team.js'; // Singleton Team Model
-import { TEAMS } from '../data/teams.js'; // Static configs
+import { TEAMS, resolveTeamLogo } from '../data/teams.js'; // Static configs
 import { firebaseAuth } from '../middleware/firebaseAuth.js';
 import { protect } from '../middleware/auth.js';
 import { getTeamScoringSummary } from '../controllers/teamController.js';
@@ -490,7 +490,7 @@ router.post(['/seasons/:id/join', '/tournaments/:id/join'], protect, async (req,
                         seasonNumber: ctx.seasonNumber,
                         seasonName: seasonDoc.seasonName || `Season ${ctx.seasonNumber}`,
                         parentTournamentName: ctx.parentTournament?.name || null,
-                        logo: dbTeam.logo,
+                        logo: resolveTeamLogo(dbTeam.code, dbTeam.logo),
                         readOnly: isClosedOrArchived,
                         username: userDoc ? userDoc.username : null
                     }
@@ -792,14 +792,23 @@ router.get(['/seasons/:id/teams', '/tournaments/:id/teams'], protect, async (req
             TournamentUser.find({
                 ...seasonFilter,
                 teamCode: { $ne: null }
-            }).populate('user', 'username').lean(),
+            }).populate('user', 'username name').lean(),
             ctx.models.Team.find(ctx.scopeFilter).lean(),
             findUserSeasonAssignment(seasonId, req.user.userId)
         ]);
 
-        const takenTeamMap = new Map(takenAssignments.map(a => [a.teamCode, a.user?.username]));
-        const takenTeamCodes = new Set(takenAssignments.map(a => a.teamCode));
-        const dbTeamsMap = new Map(dbTeams.map(t => [String(t.code || '').toUpperCase(), t]));
+        const takenTeamMap = new Map();
+        const takenTeamCodes = new Set();
+        for (const a of takenAssignments) {
+            const normCode = String(a.teamCode || '').trim().toUpperCase();
+            if (!normCode) continue;
+            takenTeamCodes.add(normCode);
+            const ownerLabel = a.user?.username || a.user?.name || null;
+            if (ownerLabel) {
+                takenTeamMap.set(normCode, ownerLabel);
+            }
+        }
+        const dbTeamsMap = new Map(dbTeams.map(t => [String(t.code || '').trim().toUpperCase(), t]));
         const knownCodes = new Set();
 
         const teamsWithStatus = TEAMS.map(team => {
@@ -808,10 +817,11 @@ router.get(['/seasons/:id/teams', '/tournaments/:id/teams'], protect, async (req
             const dbTeam = dbTeamsMap.get(upperCode);
             return {
                 ...team,
+                code: upperCode,
                 isTaken: takenTeamCodes.has(upperCode),
                 ownerUsername: takenTeamMap.get(upperCode) || null,
-                isMyTeam: userAssignment?.teamCode === upperCode,
-                logo: dbTeam?.logo || null,
+                isMyTeam: String(userAssignment?.teamCode || '').trim().toUpperCase() === upperCode,
+                logo: resolveTeamLogo(upperCode, dbTeam?.logo || team.logo),
                 budget: dbTeam?.remainingPurse ?? team.budget,
                 remainingPurse: dbTeam?.remainingPurse ?? null,
                 squadSize: dbTeam?.squadSize ?? 0,
@@ -821,7 +831,7 @@ router.get(['/seasons/:id/teams', '/tournaments/:id/teams'], protect, async (req
         });
 
         for (const dbTeam of dbTeams) {
-            const upperCode = String(dbTeam.code || '').toUpperCase();
+            const upperCode = String(dbTeam.code || '').trim().toUpperCase();
             if (!upperCode || knownCodes.has(upperCode)) continue;
             teamsWithStatus.push({
                 id: upperCode.toLowerCase(),
@@ -832,8 +842,8 @@ router.get(['/seasons/:id/teams', '/tournaments/:id/teams'], protect, async (req
                 textColor: '#ffffff',
                 isTaken: takenTeamCodes.has(upperCode),
                 ownerUsername: takenTeamMap.get(upperCode) || null,
-                isMyTeam: userAssignment?.teamCode === upperCode,
-                logo: dbTeam.logo || null,
+                isMyTeam: String(userAssignment?.teamCode || '').trim().toUpperCase() === upperCode,
+                logo: resolveTeamLogo(upperCode, dbTeam.logo),
                 budget: dbTeam.remainingPurse ?? 120,
                 remainingPurse: dbTeam.remainingPurse ?? null,
                 squadSize: dbTeam.squadSize ?? 0,
@@ -1012,7 +1022,7 @@ router.post(['/seasons/:id/select-team', '/tournaments/:id/select-team'], protec
                 seasonNumber: ctx.seasonNumber,
                 seasonName: seasonDoc.seasonName || `Season ${ctx.seasonNumber}`,
                 parentTournamentName: ctx.parentTournament?.name || null,
-                logo: dbTeam.logo,
+                logo: resolveTeamLogo(dbTeam.code, dbTeam.logo),
                 username: userDoc ? userDoc.username : null
             }
         });

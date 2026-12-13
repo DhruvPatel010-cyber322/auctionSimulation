@@ -1,12 +1,13 @@
 import React, { Suspense } from 'react';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { SocketProvider } from './context/SocketContext';
-import { AuthProvider } from './context/AuthContext';
+import { AuthProvider, useAuth } from './context/AuthContext';
 import ErrorBoundary from './components/ErrorBoundary';
 import RequireAuth from './components/RequireAuth';
 import RequireAdmin from './components/RequireAdmin';
 import RouteFallback from './components/RouteFallback';
 import { lazyWithRetry } from './utils/lazyWithRetry';
+import { resolveRootEntryDestination } from './utils/authRouting';
 
 // Layouts & Entry Flows (code-split by portal so regular/admin/fantasy shells only download when entered)
 const MainLayout = lazyWithRetry(() => import('./layouts/MainLayout'), 'MainLayout');
@@ -58,14 +59,30 @@ const LeaderboardPage = lazyWithRetry(() => import('./pages/LeaderboardPage'), '
 const AllMyFantasyTeamsPage = lazyWithRetry(() => import('./pages/AllMyFantasyTeamsPage'), 'AllMyFantasyTeamsPage');
 const LivePointsPage = lazyWithRetry(() => import('./pages/LivePointsPage'), 'LivePointsPage');
 
+const RootRedirect = () => {
+  const { user, loading, isAuthenticated } = useAuth();
+  const destination = resolveRootEntryDestination({ loading, isAuthenticated, user });
+  if (!destination) {
+    return <RouteFallback label="Restoring session..." />;
+  }
+  return <Navigate to={destination} replace />;
+};
+
+const RouterScopedShell = ({ children }) => {
+  const location = useLocation();
+  return <ErrorBoundary resetKey={location.pathname}>{children}</ErrorBoundary>;
+};
+
 function App() {
   return (
     <ErrorBoundary>
       <AuthProvider>
         <SocketProvider>
           <BrowserRouter>
+            <RouterScopedShell>
             <Suspense fallback={<RouteFallback />}>
               <Routes>
+                <Route path="/" element={<RootRedirect />} />
                 <Route path="/email-login" element={<EmailLoginPage />} />
                 <Route path="/main-menu" element={<MainMenuPage />} />
                 <Route path="/tournaments" element={<TournamentSelectPage />} />
@@ -95,20 +112,19 @@ function App() {
 
                 {/* Protected Routes */}
                 <Route element={<RequireAuth />}>
-                  <Route path="/" element={<MainLayout />}>
-                    <Route index element={<Navigate to="/main-menu" replace />} />
-                    <Route path="dashboard" element={<DashboardPage />} />
-                    <Route path="auction" element={<AuctionPage />} />
-                    <Route path="players" element={<PlayerListPage />} />
-                    <Route path="teams" element={<TeamsPage />} />
-                    <Route path="trade" element={<TradePage />} />
-                    <Route path="rules" element={<RulesPage />} />
-                    <Route path="select-playing-xi" element={<SelectPlayingXI />} />
-                    <Route path="points-table" element={<PointsTablePage />} />
-                    <Route path="match-centre" element={<MatchCentrePage />} />
-                    <Route path="profile" element={<ProfilePage />} />
-                    <Route path="player-points" element={<PlayerPointsPage />} />
-                    <Route path="retention" element={<RetentionPage />} />
+                  <Route element={<MainLayout />}>
+                    <Route path="/dashboard" element={<DashboardPage />} />
+                    <Route path="/auction" element={<AuctionPage />} />
+                    <Route path="/players" element={<PlayerListPage />} />
+                    <Route path="/teams" element={<TeamsPage />} />
+                    <Route path="/trade" element={<TradePage />} />
+                    <Route path="/rules" element={<RulesPage />} />
+                    <Route path="/select-playing-xi" element={<SelectPlayingXI />} />
+                    <Route path="/points-table" element={<PointsTablePage />} />
+                    <Route path="/match-centre" element={<MatchCentrePage />} />
+                    <Route path="/profile" element={<ProfilePage />} />
+                    <Route path="/player-points" element={<PlayerPointsPage />} />
+                    <Route path="/retention" element={<RetentionPage />} />
                   </Route>
 
                   {/* Fantasy Routes (Dream11) */}
@@ -127,6 +143,7 @@ function App() {
                 <Route path="*" element={<div className="p-10 text-center"><h1>404 - Page Not Found</h1><a href="/login" className="text-blue-500">Go Home</a></div>} />
               </Routes>
             </Suspense>
+            </RouterScopedShell>
           </BrowserRouter>
         </SocketProvider>
       </AuthProvider>

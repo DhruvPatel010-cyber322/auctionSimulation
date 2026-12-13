@@ -21,6 +21,7 @@ import {
     TOURNAMENT_OPERATIONS
 } from '../utils/tournamentPolicy.js';
 import { COMPLETED_TRADE_STATUSES } from '../models/tradeSchemaFields.js';
+import { resolveTeamLogo } from '../data/teams.js';
 
 export class TradeError extends Error {
     constructor(message, statusCode = 400, details = null) {
@@ -484,11 +485,23 @@ async function validateTradeTerms({
     };
 }
 
-function hydratePopulatedTrade(ctx, tradeDoc) {
+export function hydratePopulatedTrade(ctx, tradeDoc) {
     if (!tradeDoc) return null;
     const obj = typeof tradeDoc.toObject === 'function' ? tradeDoc.toObject() : { ...tradeDoc };
     obj.offerPlayers = (obj.offerPlayers || []).map(p => hydrateTradePlayer(ctx, p));
     obj.requestPlayers = (obj.requestPlayers || []).map(p => hydrateTradePlayer(ctx, p));
+    if (obj.senderTeam && typeof obj.senderTeam === 'object') {
+        obj.senderTeam = {
+            ...obj.senderTeam,
+            logo: resolveTeamLogo(obj.senderTeam.code || obj.senderTeamCode, obj.senderTeam.logo)
+        };
+    }
+    if (obj.receiverTeam && typeof obj.receiverTeam === 'object') {
+        obj.receiverTeam = {
+            ...obj.receiverTeam,
+            logo: resolveTeamLogo(obj.receiverTeam.code || obj.receiverTeamCode, obj.receiverTeam.logo)
+        };
+    }
     return obj;
 }
 

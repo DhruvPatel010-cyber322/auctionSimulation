@@ -1,7 +1,9 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { API_BASE_URL as API_URL } from '../config';
-import { Trophy, Star } from 'lucide-react';
+import { Trophy, Star, AlertCircle } from 'lucide-react';
 import { cn } from '../lib/utils';
+import TeamLogo from '../components/TeamLogo';
+import { decodeJwtPayload } from '../utils/jwt';
 
 const getTeamPoints = (team) => team.totalPoints ?? 0;
 
@@ -23,8 +25,17 @@ const PointsTablePage = () => {
             }
 
             try {
-                const payload = JSON.parse(atob(localToken.split('.')[1]));
-                const seasonId = payload.seasonId || payload.tournamentId;
+                const payload = decodeJwtPayload(localToken);
+                const seasonId = payload?.seasonId || payload?.tournamentId || (
+                    payload?.role === 'admin' ? sessionStorage.getItem('admin_selected_season_id') : null
+                );
+                if (!seasonId) {
+                    if (!cancelled) {
+                        setError('Select a season to view the points table.');
+                        setLoading(false);
+                    }
+                    return;
+                }
 
                 const res = await fetch(`${API_URL}/api/v2/auth/seasons/${seasonId}/points-table`, {
                     headers: { 'Authorization': `Bearer ${localToken}` }
@@ -136,7 +147,12 @@ const PointsTablePage = () => {
                                         <td className="p-3 md:p-6">
                                             <div className="flex items-center gap-2 md:gap-4">
                                                 <div className="w-9 h-9 md:w-12 md:h-12 rounded-xl bg-gray-100 border border-gray-200 overflow-hidden p-1 shrink-0">
-                                                    {team.logo ? <img src={team.logo} className="w-full h-full object-contain rounded-lg" alt={team.id} /> : <div className="w-full h-full bg-gray-200" />}
+                                                    <TeamLogo
+                                                        team={team}
+                                                        code={team.id}
+                                                        className="w-full h-full object-contain rounded-lg"
+                                                        fallbackClassName="w-full h-full bg-gray-200 text-xs font-bold text-gray-600 rounded-lg"
+                                                    />
                                                 </div>
                                                 <div>
                                                     <div className="font-bold text-gray-900 text-sm md:text-lg group-hover:text-blue-700 transition-colors">{team.name}</div>

@@ -9,6 +9,7 @@ import { useAuth } from '../context/AuthContext';
 import { PLAYER_SETS } from '../constants/playerSets'; // Optional if needed for categories
 
 import { API_BASE_URL as API_URL } from '../config';
+import TeamLogo from '../components/TeamLogo';
 
 
 const TeamsPage = () => {
@@ -24,8 +25,10 @@ const TeamsPage = () => {
         const fetchTeams = async () => {
             try {
                 let data = [];
-                // V2: Check if user is in a season session
-                const seasonId = user?.seasonId || user?.tournamentId;
+                // V2: Check if user is in a season session (or admin inspecting a selected season)
+                const seasonId = user?.seasonId || user?.tournamentId || (
+                    user?.role === 'admin' ? sessionStorage.getItem('admin_selected_season_id') : null
+                );
                 const token = localStorage.getItem('token');
 
                 if (seasonId && token) {
@@ -43,7 +46,8 @@ const TeamsPage = () => {
 
                 // Default Selection: Logged In User's Team
                 if (user?.code) {
-                    const myTeam = data.find(t => t.id === user.code || t.code === user.code);
+                    const targetCode = String(user.code).toUpperCase();
+                    const myTeam = data.find(t => String(t.code || t.id || '').toUpperCase() === targetCode);
                     if (myTeam) setSelectedTeam(myTeam);
                     else if (data.length > 0) setSelectedTeam(data[0]);
                 } else if (data.length > 0) {
@@ -64,15 +68,21 @@ const TeamsPage = () => {
                 if (state.teams) {
                     setTeams(prev => {
                         return state.teams.map(t => {
-                            const existing = prev.find(p => p.id === t.id) || {};
+                            const incomingCode = String(t.code || t.id || '').toUpperCase();
+                            const existing = prev.find(
+                                p => String(p.code || p.id || '').toUpperCase() === incomingCode
+                            ) || {};
+                            const resolvedOwner = t.ownerUsername || existing.ownerUsername || null;
                             return {
                                 ...existing,
                                 ...t,
-                                // Preserve squad data from initial fetch — socket payload doesn't include populated players
+                                // Preserve squad & ownership from initial fetch when socket omits them
                                 playersBought: existing.playersBought || t.playersBought,
                                 playing11: existing.playing11 || t.playing11,
                                 budget: t.remainingPurse || t.budget,
-                                ownerUsername: t.ownerUsername || existing.ownerUsername
+                                logo: t.logo || existing.logo,
+                                ownerUsername: resolvedOwner,
+                                isTaken: Boolean(t.isTaken || existing.isTaken || resolvedOwner)
                             };
                         });
                     });
@@ -80,13 +90,19 @@ const TeamsPage = () => {
                     // Also update selectedTeam if it exists to reflect changes live
                     setSelectedTeam(prev => {
                         if (!prev) return null;
-                        const updated = state.teams.find(t => t.id === prev.id || t.code === prev.code);
+                        const prevCode = String(prev.code || prev.id || '').toUpperCase();
+                        const updated = state.teams.find(
+                            t => String(t.code || t.id || '').toUpperCase() === prevCode
+                        );
                         if (updated) {
+                            const resolvedOwner = updated.ownerUsername || prev.ownerUsername || null;
                             return {
                                 ...prev,
                                 ...updated,
                                 budget: updated.remainingPurse || updated.budget,
-                                ownerUsername: updated.ownerUsername || prev.ownerUsername
+                                logo: updated.logo || prev.logo,
+                                ownerUsername: resolvedOwner,
+                                isTaken: Boolean(updated.isTaken || prev.isTaken || resolvedOwner)
                             };
                         }
                         return prev;
@@ -118,15 +134,17 @@ const TeamsPage = () => {
 
             // New Listener for Real-time Ownership
             const handleTeamTaken = (data) => {
+                const targetCode = String(data?.teamCode || '').toUpperCase();
+                if (!targetCode) return;
                 setTeams(prev => prev.map(t => {
-                    if (t.id === data.teamCode.toLowerCase() || t.code === data.teamCode.toUpperCase()) {
+                    if (String(t.code || t.id || '').toUpperCase() === targetCode) {
                         return { ...t, isTaken: true, ownerUsername: data.ownerUsername };
                     }
                     return t;
                 }));
                 // Also update selected if needed
                 setSelectedTeam(prev => {
-                    if (prev && (prev.id === data.teamCode.toLowerCase() || prev.code === data.teamCode.toUpperCase())) {
+                    if (prev && String(prev.code || prev.id || '').toUpperCase() === targetCode) {
                         return { ...prev, isTaken: true, ownerUsername: data.ownerUsername };
                     }
                     return prev;
@@ -152,7 +170,9 @@ const TeamsPage = () => {
     // this separate fetch loads them on demand per selected team.
     useEffect(() => {
         if (!selectedTeam) return;
-        const seasonId = user?.seasonId || user?.tournamentId;
+        const seasonId = user?.seasonId || user?.tournamentId || (
+            user?.role === 'admin' ? sessionStorage.getItem('admin_selected_season_id') : null
+        );
         const token = localStorage.getItem('token');
         if (!seasonId || !token) return;
 
@@ -261,13 +281,11 @@ const TeamsPage = () => {
                                     )}
                                 >
                                     <div className="w-14 h-14 rounded-full bg-white shadow-sm border border-gray-200 p-1 overflow-hidden">
-                                        {team.logo ? (
-                                            <img src={team.logo} alt={team.name} className="w-full h-full object-cover" />
-                                        ) : (
-                                            <div className="w-full h-full flex items-center justify-center font-bold text-gray-400 bg-gray-100 rounded-full">
-                                                {team.code?.[0]}
-                                            </div>
-                                        )}
+                                        <TeamLogo
+                                            team={team}
+                                            className="w-full h-full object-cover rounded-full"
+                                            fallbackClassName="w-full h-full font-bold text-gray-400 bg-gray-100 rounded-full"
+                                        />
                                     </div>
                                     <div className="text-center">
                                         <div className="font-bold text-xs text-gray-800 line-clamp-1">{team.name}</div>
@@ -294,11 +312,11 @@ const TeamsPage = () => {
 
                             {/* Left: Logo */}
                             <div className="w-32 h-32 md:w-40 md:h-40 flex-shrink-0 bg-white rounded-2xl shadow-lg border border-gray-100 p-4 flex items-center justify-center relative z-10">
-                                {selectedTeam.logo ? (
-                                    <img src={selectedTeam.logo} alt={selectedTeam.name} className="w-full h-full object-contain" />
-                                ) : (
-                                    <div className="text-4xl font-black text-gray-200">{selectedTeam.code}</div>
-                                )}
+                                <TeamLogo
+                                    team={selectedTeam}
+                                    className="w-full h-full object-contain"
+                                    fallbackClassName="w-full h-full text-4xl font-black text-gray-300"
+                                />
                             </div>
 
                             {/* Center: Info */}
@@ -375,7 +393,7 @@ const TeamsPage = () => {
                                         ) : (
                                             <div className="space-y-3">
                                                 {players.map(p => (
-                                                    <div key={p.id} className="flex items-center gap-3 group">
+                                                    <div key={p._id || p.id || p.name} className="flex items-center gap-3 group">
                                                         <div className="w-10 h-10 rounded-full bg-gray-50 border border-gray-100 overflow-hidden flex-shrink-0">
                                                             {p.image ? (
                                                                 <img src={p.image} alt={p.name} className="w-full h-full object-cover" />

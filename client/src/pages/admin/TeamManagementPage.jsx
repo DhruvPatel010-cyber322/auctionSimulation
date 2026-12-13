@@ -13,6 +13,7 @@ import {
     Eye
 } from 'lucide-react';
 import { useAdminContext } from '../../components/admin/AdminContext';
+import TeamLogo from '../../components/TeamLogo';
 import {
     getTeams,
     getSeasonTeamsAndUsers,
@@ -209,17 +210,12 @@ const TeamManagementPage = () => {
                 const code = String(t.code || t.id || '').toUpperCase();
                 return (
                     <div className="flex items-center gap-2.5 min-w-0">
-                        {t.logo ? (
-                            <img
-                                src={t.logo}
-                                alt={t.name}
-                                className="w-8 h-8 rounded-lg object-contain bg-[#F8FAFC] p-1 border border-[#E2E8F0] shrink-0"
-                            />
-                        ) : (
-                            <span className="w-8 h-8 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] flex items-center justify-center text-xs font-semibold text-[#111827] shrink-0">
-                                {code}
-                            </span>
-                        )}
+                        <TeamLogo
+                            team={t}
+                            code={code}
+                            className="w-8 h-8 rounded-lg object-contain bg-[#F8FAFC] p-1 border border-[#E2E8F0] shrink-0"
+                            fallbackClassName="w-8 h-8 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-xs font-semibold text-[#111827] shrink-0"
+                        />
                         <div className="min-w-0">
                             <p className="font-medium text-[#111827] truncate">{t.name}</p>
                             <p className="text-xs font-mono text-[#64748B]">{code}</p>

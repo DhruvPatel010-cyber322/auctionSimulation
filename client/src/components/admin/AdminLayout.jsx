@@ -1,12 +1,14 @@
 import React, { Suspense, useState } from 'react';
-import { Outlet } from 'react-router-dom';
+import { Outlet, useLocation } from 'react-router-dom';
 import { AdminProvider } from './AdminContext';
 import AdminSidebar from './AdminSidebar';
 import AdminHeader from './AdminHeader';
 import AdminContextBar from './AdminContextBar';
 import RouteFallback from '../RouteFallback';
+import ErrorBoundary from '../ErrorBoundary';
 
 const AdminLayoutInner = ({ children }) => {
+    const location = useLocation();
     const [collapsed, setCollapsed] = useState(false);
     const [mobileOpen, setMobileOpen] = useState(false);
 
@@ -25,9 +27,11 @@ const AdminLayoutInner = ({ children }) => {
                     <AdminContextBar compactMobile />
                 </div>
                 <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
-                    <Suspense fallback={<RouteFallback label="Loading view..." />}>
-                        {children || <Outlet />}
-                    </Suspense>
+                    <ErrorBoundary resetKey={location.pathname}>
+                        <Suspense fallback={<RouteFallback label="Loading view..." />}>
+                            {children || <Outlet />}
+                        </Suspense>
+                    </ErrorBoundary>
                 </main>
             </div>
         </div>

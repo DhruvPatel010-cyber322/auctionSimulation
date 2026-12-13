@@ -1,5 +1,5 @@
 import React, { Suspense, useState, useEffect, useCallback } from 'react';
-import { Outlet, NavLink, Link, useNavigate } from 'react-router-dom';
+import { Outlet, NavLink, Link, useNavigate, useLocation } from 'react-router-dom';
 import { LayoutDashboard, Gavel, Users, UserCircle, Menu, X, BookOpen, LogOut, Wallet, Shield, Trophy, Check, ArrowLeftRight, ArrowLeft, Zap, Activity, ListOrdered, Lock } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { useAuth } from '../context/AuthContext';
@@ -7,9 +7,12 @@ import { useSocket } from '../context/SocketContext';
 import { getTeams, getSeasonEntryStatus } from '../services/api';
 import SeasonEndedModal from '../components/SeasonEndedModal';
 import RouteFallback from '../components/RouteFallback';
+import ErrorBoundary from '../components/ErrorBoundary';
+import TeamLogo from '../components/TeamLogo';
 
 const MainLayout = () => {
     const navigate = useNavigate();
+    const location = useLocation();
     const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
     const { user: team, logout, refreshUser } = useAuth(); // Map user to team for compatibility
     const { socket } = useSocket();
@@ -252,15 +255,13 @@ const MainLayout = () => {
                                     <p className="text-[10px] uppercase font-bold text-gray-400 mt-1 tracking-wider">{teamDetails?.username || team.username || team.code || 'Team Account'}</p>
                                 </div>
                                 <div className="w-10 h-10 rounded-full bg-auction-primary/10 border border-auction-primary/20 flex items-center justify-center overflow-hidden p-0.5">
-                                    {(teamDetails?.logo || team.logo) ? (
-                                        <img src={teamDetails?.logo || team.logo} alt={teamDetails?.name || team.name} className="w-full h-full object-cover rounded-full" />
-                                    ) : (
-                                        <div className="w-full h-full bg-auction-primary flex items-center justify-center rounded-full">
-                                            <span className="text-white font-bold text-lg leading-none">
-                                                {team.code?.[0] || team.name?.[0] || 'U'}
-                                            </span>
-                                        </div>
-                                    )}
+                                    <TeamLogo
+                                        team={teamDetails || team}
+                                        code={team.code || team.id}
+                                        src={teamDetails?.logo || team.logo}
+                                        className="w-full h-full object-cover rounded-full"
+                                        fallbackClassName="w-full h-full bg-auction-primary text-white font-bold text-lg leading-none rounded-full"
+                                    />
                                 </div>
                             </div>
                         ) : (
@@ -288,9 +289,11 @@ const MainLayout = () => {
                             </Link>
                         </div>
                     )}
-                    <Suspense fallback={<RouteFallback label="Loading page..." />}>
-                        <Outlet />
-                    </Suspense>
+                    <ErrorBoundary resetKey={location.pathname}>
+                        <Suspense fallback={<RouteFallback label="Loading page..." />}>
+                            <Outlet />
+                        </Suspense>
+                    </ErrorBoundary>
                 </div>
             </main>
 

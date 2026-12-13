@@ -6,16 +6,12 @@ import {
     selectRetentionPlayer,
     removeRetentionPlayer
 } from '../services/api';
+import { decodeJwtPayload } from '../utils/jwt';
 
 function decodeSeasonId() {
-    try {
-        const token = localStorage.getItem('token');
-        if (!token) return null;
-        const payload = JSON.parse(atob(token.split('.')[1]));
-        return payload.seasonId || payload.tournamentId || null;
-    } catch {
-        return null;
-    }
+    const token = localStorage.getItem('token');
+    const payload = decodeJwtPayload(token);
+    return payload?.seasonId || payload?.tournamentId || null;
 }
 
 const RetentionPage = () => {

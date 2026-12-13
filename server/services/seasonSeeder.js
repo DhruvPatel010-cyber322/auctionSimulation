@@ -9,7 +9,7 @@ import SeasonPlayer from '../models/SeasonPlayer.js';
 import SeasonAuctionState from '../models/SeasonAuctionState.js';
 import SeasonTrade from '../models/SeasonTrade.js';
 import SeasonUserInteraction from '../models/SeasonUserInteraction.js';
-import { TEAMS } from '../data/teams.js';
+import { TEAMS, resolveTeamLogo } from '../data/teams.js';
 import { assertTournamentWritable, TOURNAMENT_OPERATIONS } from '../utils/tournamentPolicy.js';
 import { AcquisitionError, validateAuctionConfigFields } from '../utils/acquisitionConfig.js';
 
@@ -468,7 +468,7 @@ export async function createSeasonUnderTournament(parentTournamentId, payload, a
                     season: resolvedSeasonNum,
                     code: resolvedCode,
                     name: t.name,
-                    logo: t.logo || null,
+                    logo: resolveTeamLogo(resolvedCode, t.logo),
                     totalPurse: resolvedPurse,
                     remainingPurse: resolvedPurse,
                     baseRtmCards: validatedRetention.baseRtmCards,

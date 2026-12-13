@@ -9,7 +9,7 @@ import connectDB from './config/db.js';
 import Team from './models/Team.js';
 import Player from './models/Player.js';
 // activeSessions removed in favor of strict DB session management
-import { TEAMS } from './data/teams.js';
+import { TEAMS, resolveTeamLogo } from './data/teams.js';
 import { setupSocket, startAuctionCheckLoop, stopAuctionCheckLoop } from './socketHandler.js';
 import * as auctionController from './controllers/auctionController.js';
 import { restoreAuctionTimers } from './services/auctionTimerRecovery.js';
@@ -237,7 +237,7 @@ app.get('/api/teams/public', async (req, res) => {
         primaryColor: t.primaryColor,
         secondaryColor: t.secondaryColor,
         textColor: t.textColor,
-        logo: logoByCode.get(code) || null
+        logo: resolveTeamLogo(code, logoByCode.get(code) || t.logo)
       };
     });
 
@@ -263,17 +263,19 @@ app.get('/api/teams', protect, async (req, res) => {
     const fetchOwnerMap = async () => {
       const map = new Map();
       try {
-        const targetSeason = ctx.seasonDoc || ctx.tournament || await Season.findOne({ isDefaultLegacy: true, status: { $in: ['ACTIVE', 'RUNNING', 'OPEN'] } }).sort({ createdAt: -1 }).lean();
+        const targetSeason = ctx.seasonDoc || ctx.tournament || await Season.findOne({ isDefaultLegacy: true }).sort({ createdAt: -1 }).lean();
         if (targetSeason) {
           const assignments = await TournamentUser.find({
             $or: [
               { seasonId: targetSeason._id, teamCode: { $ne: null } },
               { tournament: targetSeason._id, teamCode: { $ne: null }, $or: [{ seasonId: { $exists: false } }, { seasonId: null }] }
             ]
-          }).select('teamCode user').populate('user', 'username').lean();
+          }).select('teamCode user').populate('user', 'username name').lean();
           assignments.forEach(a => {
-            if (a.teamCode && a.user) {
-              map.set(a.teamCode.toUpperCase(), a.user.username);
+            const normCode = String(a.teamCode || '').trim().toUpperCase();
+            const ownerLabel = a.user?.username || a.user?.name || null;
+            if (normCode && ownerLabel) {
+              map.set(normCode, ownerLabel);
             }
           });
         }
@@ -289,8 +291,9 @@ app.get('/api/teams', protect, async (req, res) => {
     ]);
 
     const response = teams.map(t => {
-      const config = TEAMS.find(c => c.id === t.code) || {};
-      const owner = ownerMap.get(t.code.toUpperCase());
+      const upperCode = String(t.code || '').trim().toUpperCase();
+      const config = TEAMS.find(c => c.id === upperCode.toLowerCase()) || {};
+      const owner = ownerMap.get(upperCode);
       const teamObj = t.toObject ? t.toObject() : { ...t };
       if (!ctx.isSeasonOne && Array.isArray(teamObj.playersBought)) {
         teamObj.playersBought = teamObj.playersBought.map(hydrateSeasonPlayer);
@@ -300,6 +303,8 @@ app.get('/api/teams', protect, async (req, res) => {
         ...teamObj,
         ...config,
         id: t.code,
+        code: upperCode || t.code,
+        logo: resolveTeamLogo(upperCode, t.logo || config.logo),
         budget: t.remainingPurse,
         ownerUsername: owner || null
       };

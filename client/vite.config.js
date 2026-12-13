@@ -16,6 +16,8 @@ export default defineConfig({
       registerType: 'autoUpdate',
       includeAssets: ['favicon.png'],
       workbox: {
+        cleanupOutdatedCaches: true,
+        navigateFallbackDenylist: [/^\/assets\//, /^\/api\//],
         // Precache only the core shell + essential shared vendor bundles so initial mobile load
         // does not eagerly download unvisited lazy route chunks or Firebase auth SDK.
         globPatterns: [
@@ -33,6 +35,9 @@ export default defineConfig({
             handler: 'StaleWhileRevalidate',
             options: {
               cacheName: 'app-route-chunks',
+              cacheableResponse: {
+                statuses: [200]
+              },
               expiration: {
                 maxEntries: 80,
                 maxAgeSeconds: 7 * 24 * 60 * 60
@@ -45,6 +50,7 @@ export default defineConfig({
         name: 'Auction Arena',
         short_name: 'Auction',
         description: 'Interactive IPL Mock Auction Platform',
+        start_url: '/',
         theme_color: '#2563eb', // auction-primary
         background_color: '#ffffff',
         display: 'standalone',
