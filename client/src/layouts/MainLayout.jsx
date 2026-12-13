@@ -9,6 +9,7 @@ import SeasonEndedModal from '../components/SeasonEndedModal';
 import RouteFallback from '../components/RouteFallback';
 import ErrorBoundary from '../components/ErrorBoundary';
 import TeamLogo from '../components/TeamLogo';
+import { getTeamLogo, normalizeTeamCode, IPL_TEAM_LOGOS } from '../utils/teamLogos';
 
 const MainLayout = () => {
     const navigate = useNavigate();
@@ -17,12 +18,27 @@ const MainLayout = () => {
     const { user: team, logout, refreshUser } = useAuth(); // Map user to team for compatibility
     const { socket } = useSocket();
     const [teamDetails, setTeamDetails] = useState(team);
-    const [budget, setBudget] = useState(team?.remainingPurse || team?.budget || 0);
     const [activeUsers, setActiveUsers] = useState([]);
     const [seasonEntryStatus, setSeasonEntryStatus] = useState(null);
     const [showEndedModal, setShowEndedModal] = useState(false);
 
     const activeSeasonId = team?.seasonId || team?.tournamentId || null;
+    const activeTeamCode = normalizeTeamCode(
+        teamDetails?.seasonId === activeSeasonId
+            ? (teamDetails?.code || teamDetails?.teamCode || teamDetails?.id || team?.code || team?.teamCode || team?.id)
+            : (team?.code || team?.teamCode || team?.id)
+    );
+    const hasCanonicalIplTeam = Boolean(
+        team?.role !== 'spectator' &&
+        activeTeamCode &&
+        (IPL_TEAM_LOGOS[activeTeamCode] || teamDetails?.logo || team?.logo)
+    );
+    const resolvedHeaderLogo = hasCanonicalIplTeam
+        ? getTeamLogo(
+            activeTeamCode,
+            (teamDetails?.seasonId === activeSeasonId ? teamDetails?.logo : null) || team?.logo
+        )
+        : null;
 
     const checkCurrentSeasonStatus = useCallback(async () => {
         if (!activeSeasonId) return;
@@ -52,17 +68,21 @@ const MainLayout = () => {
         return () => { cancelled = true; };
     }, [activeSeasonId]);
 
-    // Sync Budget & Fetch Team Details
+    // Sync Team Details & Logo cleanly across refresh, reconnect, and season switches
     useEffect(() => {
         if (!team) {
             setTeamDetails(null);
-            setBudget(0);
             return;
         }
-        setTeamDetails(team);
-        setBudget(team.remainingPurse || team.budget || 0);
+        const initialCode = normalizeTeamCode(team.code || team.teamCode || team.id);
+        setTeamDetails({
+            ...team,
+            code: initialCode || team.code || null,
+            logo: getTeamLogo(initialCode, team.logo),
+            seasonId: activeSeasonId
+        });
 
-        if (team.role === 'spectator' || !activeSeasonId) {
+        if (team.role === 'spectator' || !activeSeasonId || !initialCode) {
             return;
         }
 
@@ -70,19 +90,29 @@ const MainLayout = () => {
         const fetchTeamDetails = async () => {
             try {
                 const teams = await getTeams(activeSeasonId);
-                if (cancelled) return;
-                const myData = teams.find(t =>
-                    (t.id && team.id && t.id.toLowerCase() === team.id.toLowerCase()) ||
-                    (t.code && team.code && t.code.toLowerCase() === team.code.toLowerCase()) ||
-                    (t.name && team.name && t.name.toLowerCase() === team.name.toLowerCase())
-                );
+                if (cancelled || !Array.isArray(teams)) return;
+                const myData = teams.find(t => {
+                    const candidateCode = normalizeTeamCode(t.code || t.teamCode || t.id);
+                    return (
+                        (candidateCode && candidateCode === initialCode) ||
+                        (t.name && team.name && t.name.toLowerCase() === team.name.toLowerCase())
+                    );
+                });
 
                 if (myData) {
-                    setTeamDetails(prev => ({ ...prev, ...myData }));
-                    setBudget(myData.remainingPurse || myData.budget || 0);
+                    const matchedCode = normalizeTeamCode(myData.code || myData.teamCode || myData.id || initialCode);
+                    setTeamDetails(prev => ({
+                        ...(prev || {}),
+                        ...myData,
+                        code: matchedCode,
+                        logo: getTeamLogo(matchedCode, myData.logo || prev?.logo),
+                        seasonId: activeSeasonId
+                    }));
                 }
             } catch (error) {
-                console.error("Failed to fetch fresh team details:", error);
+                if (!cancelled) {
+                    console.warn('Unable to refresh header team details:', error?.message || error);
+                }
             }
         };
         fetchTeamDetails();
@@ -91,11 +121,20 @@ const MainLayout = () => {
 
     useEffect(() => {
         if (socket && team) {
+            const targetCode = normalizeTeamCode(team.code || team.teamCode || team.id);
             const handleUpdate = (data) => {
-                if (data.teams) {
-                    const myData = data.teams.find(t => t.id === team.id || t.code === team.code);
+                if (Array.isArray(data?.teams) && targetCode) {
+                    const myData = data.teams.find(
+                        t => normalizeTeamCode(t.code || t.teamCode || t.id) === targetCode
+                    );
                     if (myData) {
-                        setBudget(myData.remainingPurse || myData.budget || 0);
+                        setTeamDetails(prev => ({
+                            ...(prev || {}),
+                            ...myData,
+                            code: targetCode,
+                            logo: getTeamLogo(targetCode, myData.logo || prev?.logo),
+                            seasonId: activeSeasonId
+                        }));
                     }
                 }
             };
@@ -105,8 +144,13 @@ const MainLayout = () => {
             };
 
             const handleTeamUpdate = (update) => {
-                if (update.teamCode === team.id || update.teamCode === team.code) {
-                    setBudget(update.remainingPurse);
+                const updateCode = normalizeTeamCode(update?.teamCode || update?.code || update?.id);
+                if (targetCode && updateCode === targetCode) {
+                    setTeamDetails(prev => ({
+                        ...(prev || {}),
+                        remainingPurse: update.remainingPurse ?? prev?.remainingPurse,
+                        squadSize: update.squadSize ?? prev?.squadSize
+                    }));
                 }
             };
 
@@ -137,7 +181,7 @@ const MainLayout = () => {
                 socket.off('season:ended', handleSeasonEvent);
             };
         }
-    }, [socket, team, checkCurrentSeasonStatus]);
+    }, [socket, team, activeSeasonId, checkCurrentSeasonStatus]);
 
     const isSpectatorRole = team?.role === 'spectator';
     const isAdminRole = team?.role === 'admin';
@@ -251,17 +295,29 @@ const MainLayout = () => {
                         {team ? (
                             <div className="flex items-center gap-3 pl-6 border-l border-gray-200">
                                 <div className="text-right hidden sm:block">
-                                    <p className="text-sm font-bold text-gray-900 leading-none">{teamDetails?.name || team.name}</p>
-                                    <p className="text-[10px] uppercase font-bold text-gray-400 mt-1 tracking-wider">{teamDetails?.username || team.username || team.code || 'Team Account'}</p>
+                                    <p className="text-sm font-bold text-gray-900 leading-none">
+                                        {teamDetails?.name || team.name || (isSpectatorRole ? 'Spectator Mode' : 'Team Account')}
+                                    </p>
+                                    <p className="text-[10px] uppercase font-bold text-gray-400 mt-1 tracking-wider">
+                                        {teamDetails?.username || team.username || activeTeamCode || (isSpectatorRole ? 'Spectator' : 'Account')}
+                                    </p>
                                 </div>
-                                <div className="w-10 h-10 rounded-full bg-auction-primary/10 border border-auction-primary/20 flex items-center justify-center overflow-hidden p-0.5">
-                                    <TeamLogo
-                                        team={teamDetails || team}
-                                        code={team.code || team.id}
-                                        src={teamDetails?.logo || team.logo}
-                                        className="w-full h-full object-cover rounded-full"
-                                        fallbackClassName="w-full h-full bg-auction-primary text-white font-bold text-lg leading-none rounded-full"
-                                    />
+                                <div className="w-10 h-10 rounded-full bg-auction-primary/10 border border-auction-primary/20 flex items-center justify-center overflow-hidden p-1 shrink-0">
+                                    {hasCanonicalIplTeam ? (
+                                        <TeamLogo
+                                            team={teamDetails || team}
+                                            code={activeTeamCode}
+                                            src={resolvedHeaderLogo}
+                                            className="w-full h-full object-contain rounded-full"
+                                            fallbackClassName="w-full h-full bg-auction-primary text-white font-bold text-sm leading-none rounded-full"
+                                        />
+                                    ) : (
+                                        <UserCircle
+                                            size={24}
+                                            className="text-gray-500"
+                                            aria-label={isSpectatorRole ? 'Spectator Profile' : 'User Profile'}
+                                        />
+                                    )}
                                 </div>
                             </div>
                         ) : (

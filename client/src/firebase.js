@@ -1,5 +1,12 @@
-import { initializeApp } from "firebase/app";
-import { getAuth } from "firebase/auth";
+import { initializeApp } from 'firebase/app';
+import {
+    getAuth,
+    setPersistence,
+    browserLocalPersistence,
+    browserSessionPersistence,
+    inMemoryPersistence,
+    GoogleAuthProvider
+} from 'firebase/auth';
 
 const firebaseConfig = {
     apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
@@ -12,3 +19,24 @@ const firebaseConfig = {
 
 const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
+
+// Prefer durable local persistence across mobile redirect hops, with graceful fallbacks
+// for iOS Safari / restricted PWA environments where IndexedDB or session storage is limited.
+export const firebasePersistenceReady = (async () => {
+    const candidates = [browserLocalPersistence, browserSessionPersistence, inMemoryPersistence];
+    for (const persistence of candidates) {
+        try {
+            await setPersistence(auth, persistence);
+            return persistence;
+        } catch {
+            // Try next fallback persistence mode
+        }
+    }
+    return null;
+})();
+
+export function createGoogleAuthProvider() {
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
+    return provider;
+}

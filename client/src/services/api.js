@@ -13,17 +13,21 @@ console.log('[API] Connecting to:', API_BASE_URL);
 
 const api = axios.create({
     baseURL: API_BASE_URL,
+    timeout: 45000,
     headers: {
         'Content-Type': 'application/json'
     }
 });
 
-// Add a request interceptor to attach token
+// Add a request interceptor to attach token without clobbering explicit caller headers (e.g. Firebase ID tokens)
 api.interceptors.request.use(
     (config) => {
-        const token = localStorage.getItem('token');
-        if (token) {
-            config.headers.Authorization = `Bearer ${token}`;
+        const hasExplicitAuth = Boolean(config.headers?.Authorization || config.headers?.authorization);
+        if (!hasExplicitAuth) {
+            const token = localStorage.getItem('token');
+            if (token) {
+                config.headers.Authorization = `Bearer ${token}`;
+            }
         }
         return config;
     },

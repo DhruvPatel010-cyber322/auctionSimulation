@@ -17,7 +17,7 @@ export default defineConfig({
       includeAssets: ['favicon.png'],
       workbox: {
         cleanupOutdatedCaches: true,
-        navigateFallbackDenylist: [/^\/assets\//, /^\/api\//],
+        navigateFallbackDenylist: [/^\/assets\//, /^\/api\//, /^\/__\/auth\//],
         // Precache only the core shell + essential shared vendor bundles so initial mobile load
         // does not eagerly download unvisited lazy route chunks or Firebase auth SDK.
         globPatterns: [
