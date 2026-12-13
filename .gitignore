@@ -163,21 +163,11 @@ server/point\ system.zip
 
 server/api_docs.md
 
-# Newly created local unit and MongoDB integration tests (preserve previously tracked baseline tests)
-server/tests/*.integration.test.mjs
-server/tests/auctionRtmStabilization.test.mjs
-server/tests/authAndSessionReliability.test.mjs
-server/tests/automaticSetAuction.test.mjs
-server/tests/globalPlayerMaster.test.mjs
-server/tests/globalPlayerSafetyAudit.test.mjs
-server/tests/phase3AdminIsolation.test.mjs
-server/tests/phase4AdminModules.test.mjs
-server/tests/phase7dConfigAndSchedule.test.mjs
-server/tests/phase7e1MigrationStabilization.test.mjs
-server/tests/phase8PerformanceAndStability.test.mjs
-server/tests/phase11ScheduleAndScoringRecovery.test.mjs
-server/tests/playingXiAndSchedule.test.mjs
-server/tests/tradeSystem.test.mjs
+# Local test suites, mocks, and integration scripts (kept locally on disk, excluded from Git)
+server/tests/
+client/**/__tests__/
+client/**/*.test.*
+client/**/*.spec.*
 
 # Temporary QA scripts, test fixtures, reports, and coverage output
 qa_*.js
