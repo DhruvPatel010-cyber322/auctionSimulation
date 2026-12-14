@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Clock, Gavel, Globe, User, CheckCircle2, Layers } from 'lucide-react';
 import StatusBadge from './StatusBadge';
+import PreviousFantasyTeamCard from '../PreviousFantasyTeamCard';
 import { toCr } from '../../utils/formatCurrency';
 import { cn } from '../../lib/utils';
 
@@ -195,6 +196,17 @@ const AuctionPlayerPanel = ({
                             {processedSet}/{totalSet} processed · {setState.soldCount || 0} sold · {setState.unsoldCount || 0} unsold · {setState.remainingPlayersCount || 0} left
                         </span>
                     </div>
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#475569]">
+                        <span className="px-2 py-0.5 rounded bg-white border border-[#E2E8F0] tabular-nums">
+                            Bid Timer: {setState.bidDurationSeconds ?? auctionState?.bidDuration ?? 15}s
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-white border border-[#E2E8F0] tabular-nums">
+                            Next Player Delay: {setState.transitionDurationSeconds ?? auctionState?.transitionDurationSeconds ?? 3}s
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-white border border-[#E2E8F0] tabular-nums">
+                            RTM Timer: {setState.rtmDurationSeconds ?? auctionState?.rtmDurationSeconds ?? 30}s
+                        </span>
+                    </div>
                     <div className="h-1.5 rounded-full bg-slate-200 overflow-hidden">
                         <div
                             className="h-full bg-[#059669] transition-all duration-300"
@@ -307,6 +319,8 @@ const AuctionPlayerPanel = ({
                                 </p>
                             </div>
                         </div>
+
+                        <PreviousFantasyTeamCard player={currentPlayer} />
                     </div>
                 </div>
             ) : (

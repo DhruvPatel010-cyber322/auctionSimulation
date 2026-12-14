@@ -9,7 +9,8 @@ import {
     ListFilter,
     Lock,
     Square,
-    ChevronDown
+    ChevronDown,
+    SlidersHorizontal
 } from 'lucide-react';
 import { toCr } from '../../utils/formatCurrency';
 import { cn } from '../../lib/utils';
@@ -24,6 +25,7 @@ const AuctionControlPanel = ({
     submittingAction = null,
     onStartAuction,
     onStartSet,
+    onRequestConfigureStartSet,
     onStopAuto,
     onChangeMode,
     onNextPlayer,
@@ -187,11 +189,28 @@ const AuctionControlPanel = ({
                     )}
 
                     {automationMode === 'AUTO_SET' ? (
-                        <div className="space-y-2">
+                        <div className="space-y-2.5">
+                            <div className="px-3 py-2 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-[11px] text-[#475569] flex items-center justify-between gap-2">
+                                <span className="inline-flex items-center gap-1 font-medium text-[#111827]">
+                                    <SlidersHorizontal size={12} className="text-[#059669]" />
+                                    Saved Set Timers
+                                </span>
+                                <span className="tabular-nums">
+                                    {auctionState?.lastSetTimingConfig?.bidDurationSeconds ?? auctionState?.bidDuration ?? 15}s ·{' '}
+                                    {auctionState?.lastSetTimingConfig?.transitionDurationSeconds ?? auctionState?.transitionDurationSeconds ?? 3}s ·{' '}
+                                    {auctionState?.lastSetTimingConfig?.rtmDurationSeconds ?? auctionState?.rtmDurationSeconds ?? 30}s
+                                </span>
+                            </div>
                             <button
                                 type="button"
                                 disabled={!canStartSelectedSet}
-                                onClick={() => onStartSet?.(Number(selectedSetNumber))}
+                                onClick={() => {
+                                    if (onRequestConfigureStartSet) {
+                                        onRequestConfigureStartSet(selectedSetObj || { setNumber: Number(selectedSetNumber) });
+                                    } else {
+                                        onStartSet?.(Number(selectedSetNumber));
+                                    }
+                                }}
                                 className="w-full py-2.5 rounded-lg bg-[#059669] hover:bg-[#047857] disabled:opacity-40 text-white text-sm font-medium inline-flex items-center justify-center gap-1.5"
                             >
                                 <Play size={14} />
@@ -199,8 +218,8 @@ const AuctionControlPanel = ({
                                     {submittingAction === 'startSet'
                                         ? 'Starting Set...'
                                         : selectedSetObj
-                                        ? `Start Set ${selectedSetObj.setNumber}`
-                                        : 'Start Set'}
+                                        ? `Configure & Start Set ${selectedSetObj.setNumber}`
+                                        : 'Configure & Start Set'}
                                 </span>
                             </button>
 
@@ -208,7 +227,13 @@ const AuctionControlPanel = ({
                                 <button
                                     type="button"
                                     disabled={controlsDisabled || retentionBlockingStart}
-                                    onClick={() => onStartSet?.(nextEligibleSet.setNumber)}
+                                    onClick={() => {
+                                        if (onRequestConfigureStartSet) {
+                                            onRequestConfigureStartSet(nextEligibleSet);
+                                        } else {
+                                            onStartSet?.(nextEligibleSet.setNumber);
+                                        }
+                                    }}
                                     className="w-full py-2 rounded-lg bg-white hover:bg-[#F8FAFC] border border-[#E2E8F0] text-[#059669] text-xs font-medium inline-flex items-center justify-center gap-1.5"
                                 >
                                     <SkipForward size={13} />

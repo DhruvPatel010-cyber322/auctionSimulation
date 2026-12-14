@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
     Gavel,
@@ -7,7 +7,9 @@ import {
     CheckCircle2,
     ArrowLeft,
     RotateCcw,
-    Search
+    Search,
+    SlidersHorizontal,
+    X
 } from 'lucide-react';
 import { useAdminContext } from '../../components/admin/AdminContext';
 import { useSocket } from '../../context/SocketContext';
@@ -59,6 +61,16 @@ const AuctionManagementPage = () => {
     const [forceSellConfirm, setForceSellConfirm] = useState(null);
     const [showUnsoldDrawer, setShowUnsoldDrawer] = useState(false);
     const [unsoldSearch, setUnsoldSearch] = useState('');
+    const [upcomingSearch, setUpcomingSearch] = useState('');
+    const [upcomingSetFilter, setUpcomingSetFilter] = useState('ALL');
+    const [startSetConfigTarget, setStartSetConfigTarget] = useState(null);
+    const [timingDraft, setTimingDraft] = useState({
+        bidDurationSeconds: '15',
+        transitionDurationSeconds: '3',
+        rtmDurationSeconds: '30'
+    });
+    const [timingError, setTimingError] = useState('');
+    const completedRtmTxIdsRef = useRef(new Set());
 
     const activeSeason = seasonDetail || selectedSeason;
     const isEndedOrClosed =
@@ -97,11 +109,15 @@ const AuctionManagementPage = () => {
             setPlayers(Array.isArray(playersRes) ? playersRes : []);
             const sDoc = detailRes?.season || detailRes?.tournament || null;
             setSeasonDetail(sDoc);
-            setRtmState(statusRes?.rtmState || null);
+            const nextRtm = statusRes?.rtmState;
+            setRtmState(nextRtm?.active && !completedRtmTxIdsRef.current.has(nextRtm?.txId) ? nextRtm : null);
 
             if (Number(sDoc?.seasonNumber ?? sDoc?.season ?? 1) >= 2) {
                 getRtmState(selectedSeasonId)
-                    .then((r) => setRtmState(r?.rtmState || null))
+                    .then((r) => {
+                        const fetched = r?.rtmState;
+                        setRtmState(fetched?.active && !completedRtmTxIdsRef.current.has(fetched?.txId) ? fetched : null);
+                    })
                     .catch(() => {});
             }
         } catch (err) {
@@ -130,7 +146,14 @@ const AuctionManagementPage = () => {
         const handleStatePayload = (data) => {
             if (data?.seasonId && String(data.seasonId) !== String(selectedSeasonId)) return;
             setAuctionState((prev) => applyAuctionStatePatch(prev, data));
-            if (data?.rtmState) setRtmState(data.rtmState);
+            if ('rtmState' in (data || {})) {
+                const incomingRtm = data?.rtmState;
+                if (incomingRtm?.active && !completedRtmTxIdsRef.current.has(incomingRtm?.txId)) {
+                    setRtmState(incomingRtm);
+                } else {
+                    setRtmState(null);
+                }
+            }
         };
 
         const handleBidUpdatePayload = (data) => {
@@ -168,29 +191,45 @@ const AuctionManagementPage = () => {
 
         const handleRtmOpportunity = (data) => {
             if (data?.seasonId && String(data.seasonId) !== String(selectedSeasonId)) return;
-            setRtmState({ ...data?.rtmState, player: data?.player });
+            const incoming = data?.rtmState;
+            if (!incoming?.active || completedRtmTxIdsRef.current.has(incoming?.txId)) return;
+            setRtmState({ ...incoming, player: data?.player || incoming?.player });
             appendEventLog('RTM', `RTM opportunity opened for ${data?.player?.name || 'Player'}`);
         };
 
         const handleRtmTransition = (data) => {
             if (data?.seasonId && String(data.seasonId) !== String(selectedSeasonId)) return;
-            if (data?.rtmState) setRtmState((prev) => ({ ...prev, ...data.rtmState }));
+            const incoming = data?.rtmState;
+            if (!incoming?.active || completedRtmTxIdsRef.current.has(incoming?.txId)) return;
+            setRtmState((prev) => {
+                if (prev?.txId && incoming?.txId && prev.txId === incoming.txId) {
+                    if (Number(incoming.roundVersion || 0) < Number(prev.roundVersion || 0)) return prev;
+                }
+                return { ...prev, ...incoming, player: data?.player || incoming?.player || prev?.player };
+            });
         };
 
         const handleRtmCompleted = (data) => {
             if (data?.seasonId && String(data.seasonId) !== String(selectedSeasonId)) return;
-            setRtmState(
-                data?.auctionState?.rtmState || {
-                    active: false,
-                    phase: 'COMPLETED',
-                    winnerTeamCode: data?.winningTeam?.id,
-                    finalPrice: data?.finalPrice,
-                    rtmCardConsumed: data?.rtmCardConsumed,
-                    player: data?.player
-                }
-            );
-            appendEventLog('RTM_DONE', `RTM completed for ${data?.player?.name || 'Player'}`);
+            const txId = data?.txId || data?.auctionState?.rtmState?.txId;
+            if (txId) completedRtmTxIdsRef.current.add(txId);
+            setRtmState(null);
+            setAuctionState((prev) => (prev ? { ...prev, rtmState: { active: false, phase: 'NONE', txId } } : prev));
+            const outcomeMsg =
+                data?.outcome === 'RTM_TIMEOUT' || data?.timedOut
+                    ? `RTM stage timed out — ${data?.player?.name || 'Player'} sold to ${data?.winningTeam?.id || 'winner'} at ₹${toCr(data?.finalPrice || 0)} Cr`
+                    : `RTM completed for ${data?.player?.name || 'Player'} (${data?.winningTeam?.id || 'winner'} · ₹${toCr(data?.finalPrice || 0)} Cr)`;
+            appendEventLog('RTM_DONE', outcomeMsg);
+            setSuccessMsg(outcomeMsg);
+            getPlayers({}, selectedSeasonId).then((res) => Array.isArray(res) && setPlayers(res)).catch(() => {});
             socket.emit('auction:request_sync', selectedSeasonId);
+        };
+
+        const handleRtmTimeout = (data) => {
+            if (data?.seasonId && String(data.seasonId) !== String(selectedSeasonId)) return;
+            if (data?.txId) completedRtmTxIdsRef.current.add(data.txId);
+            setRtmState(null);
+            appendEventLog('RTM_TIMEOUT', `RTM deadline expired for ${data?.player?.name || 'Player'}`);
         };
 
         const handleSetCompleted = (data) => {
@@ -213,6 +252,7 @@ const AuctionManagementPage = () => {
         socket.on('rtm:counter_submitted', handleRtmTransition);
         socket.on('rtm:former_final_decision', handleRtmTransition);
         socket.on('rtm:completed', handleRtmCompleted);
+        socket.on('rtm:timeout', handleRtmTimeout);
         socket.on('auction:set_completed', handleSetCompleted);
 
         return () => {
@@ -229,6 +269,7 @@ const AuctionManagementPage = () => {
             socket.off('rtm:counter_submitted', handleRtmTransition);
             socket.off('rtm:former_final_decision', handleRtmTransition);
             socket.off('rtm:completed', handleRtmCompleted);
+            socket.off('rtm:timeout', handleRtmTimeout);
             socket.off('auction:set_completed', handleSetCompleted);
         };
     }, [socket, selectedSeasonId, appendEventLog]);
@@ -261,6 +302,80 @@ const AuctionManagementPage = () => {
         () => players.filter((p) => p.status === 'SOLD').slice(0, 20),
         [players]
     );
+
+    const upcomingPlayers = useMemo(() => {
+        const list = players
+            .filter((p) => p.status === 'AVAILABLE')
+            .sort((a, b) => {
+                const sa = Number(a.setNumber ?? a.auctionSet ?? 999);
+                const sb = Number(b.setNumber ?? b.auctionSet ?? 999);
+                if (sa !== sb) return sa - sb;
+                return Number(b.basePrice || 0) - Number(a.basePrice || 0);
+            });
+        const q = upcomingSearch.trim().toLowerCase();
+        return list.filter((p) => {
+            if (upcomingSetFilter !== 'ALL' && String(p.setNumber ?? p.auctionSet ?? '') !== String(upcomingSetFilter)) {
+                return false;
+            }
+            if (!q) return true;
+            return (
+                String(p.name || '').toLowerCase().includes(q) ||
+                String(p.role || '').toLowerCase().includes(q) ||
+                String(p.country || '').toLowerCase().includes(q)
+            );
+        });
+    }, [players, upcomingSearch, upcomingSetFilter]);
+
+    const openConfigureStartSet = useCallback(
+        (setObj) => {
+            if (!setObj || setObj.setNumber == null) return;
+            const last = auctionState?.lastSetTimingConfig || {};
+            const cfg = activeSeason?.auctionConfig || {};
+            setTimingDraft({
+                bidDurationSeconds: String(last.bidDurationSeconds ?? cfg.bidDuration ?? auctionState?.bidDuration ?? 15),
+                transitionDurationSeconds: String(
+                    last.transitionDurationSeconds ?? cfg.transitionTimer ?? auctionState?.transitionDurationSeconds ?? 3
+                ),
+                rtmDurationSeconds: String(last.rtmDurationSeconds ?? cfg.rtmDecisionDuration ?? auctionState?.rtmDurationSeconds ?? 30)
+            });
+            setTimingError('');
+            setStartSetConfigTarget(setObj);
+        },
+        [auctionState, activeSeason]
+    );
+
+    const handleConfirmConfigureStartSet = async (e) => {
+        e.preventDefault();
+        if (!startSetConfigTarget) return;
+        const bidSec = Number(timingDraft.bidDurationSeconds);
+        const transSec = Number(timingDraft.transitionDurationSeconds);
+        const rtmSec = Number(timingDraft.rtmDurationSeconds);
+        if (!Number.isInteger(bidSec) || bidSec < 5 || bidSec > 300) {
+            setTimingError('Bid duration must be a whole number between 5 and 300 seconds.');
+            return;
+        }
+        if (!Number.isInteger(transSec) || transSec < 0 || transSec > 120) {
+            setTimingError('Next player delay must be a whole number between 0 and 120 seconds.');
+            return;
+        }
+        if (!Number.isInteger(rtmSec) || rtmSec < 5 || rtmSec > 300) {
+            setTimingError('RTM decision duration must be a whole number between 5 and 300 seconds.');
+            return;
+        }
+        const targetSet = startSetConfigTarget;
+        setTimingError('');
+        await runAction(
+            'startSet',
+            () =>
+                startSetAuction(targetSet.setNumber, selectedSeasonId, {
+                    bidDurationSeconds: bidSec,
+                    transitionDurationSeconds: transSec,
+                    rtmDurationSeconds: rtmSec
+                }),
+            `Started Set ${targetSet.setNumber} (${bidSec}s bid · ${transSec}s delay · ${rtmSec}s RTM).`
+        );
+        setStartSetConfigTarget(null);
+    };
 
     const unsoldList = useMemo(() => {
         const list = players.filter((p) => p.status === 'UNSOLD');
@@ -317,6 +432,7 @@ const AuctionManagementPage = () => {
     const secondaryTabs = [
         { id: 'BIDS', label: 'Current Bids', count: bidHistory.length },
         { id: 'TEAMS', label: 'Team Purses', count: teams.length },
+        { id: 'UPCOMING', label: 'Upcoming Eligible', count: playerCounts.available },
         { id: 'SALES', label: 'Recent Sales', count: recentSales.length },
         { id: 'ACTIVITY', label: 'Live Events', count: activityLog.length }
     ];
@@ -374,7 +490,7 @@ const AuctionManagementPage = () => {
                                 highestBidder={auctionState?.highestBidder}
                             />
 
-                            {seasonNumber >= 2 && (rtmState?.active || rtmState?.phase === 'COMPLETED') && (
+                            {seasonNumber >= 2 && rtmState?.active && rtmState?.phase !== 'COMPLETED' && rtmState?.phase !== 'NONE' && (
                                 <RtmAuctionPanel
                                     tournamentId={selectedSeasonId}
                                     rtmState={rtmState}
@@ -401,6 +517,7 @@ const AuctionManagementPage = () => {
                                 onStartSet={(setNum) =>
                                     runAction('startSet', () => startSetAuction(setNum, selectedSeasonId), `Started Set ${setNum} automatic auction.`)
                                 }
+                                onRequestConfigureStartSet={openConfigureStartSet}
                                 onStopAuto={() =>
                                     runAction('stopAuto', () => stopAutoSetAuction(selectedSeasonId), 'Automatic progression stopped.')
                                 }
@@ -453,6 +570,58 @@ const AuctionManagementPage = () => {
 
                         {activeSecondaryTab === 'TEAMS' && (
                             <TeamPurseTable teams={teams} maxSquad={maxSquad} maxOverseas={maxOverseas} />
+                        )}
+
+                        {activeSecondaryTab === 'UPCOMING' && (
+                            <div className="bg-white border border-[#E2E8F0] rounded-lg p-4 space-y-3">
+                                <div className="flex flex-col sm:flex-row gap-2.5">
+                                    <div className="relative flex-1">
+                                        <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[#64748B]" />
+                                        <input
+                                            type="text"
+                                            value={upcomingSearch}
+                                            onChange={(e) => setUpcomingSearch(e.target.value)}
+                                            placeholder="Filter eligible players by name, role, country..."
+                                            className="w-full h-9 pl-9 pr-3 rounded-lg bg-white border border-[#E2E8F0] text-sm text-[#111827] placeholder-[#94A3B8] focus:outline-none focus:border-[#059669]"
+                                        />
+                                    </div>
+                                    <select
+                                        value={upcomingSetFilter}
+                                        onChange={(e) => setUpcomingSetFilter(e.target.value)}
+                                        className="h-9 px-3 rounded-lg bg-white border border-[#E2E8F0] text-xs text-[#111827]"
+                                    >
+                                        <option value="ALL">All Sets ({playerCounts.available})</option>
+                                        {(auctionState?.setsSummary || []).map((s) => (
+                                            <option key={s.setNumber} value={String(s.setNumber)}>
+                                                Set {s.setNumber}: {s.setName} ({s.availableCount})
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+
+                                {upcomingPlayers.length === 0 ? (
+                                    <p className="py-8 text-center text-xs text-[#64748B]">
+                                        No eligible players match your filter.
+                                    </p>
+                                ) : (
+                                    <div className="divide-y divide-[#E2E8F0] border border-[#E2E8F0] rounded-lg max-h-96 overflow-y-auto">
+                                        {upcomingPlayers.slice(0, 60).map((p) => (
+                                            <div key={p._id} className="px-4 py-2.5 flex items-center justify-between gap-3 text-xs">
+                                                <div className="min-w-0">
+                                                    <p className="font-medium text-[#111827] truncate">{p.name}</p>
+                                                    <p className="text-[#64748B]">
+                                                        Set {p.setNumber ?? p.auctionSet ?? '—'} · {p.role} · {p.country}
+                                                        {p.formerTeamCode ? ` · Prev: ${p.formerTeamCode}` : ''}
+                                                    </p>
+                                                </div>
+                                                <span className="font-semibold text-[#059669] tabular-nums shrink-0">
+                                                    ₹{toCr(p.basePrice ?? 0)} Cr
+                                                </span>
+                                            </div>
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
                         )}
 
                         {activeSecondaryTab === 'SALES' && (
@@ -582,6 +751,119 @@ const AuctionManagementPage = () => {
                     )}
                 </div>
             </DetailDrawer>
+
+            {startSetConfigTarget && (
+                <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+                    <form
+                        onSubmit={handleConfirmConfigureStartSet}
+                        className="w-full max-w-md bg-white border border-[#E2E8F0] rounded-xl shadow-xl overflow-hidden"
+                    >
+                        <div className="px-5 py-4 border-b border-[#E2E8F0] flex items-center justify-between">
+                            <div className="flex items-center gap-2">
+                                <SlidersHorizontal size={16} className="text-[#059669]" />
+                                <h3 className="text-sm font-semibold text-[#111827]">
+                                    Configure &amp; Start Set {startSetConfigTarget.setNumber}
+                                </h3>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => setStartSetConfigTarget(null)}
+                                className="p-1 rounded-md text-[#64748B] hover:text-[#111827] hover:bg-slate-100"
+                            >
+                                <X size={16} />
+                            </button>
+                        </div>
+
+                        <div className="p-5 space-y-4">
+                            {startSetConfigTarget.setName && (
+                                <p className="text-xs text-[#64748B]">
+                                    Starting <span className="font-semibold text-[#111827]">{startSetConfigTarget.setName}</span>
+                                    {startSetConfigTarget.availableCount != null
+                                        ? ` (${startSetConfigTarget.availableCount} eligible players)`
+                                        : ''}
+                                    . Timers lock for this set until completed.
+                                </p>
+                            )}
+
+                            <div>
+                                <label className="block text-xs font-medium text-[#111827] mb-1">
+                                    Bid Countdown Duration (seconds)
+                                </label>
+                                <input
+                                    type="number"
+                                    min={5}
+                                    max={300}
+                                    step={1}
+                                    required
+                                    value={timingDraft.bidDurationSeconds}
+                                    onChange={(e) => setTimingDraft((prev) => ({ ...prev, bidDurationSeconds: e.target.value }))}
+                                    className="w-full h-9 px-3 rounded-lg border border-[#E2E8F0] text-sm text-[#111827] tabular-nums focus:outline-none focus:border-[#059669]"
+                                />
+                                <p className="text-[11px] text-[#64748B] mt-1">Allowed range: 5–300s per player bid turn.</p>
+                            </div>
+
+                            <div>
+                                <label className="block text-xs font-medium text-[#111827] mb-1">
+                                    Next Player Transition Delay (seconds)
+                                </label>
+                                <input
+                                    type="number"
+                                    min={0}
+                                    max={120}
+                                    step={1}
+                                    required
+                                    value={timingDraft.transitionDurationSeconds}
+                                    onChange={(e) => setTimingDraft((prev) => ({ ...prev, transitionDurationSeconds: e.target.value }))}
+                                    className="w-full h-9 px-3 rounded-lg border border-[#E2E8F0] text-sm text-[#111827] tabular-nums focus:outline-none focus:border-[#059669]"
+                                />
+                                <p className="text-[11px] text-[#64748B] mt-1">Allowed range: 0–120s (0s skips the post-player pause).</p>
+                            </div>
+
+                            <div>
+                                <label className="block text-xs font-medium text-[#111827] mb-1">
+                                    RTM Decision Countdown (seconds)
+                                </label>
+                                <input
+                                    type="number"
+                                    min={5}
+                                    max={300}
+                                    step={1}
+                                    required
+                                    value={timingDraft.rtmDurationSeconds}
+                                    onChange={(e) => setTimingDraft((prev) => ({ ...prev, rtmDurationSeconds: e.target.value }))}
+                                    className="w-full h-9 px-3 rounded-lg border border-[#E2E8F0] text-sm text-[#111827] tabular-nums focus:outline-none focus:border-[#059669]"
+                                />
+                                <p className="text-[11px] text-[#64748B] mt-1">Allowed range: 5–300s per active RTM decision stage.</p>
+                            </div>
+
+                            {timingError && (
+                                <p className="text-xs font-medium text-[#DC2626] bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+                                    {timingError}
+                                </p>
+                            )}
+                        </div>
+
+                        <div className="px-5 py-3.5 bg-[#F8FAFC] border-t border-[#E2E8F0] flex items-center justify-end gap-2">
+                            <button
+                                type="button"
+                                onClick={() => setStartSetConfigTarget(null)}
+                                className="px-3.5 py-2 rounded-lg border border-[#E2E8F0] bg-white text-xs font-medium text-[#475569] hover:text-[#111827]"
+                            >
+                                Cancel
+                            </button>
+                            <button
+                                type="submit"
+                                disabled={submittingAction === 'startSet'}
+                                className="px-4 py-2 rounded-lg bg-[#059669] hover:bg-[#047857] disabled:opacity-50 text-white text-xs font-semibold"
+                            >
+                                {submittingAction === 'startSet'
+                                    ? 'Starting Set...'
+                                    : `Start Set ${startSetConfigTarget.setNumber}`}
+                            </button>
+                        </div>
+                    </form>
+                </div>
+            )}
         </div>
     );
 };

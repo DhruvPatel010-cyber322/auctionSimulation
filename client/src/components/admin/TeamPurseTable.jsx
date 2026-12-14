@@ -73,6 +73,16 @@ const TeamPurseTable = ({
                 }
             },
             {
+                key: 'remainingRtmCards',
+                label: 'RTM Left',
+                numeric: true,
+                render: (t) => (
+                    <span className="text-[#111827] font-medium tabular-nums">
+                        {t.remainingRtmCards != null ? t.remainingRtmCards : '—'}
+                    </span>
+                )
+            },
+            {
                 key: 'status',
                 label: 'Status',
                 render: (t) => {

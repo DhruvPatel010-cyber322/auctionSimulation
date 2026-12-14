@@ -110,10 +110,19 @@ export const startAuction = async (seasonId = null) => {
     return response.data;
 };
 
-export const startSetAuction = async (setNumber = null, seasonId = null) => {
+export const startSetAuction = async (setNumber = null, seasonId = null, timingOptions = {}) => {
     const payload = {};
     if (setNumber !== null && setNumber !== undefined && setNumber !== '') payload.setNumber = Number(setNumber);
     if (seasonId) payload.seasonId = seasonId;
+    if (timingOptions?.bidDurationSeconds !== undefined && timingOptions?.bidDurationSeconds !== '') {
+        payload.bidDurationSeconds = Number(timingOptions.bidDurationSeconds);
+    }
+    if (timingOptions?.transitionDurationSeconds !== undefined && timingOptions?.transitionDurationSeconds !== '') {
+        payload.transitionDurationSeconds = Number(timingOptions.transitionDurationSeconds);
+    }
+    if (timingOptions?.rtmDurationSeconds !== undefined && timingOptions?.rtmDurationSeconds !== '') {
+        payload.rtmDurationSeconds = Number(timingOptions.rtmDurationSeconds);
+    }
     const response = await api.post('/api/auction/set/start', payload);
     return response.data;
 };
