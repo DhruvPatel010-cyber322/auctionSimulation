@@ -108,6 +108,23 @@ const seasonTeamSchema = new mongoose.Schema({
         order: { type: Number, required: true },
         price: { type: Number, required: true }
     }],
+    retentionSubmitted: {
+        type: Boolean,
+        default: false
+    },
+    retentionSubmittedAt: {
+        type: Date,
+        default: null
+    },
+    retentionSubmittedBy: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'User',
+        default: null
+    },
+    retentionSubmissionTxId: {
+        type: String,
+        default: null
+    },
     retentionCost: {
         type: Number,
         default: 0

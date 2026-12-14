@@ -135,9 +135,15 @@ export const nextPlayer = async (seasonId = null) => {
     return response.data;
 };
 
-export const placeBid = async (amount) => {
-    // Rely on Authorization header for team identification
-    const response = await api.post('/api/auction/bid', { amount });
+export const placeBid = async (amount, options = {}) => {
+    // Rely on Authorization header for team identification; forward expectedPlayerId/expectedRoundVersion/seasonId safely
+    const payload = { amount };
+    if (options?.expectedPlayerId) payload.expectedPlayerId = options.expectedPlayerId;
+    if (options?.expectedRoundVersion !== undefined && options?.expectedRoundVersion !== null) {
+        payload.expectedRoundVersion = options.expectedRoundVersion;
+    }
+    if (options?.seasonId) payload.seasonId = options.seasonId;
+    const response = await api.post('/api/auction/bid', payload);
     return response.data;
 };
 
@@ -366,6 +372,11 @@ export const getRetentionSummary = async (seasonId) => {
 
 export const getMyTeamRetention = async (seasonId) => {
     const response = await api.get(`/api/v2/auth/seasons/${seasonId}/retention/my-team`);
+    return response.data;
+};
+
+export const submitFinalRetention = async (seasonId, payload) => {
+    const response = await api.post(`/api/v2/auth/seasons/${seasonId}/retention/submit`, payload);
     return response.data;
 };
 

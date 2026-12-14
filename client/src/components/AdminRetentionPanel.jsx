@@ -67,7 +67,9 @@ const AdminRetentionPanel = ({ tournament, onRetentionUpdated }) => {
 
     if (!isSeasonTwoPlus) return null;
 
-    const anyTeamHasRetentions = teams.some((t) => (t.retainedPlayers || []).length > 0);
+    const anyTeamHasRetentions = teams.some(
+        (t) => Boolean(t.retentionSubmitted) || (t.retainedPlayers || []).length > 0
+    );
     const configDisabled = retentionLocked || anyTeamHasRetentions || savingConfig;
 
     const handleMaxRetentionsChange = (val) => {
@@ -419,9 +421,11 @@ const AdminRetentionPanel = ({ tournament, onRetentionUpdated }) => {
                                 const unused = Math.max(0, maxRetNum - actual);
                                 const totalRtm = Math.max(0, (t.baseRtmCards ?? baseRtmNum) + unused + (t.adminBonusRtmCards || 0) - (t.usedRtmCards || 0));
                                 return (
-                                    <div key={t.code} className="flex justify-between tabular-nums">
-                                        <span>{t.code}: Retained {actual}/{maxRetNum}, Unused {unused}</span>
-                                        <strong className="text-[#059669]">{totalRtm} RTM</strong>
+                                    <div key={t.code} className="flex justify-between tabular-nums gap-2">
+                                        <span>
+                                            {t.code}: {t.retentionSubmitted ? 'Submitted' : 'Not submitted'} · Retained {actual}/{maxRetNum}, Unused {unused}
+                                        </span>
+                                        <strong className="text-[#059669] shrink-0">{totalRtm} RTM</strong>
                                     </div>
                                 );
                             })}

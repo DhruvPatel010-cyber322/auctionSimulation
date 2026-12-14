@@ -12,14 +12,35 @@ import {
     TournamentPolicyError
 } from '../utils/tournamentPolicy.js';
 import { validateRetentionConfig } from './seasonSeeder.js';
-import { resolveAuthoritativePlayerOverseas } from '../utils/acquisitionConfig.js';
+import { resolveAcquisitionConfig, resolveAuthoritativePlayerOverseas } from '../utils/acquisitionConfig.js';
+import { resolveTeamLogo } from '../data/teams.js';
 
 export class RetentionError extends Error {
-    constructor(message, statusCode = 400) {
+    constructor(message, statusCode = 400, code = null) {
         super(message);
         this.name = 'RetentionError';
         this.statusCode = statusCode;
+        if (code) this.code = code;
     }
+}
+
+export function computeRetentionConfigVersion(seasonDoc) {
+    const cfg = seasonDoc?.retentionConfig || {};
+    const acq = seasonDoc?.auctionConfig || {};
+    const retentionEndAt = seasonDoc?.schedules?.retentionEndAt
+        ? new Date(seasonDoc.schedules.retentionEndAt).toISOString()
+        : null;
+    const fingerprintObj = {
+        maxRetentions: Number(cfg.maxRetentions ?? 0),
+        baseRtmCards: Number(cfg.baseRtmCards ?? 0),
+        pricingMode: cfg.pricingMode || null,
+        predefinedSlotPrices: Array.isArray(cfg.predefinedSlotPrices) ? cfg.predefinedSlotPrices.map(Number) : [],
+        retentionEndAt,
+        maxOverseas: Number(acq.maxOverseas ?? 8),
+        maxSquadSize: Number(acq.maxSquadSize ?? 25),
+        defaultPurse: Number(acq.defaultPurse ?? 120)
+    };
+    return crypto.createHash('sha256').update(JSON.stringify(fingerprintObj)).digest('hex').slice(0, 16);
 }
 
 const activeLockOperations = new Set();
@@ -133,7 +154,10 @@ export async function updateRetentionConfig(seasonId, newConfig, adminUser, opti
 
     const teamsWithRetentions = await SeasonTeamModel.countDocuments({
         seasonId: ctx.seasonId,
-        'retainedPlayers.0': { $exists: true }
+        $or: [
+            { 'retainedPlayers.0': { $exists: true } },
+            { retentionSubmitted: true }
+        ]
     });
     if (teamsWithRetentions > 0) {
         throw new RetentionError(
@@ -173,7 +197,8 @@ export async function updateRetentionConfig(seasonId, newConfig, adminUser, opti
     return {
         seasonId: ctx.seasonId,
         tournamentId: ctx.seasonId,
-        retentionConfig: validated
+        retentionConfig: validated,
+        configVersion: computeRetentionConfigVersion(ctx.seasonDoc)
     };
 }
 
@@ -203,9 +228,16 @@ export async function getTeamRetentionState(seasonId, teamCode, deps = {}) {
     }).populate(SEASON_PLAYER_POPULATE);
 
     const config = ctx.seasonDoc.retentionConfig;
+    const limits = resolveAcquisitionConfig(ctx);
     const maxRetentions = Number(config?.maxRetentions || 0);
     const retainedCount = (team.retainedPlayers || []).length;
     const nextOrder = retainedCount + 1;
+    const retentionEndAt = ctx.seasonDoc.schedules?.retentionEndAt || null;
+    const deadlinePassed = Boolean(retentionEndAt && new Date(retentionEndAt) <= new Date());
+    const retentionLocked = Boolean(ctx.tournament.retentionLocked);
+    const seasonPhase = ctx.seasonDoc.seasonPhase || 'NOT_STARTED';
+    const isPhaseActive = !retentionLocked && seasonPhase === 'RETENTION_STARTED' && !deadlinePassed;
+    const isPhaseClosed = Boolean(retentionLocked || seasonPhase !== 'RETENTION_STARTED' || deadlinePassed);
 
     const eligiblePlayers = eligibleRaw.map(sp => {
         const hydrated = hydrateSeasonPlayer(sp);
@@ -235,9 +267,24 @@ export async function getTeamRetentionState(seasonId, teamCode, deps = {}) {
     const rtmSummary = computeAvailableRtmCards(team, config);
 
     return {
+        seasonId: ctx.seasonId,
         tournamentId: ctx.tournament._id,
+        parentTournamentId: ctx.parentTournamentId,
+        seasonName: ctx.seasonDoc.seasonName || null,
         teamCode: team.code,
-        retentionLocked: Boolean(ctx.tournament.retentionLocked),
+        teamName: team.name,
+        teamLogo: resolveTeamLogo(team.code, team.logo),
+        retentionLocked,
+        seasonPhase,
+        retentionEndAt,
+        deadlinePassed,
+        isPhaseActive,
+        isPhaseClosed,
+        configVersion: computeRetentionConfigVersion(ctx.seasonDoc),
+        retentionSubmitted: Boolean(team.retentionSubmitted),
+        retentionSubmittedAt: team.retentionSubmittedAt || null,
+        isLegacyPartial: Boolean(!team.retentionSubmitted && retainedCount > 0),
+        maxOverseas: limits.maxOverseas,
         retentionConfig: config,
         maxRetentions,
         remainingSlots: Math.max(0, maxRetentions - retainedCount),
@@ -338,6 +385,13 @@ export async function selectRetentionPlayer(seasonId, teamCode, seasonPlayerId, 
                 code: normalizedCode
             }).session(session);
             if (!team) throw new RetentionError(`Team ${normalizedCode} not found.`, 404);
+            if (team.retentionSubmitted) {
+                throw new RetentionError(
+                    'Final retention decision has already been submitted and locked for your franchise.',
+                    409,
+                    'RETENTION_ALREADY_SUBMITTED'
+                );
+            }
 
             const player = await SeasonPlayerModel.findOne({
                 _id: seasonPlayerId,
@@ -432,6 +486,13 @@ export async function removeRetentionPlayer(seasonId, teamCode, seasonPlayerId, 
                 code: normalizedCode
             }).session(session);
             if (!team) throw new RetentionError(`Team ${normalizedCode} not found.`, 404);
+            if (team.retentionSubmitted) {
+                throw new RetentionError(
+                    'Final retention decision has already been submitted and locked for your franchise.',
+                    409,
+                    'RETENTION_ALREADY_SUBMITTED'
+                );
+            }
 
             const isSelected = (team.retainedPlayers || []).some(r => String(r.player) === String(seasonPlayerId));
             if (!isSelected) {
@@ -496,6 +557,376 @@ export async function removeRetentionPlayer(seasonId, teamCode, seasonPlayerId, 
     }
 
     return updatedState;
+}
+
+/**
+ * Team: Atomically submit the franchise's one-time final retention decision inside a MongoDB transaction.
+ * Supports empty selections (0 retentions), preserves exact ordered slot selection, recalculates
+ * prices & purse on the server, locks the team's retention state permanently, and handles idempotent retries.
+ */
+export async function submitFinalRetention(seasonId, teamCode, payload = {}, actorUser = null, deps = {}) {
+    const mongooseLib = deps.mongoose || mongoose;
+    const SeasonModel = deps.Season || deps.Tournament || Season;
+    const SeasonTeamModel = deps.SeasonTeam || SeasonTeam;
+    const SeasonPlayerModel = deps.SeasonPlayer || SeasonPlayer;
+
+    const rawList = payload?.retainedPlayerIds;
+    if (!Array.isArray(rawList)) {
+        throw new RetentionError('retainedPlayerIds must be an array.', 400, 'INVALID_RETENTION_PAYLOAD');
+    }
+
+    const orderedIds = rawList.map((id) => String(id || '').trim()).filter(Boolean);
+    if (orderedIds.length !== rawList.length) {
+        throw new RetentionError('Each selected player ID must be a valid non-empty string.', 400, 'INVALID_RETENTION_PAYLOAD');
+    }
+    const uniqueSet = new Set(orderedIds);
+    if (uniqueSet.size !== orderedIds.length) {
+        throw new RetentionError('Duplicate players cannot appear multiple times in a final retention submission.', 400, 'DUPLICATE_PLAYERS');
+    }
+
+    for (const id of orderedIds) {
+        if (!mongoose.Types.ObjectId.isValid(id)) {
+            throw new RetentionError(`Invalid player identifier: ${id}`, 400, 'INVALID_PLAYER_ID');
+        }
+    }
+
+    const ctx = await getSeasonContext(seasonId, deps);
+    assertSeasonTwoPlusContext(ctx);
+    assertTournamentWritable(ctx.seasonDoc, TOURNAMENT_OPERATIONS.RETENTION_SELECT, {
+        userRole: actorUser?.role,
+        adminId: actorUser?.userId
+    });
+
+    const retentionEndAt = ctx.seasonDoc.schedules?.retentionEndAt || null;
+    if (retentionEndAt && new Date(retentionEndAt) <= new Date()) {
+        throw new RetentionError('The retention submission deadline has passed.', 409, 'RETENTION_DEADLINE_PASSED');
+    }
+
+    const currentConfigVersion = computeRetentionConfigVersion(ctx.seasonDoc);
+    if (payload?.expectedConfigVersion && String(payload.expectedConfigVersion) !== currentConfigVersion) {
+        throw new RetentionError(
+            'Retention rules or pricing were updated by the admin. Refresh to review updated values before confirming.',
+            409,
+            'RETENTION_CONFIG_CHANGED'
+        );
+    }
+
+    const normalizedCode = String(teamCode || '').toUpperCase();
+    const idempotencyKey = payload?.idempotencyKey ? String(payload.idempotencyKey).trim() : null;
+    const limits = resolveAcquisitionConfig(ctx);
+
+    const session = await mongooseLib.startSession();
+    let result = null;
+    let isIdempotentReplay = false;
+
+    try {
+        await session.withTransaction(async () => {
+            const freshSeason = await SeasonModel.findById(ctx.seasonId).session(session);
+            if (!freshSeason) {
+                throw new RetentionError('Season not found.', 404);
+            }
+            if (freshSeason.retentionLocked || freshSeason.seasonPhase !== 'RETENTION_STARTED') {
+                throw new RetentionError('Retention phase is closed and no longer accepting submissions.', 409, 'RETENTION_PHASE_CLOSED');
+            }
+            const freshDeadline = freshSeason.schedules?.retentionEndAt || null;
+            if (freshDeadline && new Date(freshDeadline) <= new Date()) {
+                throw new RetentionError('The retention submission deadline has passed.', 409, 'RETENTION_DEADLINE_PASSED');
+            }
+
+            const config = freshSeason.retentionConfig;
+            const maxRetentions = Number(config?.maxRetentions || 0);
+            if (!config || !config.pricingMode) {
+                throw new RetentionError('Retention rules have not been configured by the admin yet.', 400, 'RETENTION_NOT_CONFIGURED');
+            }
+
+            const team = await SeasonTeamModel.findOne({
+                seasonId: ctx.seasonId,
+                code: normalizedCode
+            }).session(session);
+            if (!team) {
+                throw new RetentionError(`Team ${normalizedCode} not found in this season.`, 404);
+            }
+
+            if (team.retentionSubmitted) {
+                const existingOrderedIds = [...(team.retainedPlayers || [])]
+                    .sort((a, b) => Number(a.order) - Number(b.order))
+                    .map((r) => String(r.player));
+                const sameSelection =
+                    existingOrderedIds.length === orderedIds.length &&
+                    existingOrderedIds.every((id, idx) => id === orderedIds[idx]);
+
+                if (idempotencyKey && team.retentionSubmissionTxId === idempotencyKey && sameSelection) {
+                    const rtmSummary = computeAvailableRtmCards(team, config);
+                    isIdempotentReplay = true;
+                    result = {
+                        idempotentReplay: true,
+                        seasonId: String(ctx.seasonId),
+                        teamCode: team.code,
+                        retainedCount: existingOrderedIds.length,
+                        retentionCost: Number(team.retentionCost || 0),
+                        remainingPurse: Number(team.remainingPurse),
+                        retainedPlayers: team.retainedPlayers,
+                        expectedRtmCards: rtmSummary.availableRtm,
+                        rtmBreakdown: rtmSummary,
+                        retentionSubmitted: true,
+                        retentionSubmittedAt: team.retentionSubmittedAt,
+                        configVersion: computeRetentionConfigVersion(freshSeason)
+                    };
+                    return;
+                }
+
+                throw new RetentionError(
+                    'Final retention decision has already been submitted and locked for your franchise.',
+                    409,
+                    'RETENTION_ALREADY_SUBMITTED'
+                );
+            }
+
+            if (orderedIds.length > maxRetentions) {
+                throw new RetentionError(
+                    `Maximum retention limit of ${maxRetentions} players exceeded (selected ${orderedIds.length}).`,
+                    400,
+                    'MAX_RETENTIONS_EXCEEDED'
+                );
+            }
+
+            const candidateDocs = orderedIds.length > 0
+                ? await SeasonPlayerModel.find({
+                    seasonId: ctx.seasonId,
+                    _id: { $in: orderedIds }
+                }).populate(SEASON_PLAYER_POPULATE).session(session)
+                : [];
+
+            if (candidateDocs.length !== orderedIds.length) {
+                throw new RetentionError(
+                    'One or more selected players were not found in this season.',
+                    404,
+                    'PLAYER_NOT_IN_SEASON'
+                );
+            }
+
+            const docById = new Map(candidateDocs.map((d) => [String(d._id), d]));
+            const orderedDocs = orderedIds.map((id) => docById.get(id)).filter(Boolean);
+
+            const newRetainedList = [];
+            let totalRetentionCost = 0;
+            let overseasRetained = 0;
+
+            for (let i = 0; i < orderedDocs.length; i++) {
+                const playerDoc = orderedDocs[i];
+                const hydrated = hydrateSeasonPlayer(playerDoc);
+                const playerLabel = hydrated?.name || String(playerDoc._id);
+
+                if (String(playerDoc.formerTeamCode || '').toUpperCase() !== normalizedCode) {
+                    throw new RetentionError(
+                        `Eligibility error: ${playerLabel} belongs to "${playerDoc.formerTeamCode || 'NONE'}", not ${normalizedCode}.`,
+                        403,
+                        'PLAYER_NOT_ELIGIBLE_FOR_TEAM'
+                    );
+                }
+
+                if (playerDoc.auctionEligible === false) {
+                    throw new RetentionError(`Player ${playerLabel} is marked ineligible for this season.`, 400, 'PLAYER_INELIGIBLE');
+                }
+
+                const ownedByOtherTeam =
+                    (playerDoc.isRetained || playerDoc.status === 'RETAINED') &&
+                    String(playerDoc.soldToTeam || '').toUpperCase() !== normalizedCode;
+                if (playerDoc.status === 'SOLD' || ownedByOtherTeam || (playerDoc.status !== 'AVAILABLE' && playerDoc.status !== 'RETAINED')) {
+                    throw new RetentionError(
+                        `Player ${playerLabel} is no longer available for retention (status: ${playerDoc.status}).`,
+                        409,
+                        'PLAYER_UNAVAILABLE'
+                    );
+                }
+
+                if (resolveAuthoritativePlayerOverseas(ctx, playerDoc, hydrated)) {
+                    overseasRetained += 1;
+                }
+
+                const order = i + 1;
+                const price = calculateRetentionPrice(config, order, playerDoc);
+                totalRetentionCost += price;
+
+                newRetainedList.push({
+                    player: playerDoc._id,
+                    order,
+                    price
+                });
+            }
+
+            totalRetentionCost = Number(totalRetentionCost.toFixed(2));
+            if (overseasRetained > limits.maxOverseas) {
+                throw new RetentionError(
+                    `Overseas player limit exceeded: selected ${overseasRetained} overseas players (max allowed ${limits.maxOverseas}).`,
+                    400,
+                    'MAX_OVERSEAS_EXCEEDED'
+                );
+            }
+
+            const initialPurse = Number(team.totalPurse || limits.defaultPurse || 120);
+            if (totalRetentionCost > initialPurse) {
+                throw new RetentionError(
+                    `Insufficient purse: total retention cost ₹${totalRetentionCost} Cr exceeds available purse ₹${initialPurse} Cr.`,
+                    400,
+                    'INSUFFICIENT_PURSE'
+                );
+            }
+
+            // Release any prior unsubmitted legacy retained players for this team that were NOT included in final submission
+            const retainedObjectIds = orderedDocs.map((p) => p._id);
+            await SeasonPlayerModel.updateMany(
+                {
+                    seasonId: ctx.seasonId,
+                    soldToTeam: normalizedCode,
+                    isRetained: true,
+                    ...(retainedObjectIds.length > 0 ? { _id: { $nin: retainedObjectIds } } : {})
+                },
+                {
+                    $set: {
+                        status: 'AVAILABLE',
+                        soldToTeam: null,
+                        soldPrice: null,
+                        isRetained: false,
+                        retentionOrder: null,
+                        retentionPrice: null
+                    }
+                },
+                { session }
+            );
+
+            // Persist all selected players atomically
+            for (let i = 0; i < orderedDocs.length; i++) {
+                const playerDoc = orderedDocs[i];
+                const price = newRetainedList[i].price;
+                playerDoc.status = 'RETAINED';
+                playerDoc.soldToTeam = team.code;
+                playerDoc.soldPrice = price;
+                playerDoc.isRetained = true;
+                playerDoc.retentionOrder = i + 1;
+                playerDoc.retentionPrice = price;
+                await playerDoc.save({ session });
+            }
+
+            const existingRetainedIds = new Set((team.retainedPlayers || []).map((r) => String(r.player)));
+            const selectedIdSet = new Set(orderedIds);
+            const nonRetainedBoughtIds = (team.playersBought || []).filter(
+                (id) => !selectedIdSet.has(String(id)) && !existingRetainedIds.has(String(id))
+            );
+            const nextPlayersBought = [...nonRetainedBoughtIds, ...retainedObjectIds];
+
+            const unusedSlots = Math.max(0, maxRetentions - orderedDocs.length);
+            const baseRtmCards = Number(team.baseRtmCards ?? config?.baseRtmCards ?? 0);
+            const bonusRtmCards = Number(team.adminBonusRtmCards || 0);
+            const usedRtmCards = Number(team.usedRtmCards || 0);
+            const expectedAvailableRtm = Math.max(0, baseRtmCards + unusedSlots + bonusRtmCards - usedRtmCards);
+
+            const submittedAt = new Date();
+            const txId = idempotencyKey || crypto.randomUUID();
+            const remainingPurse = Number((initialPurse - totalRetentionCost).toFixed(2));
+
+            const claimedTeam = await SeasonTeamModel.findOneAndUpdate(
+                { _id: team._id, seasonId: ctx.seasonId, retentionSubmitted: { $ne: true } },
+                {
+                    $set: {
+                        retainedPlayers: newRetainedList,
+                        playersBought: nextPlayersBought,
+                        retentionCost: totalRetentionCost,
+                        totalSpent: totalRetentionCost,
+                        remainingPurse,
+                        squadSize: nextPlayersBought.length,
+                        overseasCount: overseasRetained,
+                        baseRtmCards,
+                        unusedRetentionRtmBonus: unusedSlots,
+                        remainingRtmCards: expectedAvailableRtm,
+                        retentionSubmitted: true,
+                        retentionSubmittedAt: submittedAt,
+                        retentionSubmittedBy: actorUser?.userId || null,
+                        retentionSubmissionTxId: txId
+                    }
+                },
+                { session, new: true }
+            );
+
+            if (!claimedTeam) {
+                throw new RetentionError(
+                    'Final retention decision has already been submitted and locked for your franchise.',
+                    409,
+                    'RETENTION_ALREADY_SUBMITTED'
+                );
+            }
+
+            const rtmBreakdown = {
+                maxRetentions,
+                actualRetentions: orderedDocs.length,
+                unusedSlots,
+                baseRtm: baseRtmCards,
+                bonusRtm: bonusRtmCards,
+                usedRtm: usedRtmCards,
+                availableRtm: expectedAvailableRtm
+            };
+
+            await recordTournamentAudit(SeasonModel, ctx.seasonId, {
+                adminId: actorUser?.userId || actorUser?._id || normalizedCode,
+                operation: 'FINAL_RETENTION_SUBMITTED',
+                reason: `Franchise ${team.code} submitted final retention (${orderedDocs.length} player(s), ₹${totalRetentionCost} Cr)`,
+                affectedCollection: 'SeasonTeam',
+                affectedIds: [String(team._id)],
+                after: {
+                    teamCode: team.code,
+                    txId,
+                    retainedPlayerIds: orderedIds,
+                    retentionCost: totalRetentionCost,
+                    remainingPurse,
+                    expectedRtmCards: expectedAvailableRtm
+                }
+            }, session);
+
+            result = {
+                idempotentReplay: false,
+                seasonId: String(ctx.seasonId),
+                teamCode: claimedTeam.code,
+                retainedCount: orderedDocs.length,
+                retentionCost: totalRetentionCost,
+                remainingPurse,
+                retainedPlayers: claimedTeam.retainedPlayers,
+                expectedRtmCards: expectedAvailableRtm,
+                rtmBreakdown,
+                retentionSubmitted: true,
+                retentionSubmittedAt: claimedTeam.retentionSubmittedAt,
+                configVersion: computeRetentionConfigVersion(freshSeason)
+            };
+        });
+    } catch (err) {
+        if (isTransactionUnsupportedError(err)) {
+            throw new RetentionError('MongoDB replica set transactions are required for final retention submission.', 503);
+        }
+        throw err;
+    } finally {
+        await session.endSession();
+    }
+
+    if (!isIdempotentReplay && result) {
+        const io = deps.io !== undefined ? deps.io : getIO();
+        if (io) {
+            const socketPayload = {
+                seasonId: String(ctx.seasonId),
+                tournamentId: String(ctx.seasonId),
+                teamCode: result.teamCode,
+                retainedCount: result.retainedCount,
+                retentionCost: result.retentionCost,
+                remainingPurse: result.remainingPurse,
+                retainedPlayers: result.retainedPlayers,
+                expectedRtmCards: result.expectedRtmCards,
+                retentionSubmitted: true,
+                retentionSubmittedAt: result.retentionSubmittedAt
+            };
+            io.to(ctx.roomName).emit('retention:submitted', socketPayload);
+            io.to(ctx.roomName).emit('retention:updated', socketPayload);
+        }
+    }
+
+    return result;
 }
 
 /**
@@ -680,6 +1111,13 @@ export async function awardBonusRtmCards(seasonId, teamCode, amount, reason, adm
                 code: normalizedCode
             }).session(session);
             if (!team) throw new RetentionError(`Team ${normalizedCode} not found.`, 404);
+            if (team.retentionSubmitted) {
+                throw new RetentionError(
+                    'Final retention decision has already been submitted and locked for your franchise.',
+                    409,
+                    'RETENTION_ALREADY_SUBMITTED'
+                );
+            }
 
             if ((team.awardedBonusTxIds || []).includes(effectiveTxId)) {
                 result = {

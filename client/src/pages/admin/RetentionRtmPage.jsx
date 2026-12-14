@@ -12,6 +12,7 @@ import {
     Gavel
 } from 'lucide-react';
 import { useAdminContext } from '../../components/admin/AdminContext';
+import { useSocket } from '../../context/SocketContext';
 import {
     getAdminSeasonDetail,
     getRetentionSummary,
@@ -51,6 +52,7 @@ function computeTeamRtmBreakdown(team, maxRetentions, defaultBaseRtm) {
 
 const RetentionRtmPage = () => {
     const { selectedSeason, selectedSeasonId, refreshContext } = useAdminContext();
+    const { socket } = useSocket();
 
     const [seasonDetail, setSeasonDetail] = useState(null);
     const [summary, setSummary] = useState(null);
@@ -104,6 +106,28 @@ const RetentionRtmPage = () => {
         loadWorkspace();
     }, [loadWorkspace]);
 
+    useEffect(() => {
+        if (!socket || !selectedSeasonId) return;
+        socket.emit('season:join_admin_room', selectedSeasonId);
+
+        const handleRetentionEvent = (payload) => {
+            if (payload?.seasonId && String(payload.seasonId) !== String(selectedSeasonId)) return;
+            loadWorkspace();
+        };
+
+        socket.on('retention:submitted', handleRetentionEvent);
+        socket.on('retention:updated', handleRetentionEvent);
+        socket.on('retention:locked', handleRetentionEvent);
+        socket.on('rtm:cards_updated', handleRetentionEvent);
+
+        return () => {
+            socket.off('retention:submitted', handleRetentionEvent);
+            socket.off('retention:updated', handleRetentionEvent);
+            socket.off('retention:locked', handleRetentionEvent);
+            socket.off('rtm:cards_updated', handleRetentionEvent);
+        };
+    }, [socket, selectedSeasonId, loadWorkspace]);
+
     const handleChildRetentionUpdated = useCallback(async () => {
         await Promise.all([loadWorkspace(), refreshContext(false)]);
     }, [loadWorkspace, refreshContext]);
@@ -137,6 +161,10 @@ const RetentionRtmPage = () => {
                 remainingPurse: team.remainingPurse,
                 retentionCost: team.retentionCost || 0,
                 retainedPlayers: team.retainedPlayers || [],
+                retentionSubmitted: Boolean(team.retentionSubmitted),
+                retentionSubmittedAt: team.retentionSubmittedAt || null,
+                retentionStatus: team.retentionStatus || (team.retentionSubmitted ? 'SUBMITTED' : 'NOT_SUBMITTED'),
+                retentionStatusLabel: team.retentionStatusLabel || (team.retentionSubmitted ? 'Final retention submitted' : 'Not submitted'),
                 rtmHistory: team.rtmHistory || [],
                 ...breakdown
             };
@@ -175,6 +203,29 @@ const RetentionRtmPage = () => {
                     <p className="text-xs text-[#64748B]">{row.name}</p>
                 </div>
             )
+        },
+        {
+            key: 'retentionStatus',
+            label: 'Decision Status',
+            render: (row) => {
+                const variant = row.retentionStatus === 'SUBMITTED'
+                    ? 'green'
+                    : row.retentionStatus === 'CLOSED'
+                        ? 'gold'
+                        : row.retentionStatus === 'LEGACY_PARTIAL'
+                            ? 'gold'
+                            : 'neutral';
+                return (
+                    <div className="space-y-1">
+                        <StatusBadge label={row.retentionStatusLabel} variant={variant} />
+                        {row.retentionSubmittedAt && (
+                            <p className="text-[11px] text-[#64748B] tabular-nums">
+                                {new Date(row.retentionSubmittedAt).toLocaleString()}
+                            </p>
+                        )}
+                    </div>
+                );
+            }
         },
         {
             key: 'retainedCount',
@@ -329,7 +380,11 @@ const RetentionRtmPage = () => {
                         <StatCard
                             label="Status"
                             value={summary?.retentionLocked ? 'Locked' : 'Unlocked'}
-                            subtext={summary?.retentionLocked ? 'Ready for auction' : 'Editable before lock'}
+                            subtext={
+                                summary?.summaryStats
+                                    ? `${summary.summaryStats.submittedCount}/${summary.summaryStats.totalCount} teams submitted`
+                                    : (summary?.retentionLocked ? 'Ready for auction' : 'Editable before lock')
+                            }
                             icon={summary?.retentionLocked ? Lock : Unlock}
                             accent={summary?.retentionLocked ? 'gold' : 'green'}
                         />

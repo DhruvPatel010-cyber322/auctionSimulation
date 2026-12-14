@@ -18,6 +18,7 @@ const ConfirmDialog = ({
     loading = false,
     onConfirm,
     onCancel,
+    maxWidthClass = 'max-w-md',
     children = null
 }) => {
     useEffect(() => {
@@ -38,7 +39,7 @@ const ConfirmDialog = ({
             aria-modal="true"
             aria-labelledby="confirm-dialog-title"
         >
-            <div className="bg-white border border-[#E2E8F0] rounded-xl max-w-md w-full p-6 shadow-xl space-y-4">
+            <div className={cn('bg-white border border-[#E2E8F0] rounded-xl w-full p-6 shadow-xl space-y-4', maxWidthClass)}>
                 <div className="flex items-start justify-between gap-3">
                     <div className="flex items-center gap-3">
                         <div
