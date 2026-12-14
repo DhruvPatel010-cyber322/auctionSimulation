@@ -14,6 +14,7 @@ import {
 import { computeAvailableRtmCards } from './retentionService.js';
 import {
     resolveAcquisitionConfig,
+    resolveRtmDecisionDurationSeconds,
     resolveAuthoritativePlayerOverseas,
     resolveAuthoritativeTeamCounts,
     roundCurrency
@@ -126,6 +127,9 @@ export async function openRtmOpportunityIfEligible(
         return { rtmOpened: false };
     }
 
+    const now = new Date();
+    const decisionDurationSeconds = resolveRtmDecisionDurationSeconds(ctx, state);
+    const decisionEndsAt = new Date(now.getTime() + (decisionDurationSeconds * 1000));
     const txId = crypto.randomUUID();
     const rtmPayload = {
         active: true,
@@ -143,7 +147,11 @@ export async function openRtmOpportunityIfEligible(
         finalPrice: null,
         winnerTeamCode: null,
         rtmCardConsumed: false,
-        startedAt: new Date(),
+        decisionDurationSeconds,
+        stageStartedAt: now,
+        decisionEndsAt,
+        roundVersion: Number(state?.roundVersion || 0),
+        startedAt: now,
         completedAt: null,
         decisionHistory: [{
             step: 'OPENED',
@@ -151,7 +159,7 @@ export async function openRtmOpportunityIfEligible(
             teamCode: formerTeam.code,
             decision: 'RTM_OFFERED',
             amount: originalBid,
-            timestamp: new Date()
+            timestamp: now
         }]
     };
 
@@ -305,6 +313,7 @@ async function completeRtmSale({
                 'rtmState.finalPrice': finalPrice,
                 'rtmState.winnerTeamCode': winningTeam.code,
                 'rtmState.rtmCardConsumed': Boolean(consumeRtmCard),
+                'rtmState.decisionEndsAt': null,
                 'rtmState.completedAt': completedAt
             }
         },
@@ -376,6 +385,7 @@ export async function getActiveRtmState(seasonId, deps = {}) {
     if (rtmObj?.playerId) {
         rtmObj.player = hydrateSeasonPlayer(rtmObj.playerId);
     }
+    rtmObj.serverTime = Date.now();
     return rtmObj;
 }
 
@@ -407,19 +417,28 @@ export async function submitFormerDecision1(seasonId, teamCode, decision, actorU
 
     try {
         await session.withTransaction(async () => {
+            const now = new Date();
             const lockedState = await SeasonAuctionStateModel.findOneAndUpdate(
                 {
                     seasonId: ctx.seasonId,
                     'rtmState.active': true,
                     'rtmState.phase': 'AWAITING_FORMER_DECISION_1',
                     'rtmState.formerTeamCode': normalizedCode,
-                    'rtmState.processing': false
+                    'rtmState.processing': false,
+                    $or: [
+                        { 'rtmState.decisionEndsAt': null },
+                        { 'rtmState.decisionEndsAt': { $gt: now } }
+                    ]
                 },
                 { $set: { 'rtmState.processing': true } },
                 { new: true, session }
             );
 
             if (!lockedState) {
+                const current = await SeasonAuctionStateModel.findOne({ seasonId: ctx.seasonId }).session(session);
+                if (current?.rtmState?.decisionEndsAt && new Date(current.rtmState.decisionEndsAt) <= now) {
+                    throw new RtmError('RTM decision window expired.', 409);
+                }
                 throw new RtmError('No pending first RTM decision for your team, or decision already submitted.', 409);
             }
 
@@ -465,12 +484,22 @@ export async function submitFormerDecision1(seasonId, teamCode, decision, actorU
                 throw new RtmError('Insufficient purse to match original bid.', 400);
             }
 
+            const rtmDurationSeconds = Number(
+                lockedState.rtmState?.decisionDurationSeconds ||
+                resolveRtmDecisionDurationSeconds(ctx, lockedState)
+            );
+            const nextStageStart = new Date();
+            const nextDecisionEndsAt = new Date(nextStageStart.getTime() + (rtmDurationSeconds * 1000));
+
             const nextState = await SeasonAuctionStateModel.findByIdAndUpdate(
                 lockedState._id,
                 {
                     $set: {
                         'rtmState.phase': 'AWAITING_HIGHEST_BIDDER_COUNTER',
-                        'rtmState.processing': false
+                        'rtmState.processing': false,
+                        'rtmState.decisionDurationSeconds': rtmDurationSeconds,
+                        'rtmState.stageStartedAt': nextStageStart,
+                        'rtmState.decisionEndsAt': nextDecisionEndsAt
                     }
                 },
                 { new: true, session }
@@ -497,13 +526,28 @@ export async function submitFormerDecision1(seasonId, teamCode, decision, actorU
         } else {
             timerUpdater(null, ctx.roomName, ctx.seasonId);
         }
+    } else if (outcomePayload.rtmState?.decisionEndsAt) {
+        timerUpdater(outcomePayload.rtmState.decisionEndsAt, ctx.roomName, ctx.seasonId, { kind: 'RTM_DECISION' });
     }
 
     const io = deps.io !== undefined ? deps.io : getIO();
     if (io) {
         if (outcomePayload.type === 'DECLINED_SALE') {
-            io.to(ctx.roomName).emit('rtm:former_decision_1', { decision: 'DECLINE', formerTeamCode: normalizedCode });
-            io.to(ctx.roomName).emit('rtm:completed', outcomePayload);
+            io.to(ctx.roomName).emit('rtm:former_decision_1', {
+                seasonId: String(ctx.seasonId),
+                playerId: outcomePayload.player?._id ? String(outcomePayload.player._id) : null,
+                txId: outcomePayload.auctionState?.rtmState?.txId || null,
+                roundVersion: Number(outcomePayload.auctionState?.roundVersion || 0),
+                decision: 'DECLINE',
+                formerTeamCode: normalizedCode
+            });
+            io.to(ctx.roomName).emit('rtm:completed', {
+                seasonId: String(ctx.seasonId),
+                playerId: outcomePayload.player?._id ? String(outcomePayload.player._id) : null,
+                txId: outcomePayload.auctionState?.rtmState?.txId || null,
+                roundVersion: Number(outcomePayload.auctionState?.roundVersion || 0),
+                ...outcomePayload
+            });
             io.to(ctx.roomName).emit('playerSold', {
                 seasonId: String(ctx.seasonId),
                 player: outcomePayload.player,
@@ -520,8 +564,23 @@ export async function submitFormerDecision1(seasonId, teamCode, decision, actorU
                 io.to(ctx.roomName).emit('auction:set_completed', { seasonId: String(ctx.seasonId), setState: payload.setState });
             }
         } else {
-            io.to(ctx.roomName).emit('rtm:former_decision_1', { decision: 'ACCEPT', formerTeamCode: normalizedCode });
-            io.to(ctx.roomName).emit('rtm:counter_opportunity', { rtmState: outcomePayload.rtmState });
+            const rtmObj = outcomePayload.rtmState?.toObject ? outcomePayload.rtmState.toObject() : outcomePayload.rtmState;
+            io.to(ctx.roomName).emit('rtm:former_decision_1', {
+                seasonId: String(ctx.seasonId),
+                playerId: rtmObj?.playerId ? String(rtmObj.playerId) : null,
+                txId: rtmObj?.txId || null,
+                roundVersion: Number(rtmObj?.roundVersion || 0),
+                decision: 'ACCEPT',
+                formerTeamCode: normalizedCode,
+                rtmState: { ...rtmObj, serverTime: Date.now() }
+            });
+            io.to(ctx.roomName).emit('rtm:counter_opportunity', {
+                seasonId: String(ctx.seasonId),
+                playerId: rtmObj?.playerId ? String(rtmObj.playerId) : null,
+                txId: rtmObj?.txId || null,
+                roundVersion: Number(rtmObj?.roundVersion || 0),
+                rtmState: { ...rtmObj, serverTime: Date.now() }
+            });
         }
     }
 
@@ -563,19 +622,28 @@ export async function submitHighestBidderCounter(
 
     try {
         await session.withTransaction(async () => {
+            const now = new Date();
             const lockedState = await SeasonAuctionStateModel.findOneAndUpdate(
                 {
                     seasonId: ctx.seasonId,
                     'rtmState.active': true,
                     'rtmState.phase': 'AWAITING_HIGHEST_BIDDER_COUNTER',
                     'rtmState.highestBidderCode': normalizedCode,
-                    'rtmState.processing': false
+                    'rtmState.processing': false,
+                    $or: [
+                        { 'rtmState.decisionEndsAt': null },
+                        { 'rtmState.decisionEndsAt': { $gt: now } }
+                    ]
                 },
                 { $set: { 'rtmState.processing': true } },
                 { new: true, session }
             );
 
             if (!lockedState) {
+                const current = await SeasonAuctionStateModel.findOne({ seasonId: ctx.seasonId }).session(session);
+                if (current?.rtmState?.decisionEndsAt && new Date(current.rtmState.decisionEndsAt) <= now) {
+                    throw new RtmError('Counter-bid decision window expired.', 409);
+                }
                 throw new RtmError('No pending counter opportunity for your team, or counter already submitted.', 409);
             }
 
@@ -631,17 +699,27 @@ export async function submitHighestBidderCounter(
             const bidderCounts = await resolveAuthoritativeTeamCounts(ctx, SeasonPlayerModel, bidderTeam, session);
             validateTeamAcquisitionConstraints(bidderTeam, hydrateSeasonPlayer(playerDoc), parsedCounter, ctx, playerDoc, bidderCounts);
 
+            const rtmDurationSeconds = Number(
+                lockedState.rtmState?.decisionDurationSeconds ||
+                resolveRtmDecisionDurationSeconds(ctx, lockedState)
+            );
+            const nextStageStart = new Date();
+            const nextDecisionEndsAt = new Date(nextStageStart.getTime() + (rtmDurationSeconds * 1000));
+
             lockedState.rtmState.decisionHistory.push({
                 step: 'HIGHEST_BIDDER_COUNTER',
                 actorUserId: actorUser?.userId || null,
                 teamCode: normalizedCode,
                 decision: 'INCREASE',
                 amount: parsedCounter,
-                timestamp: new Date()
+                timestamp: nextStageStart
             });
             lockedState.rtmState.counterBidAmount = parsedCounter;
             lockedState.rtmState.phase = 'AWAITING_FORMER_FINAL_DECISION';
             lockedState.rtmState.processing = false;
+            lockedState.rtmState.decisionDurationSeconds = rtmDurationSeconds;
+            lockedState.rtmState.stageStartedAt = nextStageStart;
+            lockedState.rtmState.decisionEndsAt = nextDecisionEndsAt;
             await lockedState.save({ session });
 
             outcomePayload = {
@@ -666,12 +744,20 @@ export async function submitHighestBidderCounter(
         } else {
             timerUpdater(null, ctx.roomName, ctx.seasonId);
         }
+    } else if (outcomePayload.rtmState?.decisionEndsAt) {
+        timerUpdater(outcomePayload.rtmState.decisionEndsAt, ctx.roomName, ctx.seasonId, { kind: 'RTM_DECISION' });
     }
 
     const io = deps.io !== undefined ? deps.io : getIO();
     if (io) {
         if (outcomePayload.type === 'FORMER_WON_AT_ORIGINAL') {
-            io.to(ctx.roomName).emit('rtm:completed', outcomePayload);
+            io.to(ctx.roomName).emit('rtm:completed', {
+                seasonId: String(ctx.seasonId),
+                playerId: outcomePayload.player?._id ? String(outcomePayload.player._id) : null,
+                txId: outcomePayload.auctionState?.rtmState?.txId || null,
+                roundVersion: Number(outcomePayload.auctionState?.roundVersion || 0),
+                ...outcomePayload
+            });
             io.to(ctx.roomName).emit('rtm:cards_updated', {
                 seasonId: String(ctx.seasonId),
                 tournamentId: String(ctx.seasonId),
@@ -694,7 +780,14 @@ export async function submitHighestBidderCounter(
                 io.to(ctx.roomName).emit('auction:set_completed', { seasonId: String(ctx.seasonId), setState: payload.setState });
             }
         } else {
-            io.to(ctx.roomName).emit('rtm:counter_submitted', { rtmState: outcomePayload.rtmState });
+            const rtmObj = outcomePayload.rtmState?.toObject ? outcomePayload.rtmState.toObject() : outcomePayload.rtmState;
+            io.to(ctx.roomName).emit('rtm:counter_submitted', {
+                seasonId: String(ctx.seasonId),
+                playerId: rtmObj?.playerId ? String(rtmObj.playerId) : null,
+                txId: rtmObj?.txId || null,
+                roundVersion: Number(rtmObj?.roundVersion || 0),
+                rtmState: { ...rtmObj, serverTime: Date.now() }
+            });
         }
     }
 
@@ -729,19 +822,28 @@ export async function submitFormerFinalDecision(seasonId, teamCode, decision, ac
 
     try {
         await session.withTransaction(async () => {
+            const now = new Date();
             const lockedState = await SeasonAuctionStateModel.findOneAndUpdate(
                 {
                     seasonId: ctx.seasonId,
                     'rtmState.active': true,
                     'rtmState.phase': 'AWAITING_FORMER_FINAL_DECISION',
                     'rtmState.formerTeamCode': normalizedCode,
-                    'rtmState.processing': false
+                    'rtmState.processing': false,
+                    $or: [
+                        { 'rtmState.decisionEndsAt': null },
+                        { 'rtmState.decisionEndsAt': { $gt: now } }
+                    ]
                 },
                 { $set: { 'rtmState.processing': true } },
                 { new: true, session }
             );
 
             if (!lockedState) {
+                const current = await SeasonAuctionStateModel.findOne({ seasonId: ctx.seasonId }).session(session);
+                if (current?.rtmState?.decisionEndsAt && new Date(current.rtmState.decisionEndsAt) <= now) {
+                    throw new RtmError('Final RTM decision window expired.', 409);
+                }
                 throw new RtmError('No pending final RTM decision for your team, or decision already submitted.', 409);
             }
 
@@ -812,11 +914,21 @@ export async function submitFormerFinalDecision(seasonId, teamCode, decision, ac
     const io = deps.io !== undefined ? deps.io : getIO();
     if (io) {
         io.to(ctx.roomName).emit('rtm:former_final_decision', {
+            seasonId: String(ctx.seasonId),
+            playerId: outcomePayload.player?._id ? String(outcomePayload.player._id) : null,
+            txId: outcomePayload.auctionState?.rtmState?.txId || null,
+            roundVersion: Number(outcomePayload.auctionState?.roundVersion || 0),
             decision: normalizedDecision,
             formerTeamCode: normalizedCode,
             finalPrice: outcomePayload.finalPrice
         });
-        io.to(ctx.roomName).emit('rtm:completed', outcomePayload);
+        io.to(ctx.roomName).emit('rtm:completed', {
+            seasonId: String(ctx.seasonId),
+            playerId: outcomePayload.player?._id ? String(outcomePayload.player._id) : null,
+            txId: outcomePayload.auctionState?.rtmState?.txId || null,
+            roundVersion: Number(outcomePayload.auctionState?.roundVersion || 0),
+            ...outcomePayload
+        });
         if (outcomePayload.rtmCardConsumed) {
             io.to(ctx.roomName).emit('rtm:cards_updated', {
                 seasonId: String(ctx.seasonId),
@@ -839,6 +951,217 @@ export async function submitFormerFinalDecision(seasonId, teamCode, decision, ac
         io.to(ctx.roomName).emit('auction:state', payload);
         if (outcomePayload.transitionOutcome?.phase === 'SET_COMPLETED') {
             io.to(ctx.roomName).emit('auction:set_completed', { seasonId: String(ctx.seasonId), setState: payload.setState });
+        }
+    }
+
+    return outcomePayload;
+}
+
+/**
+ * Resolves an expired active RTM stage atomically inside a MongoDB transaction.
+ * Timeout rules:
+ *  - AWAITING_FORMER_DECISION_1 -> Former team declines RTM (Highest bidder wins at originalBid, 0 RTM consumed)
+ *  - AWAITING_HIGHEST_BIDDER_COUNTER -> Highest bidder keeps valid original price (Former team wins via RTM at originalBid, 1 RTM consumed)
+ *  - AWAITING_FORMER_FINAL_DECISION -> Former team declines counter price (Highest bidder wins at counterBidAmount, 0 RTM consumed)
+ */
+export async function resolveExpiredRtmDecision(
+    triggeredByTimer = false,
+    seasonIdParam = null,
+    roomNameOverride = null,
+    deps = {}
+) {
+    const mongooseLib = deps.mongoose || mongoose;
+    const SeasonModel = deps.Season || deps.Tournament || Season;
+    const SeasonTeamModel = deps.SeasonTeam || SeasonTeam;
+    const SeasonPlayerModel = deps.SeasonPlayer || SeasonPlayer;
+    const SeasonAuctionStateModel = deps.SeasonAuctionState || SeasonAuctionState;
+
+    const ctx = seasonIdParam ? await getSeasonContext(seasonIdParam, deps) : null;
+    if (!ctx || Number(ctx.seasonNumber ?? ctx.season ?? 1) < 2) {
+        return { resolved: false, reason: 'invalid_context' };
+    }
+    if (ctx.seasonDoc?.status === 'CLOSED' || ctx.seasonDoc?.status === 'ARCHIVED' || ctx.seasonDoc?.seasonPhase === 'SEASON_ENDED') {
+        return { resolved: false, reason: 'read_only_season' };
+    }
+
+    const roomName = roomNameOverride || ctx.roomName;
+    const session = await mongooseLib.startSession();
+    let outcomePayload = null;
+    let timedOutPhase = null;
+
+    try {
+        await session.withTransaction(async () => {
+            const now = deps.now ? new Date(deps.now) : new Date();
+            const claimFilter = {
+                seasonId: ctx.seasonId,
+                'rtmState.active': true,
+                'rtmState.processing': false,
+                ...(triggeredByTimer ? { 'rtmState.decisionEndsAt': { $ne: null, $lte: now } } : {})
+            };
+
+            const lockedState = await SeasonAuctionStateModel.findOneAndUpdate(
+                claimFilter,
+                { $set: { 'rtmState.processing': true } },
+                { new: true, session }
+            );
+
+            if (!lockedState || !lockedState.rtmState?.active) {
+                return;
+            }
+
+            timedOutPhase = lockedState.rtmState.phase;
+
+            if (timedOutPhase === 'AWAITING_FORMER_DECISION_1') {
+                lockedState.rtmState.decisionHistory.push({
+                    step: 'FORMER_DECISION_1',
+                    actorUserId: null,
+                    teamCode: lockedState.rtmState.formerTeamCode,
+                    decision: 'TIMEOUT_DECLINE',
+                    amount: lockedState.rtmState.originalBid,
+                    timestamp: now
+                });
+                await lockedState.save({ session });
+
+                const saleRes = await completeRtmSale({
+                    ctx,
+                    tournament: ctx.seasonDoc,
+                    stateDoc: lockedState,
+                    winnerTeamCode: lockedState.rtmState.highestBidderCode,
+                    finalPrice: lockedState.rtmState.originalBid,
+                    consumeRtmCard: false,
+                    outcomeForFormer: 'DECLINED',
+                    SeasonTeamModel,
+                    SeasonPlayerModel,
+                    SeasonAuctionStateModel,
+                    TournamentModel: SeasonModel,
+                    actorUserId: null,
+                    session
+                });
+                outcomePayload = { resolved: true, timedOut: true, type: 'TIMEOUT_DECLINED_SALE', timedOutPhase, ...saleRes };
+                return;
+            }
+
+            if (timedOutPhase === 'AWAITING_HIGHEST_BIDDER_COUNTER') {
+                lockedState.rtmState.decisionHistory.push({
+                    step: 'HIGHEST_BIDDER_COUNTER',
+                    actorUserId: null,
+                    teamCode: lockedState.rtmState.highestBidderCode,
+                    decision: 'TIMEOUT_KEEP_PRICE',
+                    amount: lockedState.rtmState.originalBid,
+                    timestamp: now
+                });
+                await lockedState.save({ session });
+
+                const saleRes = await completeRtmSale({
+                    ctx,
+                    tournament: ctx.seasonDoc,
+                    stateDoc: lockedState,
+                    winnerTeamCode: lockedState.rtmState.formerTeamCode,
+                    finalPrice: lockedState.rtmState.originalBid,
+                    consumeRtmCard: true,
+                    outcomeForFormer: 'WON',
+                    SeasonTeamModel,
+                    SeasonPlayerModel,
+                    SeasonAuctionStateModel,
+                    TournamentModel: SeasonModel,
+                    actorUserId: null,
+                    session
+                });
+                outcomePayload = { resolved: true, timedOut: true, type: 'TIMEOUT_FORMER_WON_AT_ORIGINAL', timedOutPhase, ...saleRes };
+                return;
+            }
+
+            if (timedOutPhase === 'AWAITING_FORMER_FINAL_DECISION') {
+                const counterPrice = Number(lockedState.rtmState.counterBidAmount);
+                lockedState.rtmState.decisionHistory.push({
+                    step: 'FORMER_FINAL_DECISION',
+                    actorUserId: null,
+                    teamCode: lockedState.rtmState.formerTeamCode,
+                    decision: 'TIMEOUT_REJECT',
+                    amount: counterPrice,
+                    timestamp: now
+                });
+                await lockedState.save({ session });
+
+                const saleRes = await completeRtmSale({
+                    ctx,
+                    tournament: ctx.seasonDoc,
+                    stateDoc: lockedState,
+                    winnerTeamCode: lockedState.rtmState.highestBidderCode,
+                    finalPrice: counterPrice,
+                    consumeRtmCard: false,
+                    outcomeForFormer: 'LOST',
+                    SeasonTeamModel,
+                    SeasonPlayerModel,
+                    SeasonAuctionStateModel,
+                    TournamentModel: SeasonModel,
+                    actorUserId: null,
+                    session
+                });
+                outcomePayload = { resolved: true, timedOut: true, type: 'TIMEOUT_HIGHEST_BIDDER_WON_AT_COUNTER', timedOutPhase, ...saleRes };
+            }
+        });
+    } catch (err) {
+        if (isTransactionUnsupportedError(err)) {
+            throw new RtmError('MongoDB replica set transactions are required for RTM timeout resolution.', 503);
+        }
+        throw err;
+    } finally {
+        await session.endSession();
+    }
+
+    if (!outcomePayload?.resolved) {
+        return { resolved: false, reason: 'already_resolved_or_not_due' };
+    }
+
+    const timerUpdater = deps.updateAuctionTimer || updateAuctionTimer;
+    const trans = outcomePayload.transitionOutcome;
+    if (trans?.phase === 'TRANSITION' && trans?.transitionDeadline) {
+        timerUpdater(trans.transitionDeadline, roomName, ctx.seasonId, { kind: 'TRANSITION' });
+    } else {
+        timerUpdater(null, roomName, ctx.seasonId);
+    }
+
+    const io = deps.io !== undefined ? deps.io : getIO();
+    if (io) {
+        io.to(roomName).emit('rtm:timeout', {
+            seasonId: String(ctx.seasonId),
+            timedOutPhase,
+            playerId: outcomePayload.player?._id ? String(outcomePayload.player._id) : null,
+            txId: outcomePayload.auctionState?.rtmState?.txId || null,
+            roundVersion: Number(outcomePayload.auctionState?.roundVersion || 0),
+            winnerTeamCode: outcomePayload.winningTeam?.id,
+            finalPrice: outcomePayload.finalPrice
+        });
+        io.to(roomName).emit('rtm:completed', {
+            seasonId: String(ctx.seasonId),
+            playerId: outcomePayload.player?._id ? String(outcomePayload.player._id) : null,
+            txId: outcomePayload.auctionState?.rtmState?.txId || null,
+            roundVersion: Number(outcomePayload.auctionState?.roundVersion || 0),
+            ...outcomePayload
+        });
+        if (outcomePayload.rtmCardConsumed) {
+            io.to(roomName).emit('rtm:cards_updated', {
+                seasonId: String(ctx.seasonId),
+                tournamentId: String(ctx.seasonId),
+                teamCode: outcomePayload.winningTeam?.id,
+                remainingRtmCards: outcomePayload.formerTeamRemainingRtmCards
+            });
+        }
+        io.to(roomName).emit('playerSold', {
+            seasonId: String(ctx.seasonId),
+            player: outcomePayload.player,
+            soldTo: outcomePayload.winningTeam,
+            price: outcomePayload.finalPrice,
+            isSold: true
+        });
+        const teams = await SeasonTeamModel.find(ctx.scopeFilter);
+        const stateDoc = await SeasonAuctionStateModel.findById(outcomePayload.auctionState._id)
+            .populate({ path: 'currentPlayer', populate: SEASON_PLAYER_POPULATE });
+        const payload = await buildAuctionPayload(stateDoc, teams, ctx);
+        io.to(roomName).emit('auction:state', payload);
+        if (outcomePayload.transitionOutcome?.phase === 'SET_COMPLETED') {
+            io.to(roomName).emit('auction:set_completed', { seasonId: String(ctx.seasonId), setState: payload.setState });
         }
     }
 

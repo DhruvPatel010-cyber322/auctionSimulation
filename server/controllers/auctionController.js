@@ -181,6 +181,13 @@ export const resetTimer = async (req, res) => {
                 state.setState.remainingTransitionTime = null;
                 state.setState.pausedFromPhase = null;
             }
+            if (state.rtmState) {
+                state.rtmState.active = false;
+                state.rtmState.phase = 'NONE';
+                state.rtmState.processing = false;
+                state.rtmState.decisionEndsAt = null;
+                state.rtmState.winnerTeamCode = null;
+            }
             await populateCurrentPlayer(ctx, state);
             const hydrated = hydrateSeasonPlayer(state.currentPlayer);
             state.currentBid = hydrated ? hydrated.basePrice : 0;
@@ -267,6 +274,13 @@ export const startAuction = async (req, res) => {
             state.setState.remainingTransitionTime = null;
             state.setState.pausedFromPhase = null;
         }
+        if (state.rtmState) {
+            state.rtmState.active = false;
+            state.rtmState.phase = 'NONE';
+            state.rtmState.processing = false;
+            state.rtmState.decisionEndsAt = null;
+            state.rtmState.winnerTeamCode = null;
+        }
         await state.save();
 
         updateAuctionTimer(state.timerEndsAt, ctx.roomName, ctx.seasonId, { kind: 'BIDDING' });
@@ -351,7 +365,10 @@ export const nextPlayer = async (req, res) => {
             'setState.remainingTransitionTime': null,
             'setState.pausedFromPhase': null,
             'rtmState.active': false,
-            'rtmState.phase': 'NONE'
+            'rtmState.phase': 'NONE',
+            'rtmState.processing': false,
+            'rtmState.decisionEndsAt': null,
+            'rtmState.winnerTeamCode': null
         });
 
         // Respect manual nomination order (prefer lowest set with available players; do not repeat processed)
@@ -447,7 +464,7 @@ export const placeBid = async (req, res) => {
 
         let stateQuery = AuctionState.findOne(ctx.scopeFilter);
         if (stateQuery && typeof stateQuery.select === 'function') {
-            stateQuery = stateQuery.select('status currentPlayer currentBid highestBidder timerEndsAt bidDuration rtmState.active bidVersion roundVersion');
+            stateQuery = stateQuery.select('status currentPlayer currentBid highestBidder timerEndsAt bidDuration setState.active setState.bidDurationSeconds rtmState.active bidVersion roundVersion');
         }
         if (stateQuery && typeof stateQuery.populate === 'function') {
             stateQuery = ctx.isSeasonOne
@@ -476,6 +493,13 @@ export const placeBid = async (req, res) => {
 
         // Fallback population ONLY if caller passed a mock state without query.populate support
         if (state.currentPlayer && !state.currentPlayer.name && !state.currentPlayer.globalPlayerId && typeof state.populate === 'function') {
+            if (state.rtmState) {
+                state.rtmState.active = false;
+                state.rtmState.phase = 'NONE';
+                state.rtmState.processing = false;
+                state.rtmState.decisionEndsAt = null;
+                state.rtmState.winnerTeamCode = null;
+            }
             await populateCurrentPlayer(ctx, state);
         }
 
@@ -542,6 +566,12 @@ export const placeBid = async (req, res) => {
         }
 
         const bidTimestamp = new Date();
+        if (!state.timerEndsAt || new Date(state.timerEndsAt) <= bidTimestamp) {
+            return res.status(409).json({
+                code: 'TIMER_EXPIRED',
+                message: 'Bidding timer has expired for this player.'
+            });
+        }
         const nextTimerEndsAt = new Date(bidTimestamp.getTime() + (limits.bidDuration * 1000));
 
         let atomicQuery = AuctionState.findOneAndUpdate(
@@ -557,6 +587,7 @@ export const placeBid = async (req, res) => {
                     ? { $or: [{ roundVersion: 0 }, { roundVersion: { $exists: false } }] }
                     : { roundVersion: currentRoundVersion }),
                 $and: [
+                    { $expr: { $gt: ['$timerEndsAt', '$$NOW'] } },
                     {
                         $or: [
                             { highestBidder: { $ne: null }, currentBid: { $lt: newBidAmount } },
@@ -731,12 +762,22 @@ export const resolveAuctionTurn = async (
                         await rtmCheck.state.save({ session });
                     }
                     await session.commitTransaction();
-                    timerUpdater(null, roomName, ctx.seasonId);
+                    if (rtmCheck.rtmState?.decisionEndsAt) {
+                        timerUpdater(rtmCheck.rtmState.decisionEndsAt, roomName, ctx.seasonId, { kind: 'RTM_DECISION' });
+                    } else {
+                        timerUpdater(null, roomName, ctx.seasonId);
+                    }
 
                     if (io) {
                         io.to(roomName).emit('rtm:opportunity', {
                             seasonId: ctx.seasonId ? String(ctx.seasonId) : null,
-                            rtmState: rtmCheck.rtmState,
+                            playerId: rtmCheck.player?._id ? String(rtmCheck.player._id) : null,
+                            txId: rtmCheck.rtmState?.txId || null,
+                            roundVersion: Number(rtmCheck.state?.roundVersion || 0),
+                            rtmState: {
+                                ...(rtmCheck.rtmState?.toObject ? rtmCheck.rtmState.toObject() : rtmCheck.rtmState),
+                                serverTime: Date.now()
+                            },
                             player: rtmCheck.player
                         });
                         const teams = await Team.find(ctx.scopeFilter);
@@ -948,7 +989,12 @@ export const requeueUnsoldPlayer = async (req, res) => {
 export const startSet = async (req, res) => {
     try {
         const ctx = await resolveControllerContext(req, { operation: TOURNAMENT_OPERATIONS.AUCTION_BID });
-        const payload = await startSetAuction(ctx, { setNumber: req.body?.setNumber });
+        const payload = await startSetAuction(ctx, {
+            setNumber: req.body?.setNumber,
+            bidDurationSeconds: req.body?.bidDurationSeconds ?? req.body?.bidDuration,
+            transitionDurationSeconds: req.body?.transitionDurationSeconds ?? req.body?.transitionDuration,
+            rtmDurationSeconds: req.body?.rtmDurationSeconds ?? req.body?.rtmDecisionDuration
+        });
         res.json({ success: true, state: payload });
     } catch (error) {
         handleControllerError(res, error);

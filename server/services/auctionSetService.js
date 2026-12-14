@@ -13,7 +13,9 @@ import {
 import {
     AcquisitionError,
     resolveAcquisitionConfig,
-    resolveTransitionDurationSeconds
+    resolveTransitionDurationSeconds,
+    resolveRtmDecisionDurationSeconds,
+    validateSetTimingInput
 } from '../utils/acquisitionConfig.js';
 import { getEffectivePlayerSet, getSetName } from '../utils/playerSets.js';
 import { resolveTeamLogo } from '../data/teams.js';
@@ -151,8 +153,12 @@ export async function pickNextAvailablePlayerInSet(ctx, targetSetNumber = null, 
  */
 export async function buildAuctionPayload(state, teams, ctx = null, precomputedSetsSummary = null) {
     const stateObj = state?.toObject ? state.toObject() : { ...(state || {}) };
-    if (ctx && !ctx.isSeasonOne && stateObj.currentPlayer) {
-        stateObj.currentPlayer = hydrateSeasonPlayer(stateObj.currentPlayer);
+    if (stateObj.currentPlayer) {
+        if (ctx && !ctx.isSeasonOne) {
+            stateObj.currentPlayer = hydrateSeasonPlayer(stateObj.currentPlayer);
+        } else if (stateObj.currentPlayer.toObject) {
+            stateObj.currentPlayer = stateObj.currentPlayer.toObject();
+        }
     }
 
     const standardizedTeams = (teams || []).map((t) => {
@@ -166,6 +172,39 @@ export async function buildAuctionPayload(state, teams, ctx = null, precomputedS
             budget: tObj.remainingPurse
         };
     });
+
+    // Attach authoritative Season 2+ Previous Fantasy Team info (never conflated with orgIPLTeam26)
+    if (stateObj.currentPlayer) {
+        const formerCode = !ctx?.isSeasonOne && stateObj.currentPlayer.formerTeamCode
+            ? String(stateObj.currentPlayer.formerTeamCode).trim().toUpperCase()
+            : null;
+        if (formerCode) {
+            const formerTeamMeta = standardizedTeams.find((t) => String(t.code || '').toUpperCase() === formerCode);
+            stateObj.currentPlayer.previousFantasyTeam = {
+                code: formerCode,
+                name: formerTeamMeta?.name || formerCode,
+                logo: formerTeamMeta?.logo || resolveTeamLogo(formerCode, null),
+                formerSoldPrice: stateObj.currentPlayer.formerSoldPrice ?? null,
+                rtmEligible: Boolean(stateObj.currentPlayer.rtmEligible),
+                remainingRtmCards: formerTeamMeta?.remainingRtmCards ?? null
+            };
+        } else {
+            stateObj.currentPlayer.previousFantasyTeam = null;
+        }
+    }
+
+    if (
+        stateObj.rtmState?.active &&
+        !stateObj.rtmState.player &&
+        stateObj.currentPlayer &&
+        String(stateObj.rtmState.playerId || '') === String(stateObj.currentPlayer._id || '')
+    ) {
+        stateObj.rtmState = {
+            ...stateObj.rtmState,
+            player: stateObj.currentPlayer,
+            serverTime: Date.now()
+        };
+    }
 
     let highestBidderObj = null;
     if (stateObj.highestBidder) {
@@ -186,6 +225,7 @@ export async function buildAuctionPayload(state, teams, ctx = null, precomputedS
 
     const limits = resolveAcquisitionConfig(ctx, stateObj);
     const transitionDurationSeconds = resolveTransitionDurationSeconds(ctx, stateObj);
+    const rtmDurationSeconds = resolveRtmDecisionDurationSeconds(ctx, stateObj);
     const rawSetState = stateObj.setState || {};
     const nowMs = Date.now();
 
@@ -214,6 +254,9 @@ export async function buildAuctionPayload(state, teams, ctx = null, precomputedS
         tournamentId: ctx?.parentTournamentId ? String(ctx.parentTournamentId) : (stateObj.tournamentId ? String(stateObj.tournamentId) : null),
         bidDuration: limits.bidDuration,
         transitionDurationSeconds,
+        rtmDurationSeconds,
+        lastSetTimingConfig: stateObj.lastSetTimingConfig || null,
+        serverTime: nowMs,
         timer: timerVal,
         transitionTimer,
         auctionConfig: limits,
@@ -238,7 +281,10 @@ export async function buildAuctionPayload(state, teams, ctx = null, precomputedS
             lastResult: rawSetState.lastResult || null,
             transitionEndsAt: rawSetState.transitionEndsAt || null,
             remainingTransitionTime: rawSetState.remainingTransitionTime ?? null,
-            pausedFromPhase: rawSetState.pausedFromPhase || null
+            pausedFromPhase: rawSetState.pausedFromPhase || null,
+            bidDurationSeconds: rawSetState.bidDurationSeconds ?? null,
+            transitionDurationSeconds: rawSetState.transitionDurationSeconds ?? null,
+            rtmDurationSeconds: rawSetState.rtmDurationSeconds ?? null
         },
         setsSummary,
         nextEligibleSet,
@@ -388,40 +434,98 @@ export async function startSetAuction(ctx, options = {}, deps = {}) {
     if ((state.status === 'ACTIVE' || state.status === 'PAUSED') && state.currentPlayer) {
         throw new AcquisitionError('An active or paused player auction is already in progress. Finish or resolve it before starting a set.', 409);
     }
-    if (state.setState?.active && (state.setState.status === 'TRANSITION' || state.setState.status === 'PAUSED_TRANSITION')) {
-        throw new AcquisitionError('A set progression transition is already in progress. Stop or wait for the current set first.', 409);
+    if (
+        state.setState?.active &&
+        ['ACTIVE_BIDDING', 'PAUSED_BIDDING', 'TRANSITION', 'PAUSED_TRANSITION', 'ADVANCING', 'RTM_PENDING'].includes(state.setState?.status)
+    ) {
+        throw new AcquisitionError('A set progression round or transition is already in progress. Stop or wait for the current set first.', 409);
     }
 
-    // Clear any orphan LIVE flags only when no player auction is active/paused
-    await Player.updateMany({ ...ctx.scopeFilter, status: 'LIVE' }, { $set: { status: 'AVAILABLE' } });
+    const seasonDefaults = resolveAcquisitionConfig(ctx, state);
+    const fallbackTimings = {
+        bidDurationSeconds: state.lastSetTimingConfig?.bidDurationSeconds ?? seasonDefaults.bidDuration,
+        transitionDurationSeconds: state.lastSetTimingConfig?.transitionDurationSeconds ?? resolveTransitionDurationSeconds(ctx, state),
+        rtmDurationSeconds: state.lastSetTimingConfig?.rtmDurationSeconds ?? resolveRtmDecisionDurationSeconds(ctx, state)
+    };
+    const setTimings = validateSetTimingInput({
+        bidDurationSeconds: options.bidDurationSeconds ?? options.bidDuration,
+        transitionDurationSeconds: options.transitionDurationSeconds ?? options.transitionDuration,
+        rtmDurationSeconds: options.rtmDurationSeconds ?? options.rtmDecisionDuration
+    }, fallbackTimings);
 
-    const { player: firstPlayer, setNumber: resolvedSetNumber, totalRemainingInSet } = await pickNextAvailablePlayerInSet(
-        ctx,
-        targetSetNumber,
-        []
-    );
-
-    if (!firstPlayer) {
-        if (targetSetNumber !== null) {
-            throw new AcquisitionError(
-                `No eligible available players remain in Set ${targetSetNumber} (${getSetName(targetSetNumber)}).`,
-                400
-            );
+    const prevSetStatus = state.setState?.status || 'IDLE';
+    let claimedStart = false;
+    if (typeof AuctionState.findOneAndUpdate === 'function' && state._id) {
+        const claimedDoc = await AuctionState.findOneAndUpdate(
+            {
+                _id: state._id,
+                'rtmState.active': { $ne: true },
+                status: { $nin: ['ACTIVE', 'PAUSED', 'RESOLVING'] },
+                'setState.status': { $nin: ['ACTIVE_BIDDING', 'PAUSED_BIDDING', 'TRANSITION', 'PAUSED_TRANSITION', 'ADVANCING', 'RTM_PENDING'] }
+            },
+            { $set: { 'setState.status': 'ADVANCING' } },
+            { new: true }
+        );
+        if (!claimedDoc) {
+            throw new AcquisitionError('Another set start or active round is already in progress.', 409);
         }
-        throw new AcquisitionError('No eligible available players remain in any set.', 404);
+        state = claimedDoc;
+        claimedStart = true;
+    }
+
+    let firstPlayer = null;
+    let resolvedSetNumber = null;
+    let totalRemainingInSet = 0;
+
+    try {
+        // Clear any orphan LIVE flags only when no player auction is active/paused
+        await Player.updateMany({ ...ctx.scopeFilter, status: 'LIVE' }, { $set: { status: 'AVAILABLE' } });
+
+        const picked = await pickNextAvailablePlayerInSet(
+            ctx,
+            targetSetNumber,
+            []
+        );
+        firstPlayer = picked.player;
+        resolvedSetNumber = picked.setNumber;
+        totalRemainingInSet = picked.totalRemainingInSet;
+
+        if (!firstPlayer) {
+            if (targetSetNumber !== null) {
+                throw new AcquisitionError(
+                    `No eligible available players remain in Set ${targetSetNumber} (${getSetName(targetSetNumber)}).`,
+                    400
+                );
+            }
+            throw new AcquisitionError('No eligible available players remain in any set.', 404);
+        }
+    } catch (err) {
+        if (claimedStart && typeof AuctionState.updateOne === 'function') {
+            await AuctionState.updateOne(
+                { _id: state._id, 'setState.status': 'ADVANCING' },
+                { $set: { 'setState.status': prevSetStatus === 'SET_COMPLETED' ? 'SET_COMPLETED' : 'IDLE' } }
+            ).catch(() => {});
+        }
+        throw err;
     }
 
     const hydratedFirst = ctx.isSeasonOne ? firstPlayer : hydrateSeasonPlayer(firstPlayer);
     firstPlayer.status = 'LIVE';
     await firstPlayer.save();
 
-    const limits = resolveAcquisitionConfig(ctx, state);
-    const transitionSec = resolveTransitionDurationSeconds(ctx, state);
-    const bidDeadline = new Date(Date.now() + (limits.bidDuration * 1000));
+    const bidDeadline = new Date(Date.now() + (setTimings.bidDurationSeconds * 1000));
 
     state.automationMode = 'AUTO_SET';
     state.pendingModeSwitch = null;
-    state.transitionDurationSeconds = transitionSec;
+    state.bidDuration = setTimings.bidDurationSeconds;
+    state.transitionDurationSeconds = setTimings.transitionDurationSeconds;
+    state.rtmDurationSeconds = setTimings.rtmDurationSeconds;
+    state.lastSetTimingConfig = {
+        setNumber: resolvedSetNumber,
+        bidDurationSeconds: setTimings.bidDurationSeconds,
+        transitionDurationSeconds: setTimings.transitionDurationSeconds,
+        rtmDurationSeconds: setTimings.rtmDurationSeconds
+    };
     state.status = 'ACTIVE';
     state.currentPlayer = firstPlayer._id;
     state.currentBid = hydratedFirst.basePrice;
@@ -429,9 +533,15 @@ export async function startSetAuction(ctx, options = {}, deps = {}) {
     state.bidHistory = [];
     state.bidVersion = 0;
     state.roundVersion = Number(state.roundVersion || 0) + 1;
-    state.bidDuration = limits.bidDuration;
     state.remainingTime = null;
     state.timerEndsAt = bidDeadline;
+    if (state.rtmState) {
+        state.rtmState.active = false;
+        state.rtmState.phase = 'NONE';
+        state.rtmState.processing = false;
+        state.rtmState.decisionEndsAt = null;
+        state.rtmState.winnerTeamCode = null;
+    }
     state.setState = {
         active: true,
         status: 'ACTIVE_BIDDING',
@@ -449,7 +559,10 @@ export async function startSetAuction(ctx, options = {}, deps = {}) {
         lastResult: {},
         transitionEndsAt: null,
         remainingTransitionTime: null,
-        pausedFromPhase: null
+        pausedFromPhase: null,
+        bidDurationSeconds: setTimings.bidDurationSeconds,
+        transitionDurationSeconds: setTimings.transitionDurationSeconds,
+        rtmDurationSeconds: setTimings.rtmDurationSeconds
     };
     await state.save();
 
@@ -468,7 +581,7 @@ export async function startSetAuction(ctx, options = {}, deps = {}) {
             setName: getSetName(resolvedSetNumber),
             currentPlayer: payload.currentPlayer,
             currentBid: fullState.currentBid,
-            bidDuration: limits.bidDuration,
+            bidDuration: setTimings.bidDurationSeconds,
             timerEndsAt: bidDeadline
         });
         io.to(ctx.roomName).emit('auction:state', payload);
@@ -579,6 +692,13 @@ export async function advanceSetAfterTransition(
             claimed.setState.pausedFromPhase = null;
             claimed.timerEndsAt = null;
             claimed.remainingTime = null;
+            if (claimed.rtmState) {
+                claimed.rtmState.active = false;
+                claimed.rtmState.phase = 'NONE';
+                claimed.rtmState.processing = false;
+                claimed.rtmState.decisionEndsAt = null;
+                claimed.rtmState.winnerTeamCode = null;
+            }
             await claimed.save({ session });
 
             await session.commitTransaction();
@@ -617,6 +737,13 @@ export async function advanceSetAfterTransition(
         claimed.setState.status = 'ACTIVE_BIDDING';
         claimed.setState.remainingPlayersCount = totalRemainingInSet;
         claimed.setState.pausedFromPhase = null;
+        if (claimed.rtmState) {
+            claimed.rtmState.active = false;
+            claimed.rtmState.phase = 'NONE';
+            claimed.rtmState.processing = false;
+            claimed.rtmState.decisionEndsAt = null;
+            claimed.rtmState.winnerTeamCode = null;
+        }
         await claimed.save({ session });
 
         await session.commitTransaction();

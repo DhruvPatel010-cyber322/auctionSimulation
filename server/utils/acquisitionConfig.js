@@ -34,10 +34,13 @@ export function resolveAcquisitionConfig(ctx, state = null) {
     const seasonCfg = ctx?.seasonDoc?.auctionConfig || {};
     const parentCfg = ctx?.parentTournament?.config || {};
 
+    const setOverrideBid = state?.setState?.active && state?.setState?.bidDurationSeconds != null
+        ? state.setState.bidDurationSeconds
+        : null;
     const rawMaxSquad = seasonCfg.maxSquadSize ?? parentCfg.maxSquadSize ?? 25;
     const rawMaxOverseas = seasonCfg.maxOverseas ?? parentCfg.maxOverseas ?? 8;
     const rawDefaultPurse = seasonCfg.defaultPurse ?? parentCfg.defaultPurse ?? 120;
-    const rawBidDuration = seasonCfg.bidDuration ?? parentCfg.bidDuration ?? state?.bidDuration ?? 30;
+    const rawBidDuration = setOverrideBid ?? seasonCfg.bidDuration ?? parentCfg.bidDuration ?? state?.bidDuration ?? 30;
 
     const maxSquadSize = Number(rawMaxSquad);
     const maxOverseas = Number(rawMaxOverseas);
@@ -79,13 +82,72 @@ export function resolveAcquisitionConfig(ctx, state = null) {
 export function resolveTransitionDurationSeconds(ctx, state = null) {
     const seasonCfg = ctx?.seasonDoc?.auctionConfig || {};
     const parentCfg = ctx?.parentTournament?.config || {};
+    const setOverrideTrans = state?.setState?.active && state?.setState?.transitionDurationSeconds !== null && state?.setState?.transitionDurationSeconds !== undefined
+        ? state.setState.transitionDurationSeconds
+        : null;
     const raw =
+        setOverrideTrans ??
         seasonCfg.transitionDuration ??
         parentCfg.transitionDuration ??
         state?.transitionDurationSeconds ??
         5;
     const parsed = Number(raw);
     return Number.isFinite(parsed) && parsed >= 0 ? parsed : 5;
+}
+
+/**
+ * Resolves the RTM decision stage countdown duration in seconds.
+ * Priority: active set override -> state fallback -> season config -> parent config -> default 30s.
+ */
+export function resolveRtmDecisionDurationSeconds(ctx, state = null) {
+    const seasonCfg = ctx?.seasonDoc?.auctionConfig || {};
+    const parentCfg = ctx?.parentTournament?.config || {};
+    const setOverrideRtm = state?.setState?.active && state?.setState?.rtmDurationSeconds != null
+        ? state.setState.rtmDurationSeconds
+        : null;
+    const raw =
+        setOverrideRtm ??
+        state?.rtmDurationSeconds ??
+        seasonCfg.rtmDecisionDuration ??
+        parentCfg.rtmDecisionDuration ??
+        30;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 30;
+}
+
+/**
+ * Validates and resolves per-set configurable auction timings before starting a set.
+ */
+export function validateSetTimingInput(input = {}, fallback = {}) {
+    const rawBid = input.bidDurationSeconds !== undefined && input.bidDurationSeconds !== null && input.bidDurationSeconds !== ''
+        ? input.bidDurationSeconds
+        : (fallback.bidDurationSeconds ?? 30);
+    const rawTrans = input.transitionDurationSeconds !== undefined && input.transitionDurationSeconds !== null && input.transitionDurationSeconds !== ''
+        ? input.transitionDurationSeconds
+        : (fallback.transitionDurationSeconds ?? 5);
+    const rawRtm = input.rtmDurationSeconds !== undefined && input.rtmDurationSeconds !== null && input.rtmDurationSeconds !== ''
+        ? input.rtmDurationSeconds
+        : (fallback.rtmDurationSeconds ?? 30);
+
+    const bidDurationSeconds = Number(rawBid);
+    const transitionDurationSeconds = Number(rawTrans);
+    const rtmDurationSeconds = Number(rawRtm);
+
+    if (!Number.isInteger(bidDurationSeconds) || bidDurationSeconds < 5 || bidDurationSeconds > 300) {
+        throw new AcquisitionError('Bid duration per set must be a whole number between 5 and 300 seconds.', 400);
+    }
+    if (!Number.isInteger(transitionDurationSeconds) || transitionDurationSeconds < 0 || transitionDurationSeconds > 120) {
+        throw new AcquisitionError('Next-player transition delay must be a whole number between 0 and 120 seconds.', 400);
+    }
+    if (!Number.isInteger(rtmDurationSeconds) || rtmDurationSeconds < 5 || rtmDurationSeconds > 300) {
+        throw new AcquisitionError('RTM decision duration per stage must be a whole number between 5 and 300 seconds.', 400);
+    }
+
+    return {
+        bidDurationSeconds,
+        transitionDurationSeconds,
+        rtmDurationSeconds
+    };
 }
 
 /**

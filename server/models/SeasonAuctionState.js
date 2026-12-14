@@ -93,6 +93,10 @@ const seasonAuctionStateSchema = new mongoose.Schema({
         finalPrice: { type: Number, default: null },
         winnerTeamCode: { type: String, default: null },
         rtmCardConsumed: { type: Boolean, default: false },
+        decisionDurationSeconds: { type: Number, default: 30 },
+        stageStartedAt: { type: Date, default: null },
+        decisionEndsAt: { type: Date, default: null },
+        roundVersion: { type: Number, default: 0 },
         startedAt: { type: Date, default: null },
         completedAt: { type: Date, default: null },
         decisionHistory: [{

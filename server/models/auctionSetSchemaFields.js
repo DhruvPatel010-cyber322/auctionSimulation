@@ -104,6 +104,17 @@ export const AUCTION_SET_STATE_FIELDS = {
         default: 5,
         min: 0
     },
+    rtmDurationSeconds: {
+        type: Number,
+        default: 30,
+        min: 1
+    },
+    lastSetTimingConfig: {
+        setNumber: { type: Number, default: null },
+        bidDurationSeconds: { type: Number, default: null },
+        transitionDurationSeconds: { type: Number, default: null },
+        rtmDurationSeconds: { type: Number, default: null }
+    },
     setState: {
         active: {
             type: Boolean,
@@ -182,6 +193,18 @@ export const AUCTION_SET_STATE_FIELDS = {
         pausedFromPhase: {
             type: String,
             enum: ['ACTIVE_BIDDING', 'TRANSITION', null],
+            default: null
+        },
+        bidDurationSeconds: {
+            type: Number,
+            default: null
+        },
+        transitionDurationSeconds: {
+            type: Number,
+            default: null
+        },
+        rtmDurationSeconds: {
+            type: Number,
             default: null
         }
     }

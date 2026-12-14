@@ -20,8 +20,11 @@ function resolveRecoverableTimer(state, seasonDoc) {
     if (!state || isSeasonReadOnlyOrEnded(seasonDoc)) {
         return null;
     }
-    // Preserve pending RTM stage strictly untouched
+    // Pending RTM stage with an authoritative decision deadline is recovered as RTM_DECISION
     if (state.rtmState?.active) {
+        if (state.rtmState?.decisionEndsAt) {
+            return { kind: 'RTM_DECISION', deadline: new Date(state.rtmState.decisionEndsAt) };
+        }
         return null;
     }
     // Preserve paused states without scheduling automatic countdowns
@@ -70,6 +73,7 @@ export async function restoreAuctionTimers(deps = {}) {
         const activeFilter = {
             $or: [
                 { status: 'ACTIVE' },
+                { 'rtmState.active': true },
                 { automationMode: 'AUTO_SET', 'setState.active': true, 'setState.status': 'TRANSITION' }
             ]
         };
@@ -153,7 +157,8 @@ export async function restoreAuctionTimers(deps = {}) {
             await processExpiredFn({
                 now,
                 ...(deps.resolveAuctionTurn ? { resolveAuctionTurn: deps.resolveAuctionTurn } : {}),
-                ...(deps.advanceSetAfterTransition ? { advanceSetAfterTransition: deps.advanceSetAfterTransition } : {})
+                ...(deps.advanceSetAfterTransition ? { advanceSetAfterTransition: deps.advanceSetAfterTransition } : {}),
+                ...(deps.resolveExpiredRtmDecision ? { resolveExpiredRtmDecision: deps.resolveExpiredRtmDecision } : {})
             });
         }
 

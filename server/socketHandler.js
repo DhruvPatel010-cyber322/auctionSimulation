@@ -41,7 +41,12 @@ export const updateAuctionTimer = (endsAt, roomName = 'tournament:season1', tour
         activeTimers.delete(roomName);
         return;
     }
-    const kind = options?.kind === 'TRANSITION' ? 'TRANSITION' : 'BIDDING';
+    const kind =
+        options?.kind === 'TRANSITION'
+            ? 'TRANSITION'
+            : options?.kind === 'RTM_DECISION'
+                ? 'RTM_DECISION'
+                : 'BIDDING';
     activeTimers.set(roomName, {
         endsAt: new Date(endsAt),
         isProcessing: false,
@@ -54,6 +59,7 @@ export const processExpiredAuctionTimers = async (deps = {}) => {
     const now = deps.now ? new Date(deps.now) : new Date();
     let resolveFn = deps.resolveAuctionTurn;
     let advanceFn = deps.advanceSetAfterTransition;
+    let resolveRtmFn = deps.resolveExpiredRtmDecision;
 
     for (const [roomName, timerState] of activeTimers.entries()) {
         try {
@@ -67,6 +73,11 @@ export const processExpiredAuctionTimers = async (deps = {}) => {
                         advanceFn = (await import('./services/auctionSetService.js')).advanceSetAfterTransition;
                     }
                     await advanceFn(true, timerState.tournamentId, roomName);
+                } else if (timerKind === 'RTM_DECISION') {
+                    if (!resolveRtmFn) {
+                        resolveRtmFn = (await import('./services/rtmService.js')).resolveExpiredRtmDecision;
+                    }
+                    await resolveRtmFn(true, timerState.tournamentId, roomName);
                 } else {
                     if (!resolveFn) {
                         resolveFn = (await import('./controllers/auctionController.js')).resolveAuctionTurn;
