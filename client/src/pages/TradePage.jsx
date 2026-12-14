@@ -19,7 +19,9 @@ import {
     inferTradeMode,
     getTradeStructureLabel,
     filterTradeRoster,
-    formatTradePlayerPrice
+    formatTradePlayerPrice,
+    getTeamTradeRoster,
+    resolveIsPlayerOverseas
 } from '../utils/tradeProjection';
 import {
     ArrowLeftRight,
@@ -81,7 +83,7 @@ const RosterPickerPanel = ({ title, roster = [], selected = [], onToggle, accent
         [roster, search, roleFilter, nationality]
     );
 
-    const selectedIds = useMemo(() => new Set(selected.map((p) => p._id)), [selected]);
+    const selectedIds = useMemo(() => new Set(selected.map((p) => String(p._id))), [selected]);
     const borderSelected = accent === 'emerald' ? 'border-emerald-500 bg-emerald-50/70' : 'border-blue-500 bg-blue-50/70';
 
     return (
@@ -139,14 +141,32 @@ const RosterPickerPanel = ({ title, roster = [], selected = [], onToggle, accent
             </div>
 
             {filtered.length === 0 ? (
-                <p className="text-center text-xs text-slate-400 py-8">
-                    {emptyHint || 'No players match the current filters.'}
-                </p>
+                <div className="text-center text-xs text-slate-500 py-8 space-y-2">
+                    <p>
+                        {roster.length === 0
+                            ? emptyHint || 'No players in this franchise squad for this season.'
+                            : `No players match your active filters (${roster.length} in squad).`}
+                    </p>
+                    {roster.length > 0 && (search || roleFilter !== 'ALL' || nationality !== 'ALL') && (
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setSearch('');
+                                setRoleFilter('ALL');
+                                setNationality('ALL');
+                            }}
+                            className="px-3 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold"
+                        >
+                            Reset Filters
+                        </button>
+                    )}
+                </div>
             ) : (
                 <div className="max-h-72 overflow-y-auto space-y-2 pr-1 custom-scrollbar">
                     {filtered.map((p) => {
-                        const isSelected = selectedIds.has(p._id);
+                        const isSelected = selectedIds.has(String(p._id));
                         const locked = Boolean(p.hasBeenTraded);
+                        const isOS = resolveIsPlayerOverseas(p);
                         return (
                             <button
                                 key={p._id}
@@ -174,8 +194,8 @@ const RosterPickerPanel = ({ title, roster = [], selected = [], onToggle, accent
                                     <div className="min-w-0">
                                         <p className="font-semibold text-xs sm:text-sm text-slate-900 truncate">{p.name}</p>
                                         <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
-                                            <span>{p.role}</span>
-                                            {p.isOverseas && (
+                                            <span>{p.role || 'Player'}</span>
+                                            {isOS && (
                                                 <span className="inline-flex items-center gap-0.5 text-blue-600 font-semibold">
                                                     · <Plane size={10} /> OS
                                                 </span>
@@ -185,7 +205,7 @@ const RosterPickerPanel = ({ title, roster = [], selected = [], onToggle, accent
                                             )}
                                             {locked && (
                                                 <span className="inline-flex items-center gap-0.5 text-red-600 font-semibold">
-                                                    · <Lock size={10} /> Already Traded
+                                                    · <Lock size={10} /> Already Traded (1 per season)
                                                 </span>
                                             )}
                                         </div>
@@ -280,6 +300,7 @@ const TradePage = () => {
     // Proposals, Confirmations & Completed History State
     const [activeTab, setActiveTab] = useState('CREATE');
     const [proposals, setProposals] = useState({ sent: [], received: [], completed: [] });
+    const [proposalError, setProposalError] = useState('');
     const [actingProposalId, setActingProposalId] = useState(null);
     const [expandedHistoryIds, setExpandedHistoryIds] = useState({});
     const [acceptConfirmTarget, setAcceptConfirmTarget] = useState(null);
@@ -305,6 +326,7 @@ const TradePage = () => {
         async (teamId, pLimit = proposalLimit, cLimit = completedLimit) => {
             if (!teamId) return;
             try {
+                setProposalError('');
                 const [propRes, compRes] = await Promise.all([
                     getTradeProposals(teamId, { limit: pLimit }),
                     getCompletedTrades({ limit: cLimit, paginated: 1 })
@@ -328,6 +350,7 @@ const TradePage = () => {
                 });
             } catch (error) {
                 console.error('Error fetching trade proposals:', error);
+                setProposalError(extractApiError(error, 'Failed to load trade proposals.').message);
             }
         },
         [proposalLimit, completedLimit]
@@ -335,8 +358,9 @@ const TradePage = () => {
 
     const refreshTeamsAndProposals = useCallback(
         async (teamCodeOverride = null) => {
-            const targetCode = teamCodeOverride || user?.code || user?.teamCode;
-            const [stateData, teamsData] = await Promise.all([getAuctionStatus(), getTeams()]);
+            const seasonId = user?.seasonId || null;
+            const targetCode = String(teamCodeOverride || user?.code || user?.teamCode || '').trim().toUpperCase();
+            const [stateData, teamsData] = await Promise.all([getAuctionStatus(seasonId), getTeams(seasonId)]);
             setIsTradingOpen(Boolean(stateData?.isTradingOpen));
             const readOnlyFlag = Boolean(
                 stateData?.isReadOnly ||
@@ -346,16 +370,21 @@ const TradePage = () => {
             );
             setIsReadOnly(readOnlyFlag);
             if (stateData?.tournamentStatus) setSeasonStatus(stateData.tournamentStatus);
-            setTeams(teamsData || []);
+            const normalizedTeams = Array.isArray(teamsData) ? teamsData : [];
+            setTeams(normalizedTeams);
             if (targetCode) {
-                const currentTeam = (teamsData || []).find((t) => t.id === targetCode || t.code === targetCode);
+                const currentTeam = normalizedTeams.find(
+                    (t) =>
+                        String(t.code || '').trim().toUpperCase() === targetCode ||
+                        String(t.id || '').trim().toUpperCase() === targetCode
+                );
                 setMyTeam(currentTeam || null);
                 if (currentTeam) {
-                    await refreshProposals(currentTeam.id);
+                    await refreshProposals(currentTeam.code || currentTeam.id);
                 }
             }
         },
-        [user?.code, user?.teamCode, refreshProposals]
+        [user?.code, user?.teamCode, user?.seasonId, refreshProposals]
     );
 
     useEffect(() => {
@@ -475,30 +504,55 @@ const TradePage = () => {
             toast.error(`${player.name} has already been traded once this season.`);
             return;
         }
-        const exists = currentList.some((p) => p._id === player._id);
-        setList(exists ? currentList.filter((p) => p._id !== player._id) : [...currentList, player]);
+        const pid = String(player._id);
+        const exists = currentList.some((p) => String(p._id) === pid);
+        setList(exists ? currentList.filter((p) => String(p._id) !== pid) : [...currentList, player]);
     };
+
+    const selectedTargetTeam = useMemo(() => {
+        if (!targetTeam) return null;
+        const targetCode = String(targetTeam.code || targetTeam.id || '').trim().toUpperCase();
+        return (
+            teams.find(
+                (t) =>
+                    (targetTeam._id && String(t._id) === String(targetTeam._id)) ||
+                    (targetCode && String(t.code || t.id || '').trim().toUpperCase() === targetCode)
+            ) || targetTeam
+        );
+    }, [teams, targetTeam]);
+
+    const counterTargetTeam = useMemo(() => {
+        if (!counteringProposal) return null;
+        const otherCode = String(counteringProposal.senderTeam?.code || counteringProposal.senderTeamCode || '')
+            .trim()
+            .toUpperCase();
+        return (
+            teams.find(
+                (t) =>
+                    (counteringProposal.senderTeam?._id && String(t._id) === String(counteringProposal.senderTeam._id)) ||
+                    (otherCode && String(t.code || t.id || '').trim().toUpperCase() === otherCode)
+            ) || null
+        );
+    }, [counteringProposal, teams]);
+
+    const myRoster = useMemo(() => getTeamTradeRoster(myTeam), [myTeam]);
+    const targetRoster = useMemo(() => getTeamTradeRoster(selectedTargetTeam), [selectedTargetTeam]);
+    const counterTargetRoster = useMemo(() => getTeamTradeRoster(counterTargetTeam), [counterTargetTeam]);
 
     const createProjection = useMemo(
         () =>
             computeClientProjections({
                 mode: tradeMode,
                 senderTeam: myTeam,
-                receiverTeam: targetTeam,
+                receiverTeam: selectedTargetTeam,
                 offeredPlayers: offerPlayers,
                 requestedPlayers: requestPlayers,
                 payerSide,
                 purseAmount,
                 limits
             }),
-        [tradeMode, myTeam, targetTeam, offerPlayers, requestPlayers, payerSide, purseAmount, limits]
+        [tradeMode, myTeam, selectedTargetTeam, offerPlayers, requestPlayers, payerSide, purseAmount, limits]
     );
-
-    const counterTargetTeam = useMemo(() => {
-        if (!counteringProposal) return null;
-        const otherCode = counteringProposal.senderTeam?.code;
-        return teams.find((t) => t.code === otherCode || String(t._id) === String(counteringProposal.senderTeam?._id)) || null;
-    }, [counteringProposal, teams]);
 
     const counterProjection = useMemo(
         () =>
@@ -516,14 +570,14 @@ const TradePage = () => {
     );
 
     const handleCreateTrade = async () => {
-        if (!createProjection?.isValid) {
+        if (!createProjection?.isValid || !selectedTargetTeam) {
             toast.error(createProjection?.errors?.[0] || 'Please fix trade validation issues before submitting.');
             return;
         }
         try {
             setSubmitting(true);
             await createTradeProposal({
-                receiverTeamId: targetTeam._id,
+                receiverTeamId: selectedTargetTeam._id,
                 offerPlayerIds: offerPlayers.map((p) => p._id),
                 requestPlayerIds: requestPlayers.map((p) => p._id),
                 purseAdjustment:
@@ -586,13 +640,29 @@ const TradePage = () => {
 
     const openCounterModal = (proposal) => {
         if (!myTeam) return;
-        const otherCode = proposal.senderTeam?.code;
-        const otherTeam = teams.find((t) => t.code === otherCode || String(t._id) === String(proposal.senderTeam?._id));
-        const myRosterIds = new Set((myTeam.players || []).filter((p) => !p.hasBeenTraded).map((p) => p._id));
-        const otherRosterIds = new Set((otherTeam?.players || []).filter((p) => !p.hasBeenTraded).map((p) => p._id));
+        const otherCode = String(proposal.senderTeam?.code || proposal.senderTeamCode || '').trim().toUpperCase();
+        const otherTeam = teams.find(
+            (t) =>
+                String(t.code || t.id || '').trim().toUpperCase() === otherCode ||
+                (proposal.senderTeam?._id && String(t._id) === String(proposal.senderTeam._id))
+        );
+        const myRosterById = new Map(
+            getTeamTradeRoster(myTeam)
+                .filter((p) => !p.hasBeenTraded)
+                .map((p) => [String(p._id), p])
+        );
+        const otherRosterById = new Map(
+            getTeamTradeRoster(otherTeam)
+                .filter((p) => !p.hasBeenTraded)
+                .map((p) => [String(p._id), p])
+        );
 
-        const initialOffer = (proposal.requestPlayers || []).filter((p) => myRosterIds.has(p._id));
-        const initialRequest = (proposal.offerPlayers || []).filter((p) => otherRosterIds.has(p._id));
+        const initialOffer = (proposal.requestPlayers || [])
+            .map((p) => myRosterById.get(String(p?._id || p?.playerId || p)))
+            .filter(Boolean);
+        const initialRequest = (proposal.offerPlayers || [])
+            .map((p) => otherRosterById.get(String(p?._id || p?.playerId || p)))
+            .filter(Boolean);
 
         const pa = proposal.purseAdjustment;
         let flippedSide = 'NONE';
@@ -750,7 +820,9 @@ const TradePage = () => {
         );
     }
 
-    const otherTeams = teams.filter((t) => t.id !== myTeam.id);
+    const otherTeams = teams.filter(
+        (t) => String(t.code || t.id || '').toUpperCase() !== String(myTeam.code || myTeam.id || '').toUpperCase()
+    );
     const hasPlayingXIStarterOut = offerPlayers.some((p) => p.isInPlaying11);
 
     return (
@@ -809,6 +881,22 @@ const TradePage = () => {
                 </div>
             )}
 
+            {proposalError && (
+                <div className="bg-red-50 border border-red-200 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+                    <p className="text-xs sm:text-sm font-medium text-red-700 flex items-center gap-2">
+                        <AlertTriangle size={16} className="shrink-0" />
+                        <span>{proposalError}</span>
+                    </p>
+                    <button
+                        type="button"
+                        onClick={() => myTeam && refreshProposals(myTeam.code || myTeam.id)}
+                        className="px-3 py-1.5 rounded-lg bg-white border border-red-200 text-xs font-bold text-red-700 hover:bg-red-100"
+                    >
+                        Retry
+                    </button>
+                </div>
+            )}
+
             {/* Navigation Tabs */}
             <div className="grid grid-cols-2 sm:flex gap-2 bg-white p-1.5 rounded-2xl border border-slate-200 w-full sm:w-fit shadow-sm">
                 {[
@@ -855,7 +943,7 @@ const TradePage = () => {
                     <section className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 space-y-3 shadow-sm">
                         <div className="flex items-center justify-between">
                             <h2 className="text-sm font-bold text-slate-900">1. Choose Franchise Partner</h2>
-                            {targetTeam && (
+                            {selectedTargetTeam && (
                                 <button
                                     type="button"
                                     onClick={() => {
@@ -870,8 +958,12 @@ const TradePage = () => {
                         </div>
                         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
                             {otherTeams.map((team) => {
-                                const isSel = targetTeam?.id === team.id;
-                                const tradeableCount = (team.players || []).filter((p) => !p.hasBeenTraded).length;
+                                const isSel =
+                                    selectedTargetTeam &&
+                                    String(selectedTargetTeam.code || selectedTargetTeam.id).toUpperCase() ===
+                                        String(team.code || team.id).toUpperCase();
+                                const teamRoster = getTeamTradeRoster(team);
+                                const tradeableCount = teamRoster.filter((p) => !p.hasBeenTraded).length;
                                 return (
                                     <button
                                         key={team.id}
@@ -907,7 +999,7 @@ const TradePage = () => {
                         </div>
                     </section>
 
-                    {targetTeam && (
+                    {selectedTargetTeam && (
                         <>
                             {/* Step 2: Select Trade Type */}
                             <section className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 space-y-3 shadow-sm">
@@ -950,23 +1042,25 @@ const TradePage = () => {
                                 >
                                     {tradeMode !== TRADE_MODES.BUY && (
                                         <RosterPickerPanel
+                                            key={`my-roster-${myTeam.code || myTeam.id}`}
                                             title={`3a. Select from ${myTeam.code} (${tradeMode === TRADE_MODES.SELL ? 'Players You Are Selling' : 'Players You Offer'})`}
-                                            roster={myTeam.players || []}
+                                            roster={myRoster}
                                             selected={offerPlayers}
                                             onToggle={(p) => togglePlayerSelection(p, offerPlayers, setOfferPlayers)}
                                             accent="emerald"
-                                            emptyHint="No matching players in your squad."
+                                            emptyHint="No players in your squad for this season yet."
                                         />
                                     )}
 
                                     {tradeMode !== TRADE_MODES.SELL && (
                                         <RosterPickerPanel
-                                            title={`3b. Select from ${targetTeam.code} (${tradeMode === TRADE_MODES.BUY ? 'Players You Want to Buy' : 'Players You Request'})`}
-                                            roster={targetTeam.players || []}
+                                            key={`partner-roster-${selectedTargetTeam.code || selectedTargetTeam.id}`}
+                                            title={`3b. Select from ${selectedTargetTeam.code} (${tradeMode === TRADE_MODES.BUY ? 'Players You Want to Buy' : 'Players You Request'})`}
+                                            roster={targetRoster}
                                             selected={requestPlayers}
                                             onToggle={(p) => togglePlayerSelection(p, requestPlayers, setRequestPlayers)}
                                             accent="blue"
-                                            emptyHint={`No matching players in ${targetTeam.code}'s squad.`}
+                                            emptyHint={`No players in ${selectedTargetTeam.code}'s squad for this season yet.`}
                                         />
                                     )}
                                 </div>
@@ -982,9 +1076,9 @@ const TradePage = () => {
                                         </h2>
                                         <span className="text-xs font-semibold text-slate-500">
                                             {tradeMode === TRADE_MODES.BUY
-                                                ? `Your franchise (${myTeam.code}) pays ${targetTeam.code}`
+                                                ? `Your franchise (${myTeam.code}) pays ${selectedTargetTeam.code}`
                                                 : tradeMode === TRADE_MODES.SELL
-                                                ? `${targetTeam.code} pays your franchise (${myTeam.code})`
+                                                ? `${selectedTargetTeam.code} pays your franchise (${myTeam.code})`
                                                 : 'Choose who adds purse funds to balance the deal'}
                                         </span>
                                     </div>
@@ -1000,8 +1094,8 @@ const TradePage = () => {
                                                     onChange={(e) => setPayerSide(e.target.value)}
                                                     className="w-full h-10 px-3 rounded-xl border border-slate-200 text-xs sm:text-sm font-semibold text-slate-900 bg-white"
                                                 >
-                                                    <option value="SENDER">{myTeam.code} pays {targetTeam.code}</option>
-                                                    <option value="RECEIVER">{targetTeam.code} pays {myTeam.code}</option>
+                                                    <option value="SENDER">{myTeam.code} pays {selectedTargetTeam.code}</option>
+                                                    <option value="RECEIVER">{selectedTargetTeam.code} pays {myTeam.code}</option>
                                                 </select>
                                             </div>
                                         )}
@@ -1363,20 +1457,24 @@ const TradePage = () => {
                             >
                                 {counterMode !== TRADE_MODES.BUY && (
                                     <RosterPickerPanel
+                                        key={`counter-my-${myTeam.code || myTeam.id}`}
                                         title={`Your Players (${myTeam.code})`}
-                                        roster={myTeam.players || []}
+                                        roster={myRoster}
                                         selected={counterOfferPlayers}
                                         onToggle={(p) => togglePlayerSelection(p, counterOfferPlayers, setCounterOfferPlayers)}
                                         accent="emerald"
+                                        emptyHint="No players in your squad for this season."
                                     />
                                 )}
                                 {counterMode !== TRADE_MODES.SELL && (
                                     <RosterPickerPanel
+                                        key={`counter-partner-${counterTargetTeam?.code || counterTargetTeam?.id || 'other'}`}
                                         title={`Their Players (${counterTargetTeam?.code || ''})`}
-                                        roster={counterTargetTeam?.players || []}
+                                        roster={counterTargetRoster}
                                         selected={counterRequestPlayers}
                                         onToggle={(p) => togglePlayerSelection(p, counterRequestPlayers, setCounterRequestPlayers)}
                                         accent="blue"
+                                        emptyHint={`No players in ${counterTargetTeam?.code || 'opponent'}'s squad for this season.`}
                                     />
                                 )}
                             </div>

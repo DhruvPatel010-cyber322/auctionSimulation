@@ -76,11 +76,39 @@ export function getTradeStructureLabel(trade) {
     return hasCash ? `${oLen}v${rLen} + Purse` : `${oLen}v${rLen} Swap`;
 }
 
+export function resolveIsPlayerOverseas(player) {
+    if (typeof player?.isOverseas === 'boolean') return player.isOverseas;
+    const country = String(player?.country || '').trim().toLowerCase();
+    if (!country) return false;
+    return country !== 'india' && country !== 'ind';
+}
+
+export function getTeamTradeRoster(team) {
+    if (!team || typeof team !== 'object') return [];
+    const primary = Array.isArray(team.playersBought) ? team.playersBought : null;
+    const fallback = Array.isArray(team.players) ? team.players : null;
+    const source = primary && primary.length > 0 ? primary : fallback && fallback.length > 0 ? fallback : primary || fallback || [];
+
+    const seen = new Set();
+    const roster = [];
+    for (const p of source) {
+        if (!p || typeof p !== 'object' || !p._id) continue;
+        const idStr = String(p._id);
+        if (seen.has(idStr)) continue;
+        seen.add(idStr);
+        roster.push({
+            ...p,
+            isOverseas: resolveIsPlayerOverseas(p)
+        });
+    }
+    return roster;
+}
+
 export function normalizePlayerRoleGroup(role = '') {
     const r = String(role || '').toUpperCase();
-    if (r.includes('WICKET') || r === 'WK') return 'WK';
+    if (r.includes('WICKET') || r.includes('WK') || r.includes('KEEPER')) return 'WK';
     if (r.includes('ALL') || r === 'AR') return 'AR';
-    if (r.includes('BOWL') || r === 'BOWLER') return 'BOWL';
+    if (r.includes('BOWL')) return 'BOWL';
     if (r.includes('BAT')) return 'BAT';
     return 'OTHER';
 }
@@ -95,8 +123,9 @@ export function filterTradeRoster(roster = [], { search = '', role = 'ALL', nati
         if (role !== 'ALL' && normalizePlayerRoleGroup(p.role) !== role) {
             return false;
         }
-        if (nationality === 'OVERSEAS' && !p.isOverseas) return false;
-        if (nationality === 'DOMESTIC' && p.isOverseas) return false;
+        const isOS = resolveIsPlayerOverseas(p);
+        if (nationality === 'OVERSEAS' && !isOS) return false;
+        if (nationality === 'DOMESTIC' && isOS) return false;
         return true;
     });
 }
