@@ -36,6 +36,7 @@ import AuctionPlayerPanel from '../../components/admin/AuctionPlayerPanel';
 import AuctionControlPanel from '../../components/admin/AuctionControlPanel';
 import TeamPurseTable from '../../components/admin/TeamPurseTable';
 import RtmAuctionPanel from '../../components/RtmAuctionPanel';
+import { applyAuctionStatePatch, applyIncrementalBidUpdate } from '../../utils/auctionSync';
 import { toCr } from '../../utils/formatCurrency';
 
 const AuctionManagementPage = () => {
@@ -128,8 +129,21 @@ const AuctionManagementPage = () => {
 
         const handleStatePayload = (data) => {
             if (data?.seasonId && String(data.seasonId) !== String(selectedSeasonId)) return;
-            setAuctionState(data);
+            setAuctionState((prev) => applyAuctionStatePatch(prev, data));
             if (data?.rtmState) setRtmState(data.rtmState);
+        };
+
+        const handleBidUpdatePayload = (data) => {
+            if (data?.seasonId && String(data.seasonId) !== String(selectedSeasonId)) return;
+            let syncNeeded = false;
+            setAuctionState((prev) => {
+                const res = applyIncrementalBidUpdate(prev, data);
+                syncNeeded = res.needsFullSync;
+                return res.nextState;
+            });
+            if (syncNeeded) {
+                socket.emit('auction:request_sync', selectedSeasonId);
+            }
         };
 
         const handleAuctionStart = (data) => {
@@ -189,6 +203,7 @@ const AuctionManagementPage = () => {
         socket.on('connect', joinRoomAndSync);
         socket.on('auction:sync', handleStatePayload);
         socket.on('auction:state', handleStatePayload);
+        socket.on('auction:bid_update', handleBidUpdatePayload);
         socket.on('auctionStart', handleAuctionStart);
         socket.on('bidPlaced', handleBidPlaced);
         socket.on('playerSold', handlePlayerSold);
@@ -204,6 +219,7 @@ const AuctionManagementPage = () => {
             socket.off('connect', joinRoomAndSync);
             socket.off('auction:sync', handleStatePayload);
             socket.off('auction:state', handleStatePayload);
+            socket.off('auction:bid_update', handleBidUpdatePayload);
             socket.off('auctionStart', handleAuctionStart);
             socket.off('bidPlaced', handleBidPlaced);
             socket.off('playerSold', handlePlayerSold);

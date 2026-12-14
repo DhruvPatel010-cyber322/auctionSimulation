@@ -173,6 +173,9 @@ export async function resolveAuthoritativeTeamCounts(ctx, PlayerModel, teamDoc, 
         soldToTeam: teamCode,
         status: { $in: ['SOLD', 'RETAINED'] }
     });
+    if (query && typeof query.select === 'function') {
+        query = query.select('soldToTeam status country isOverseas name globalPlayerId masterPlayerId');
+    }
     if (session && query && typeof query.session === 'function') {
         query = query.session(session);
     }
@@ -183,6 +186,9 @@ export async function resolveAuthoritativeTeamCounts(ctx, PlayerModel, teamDoc, 
                 options: { ...(p.options || {}), session: null }
             }))
         );
+    }
+    if (query && typeof query.lean === 'function') {
+        query = query.lean();
     }
 
     const ownedDocs = await query;

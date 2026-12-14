@@ -25,6 +25,14 @@ const auctionStateSchema = new mongoose.Schema({
         amount: Number,
         timestamp: { type: Date, default: Date.now }
     }],
+    bidVersion: {
+        type: Number,
+        default: 0
+    },
+    roundVersion: {
+        type: Number,
+        default: 0
+    },
     timerEndsAt: {
         type: Date,
         default: null

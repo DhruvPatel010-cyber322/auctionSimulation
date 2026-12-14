@@ -12,6 +12,7 @@ import RtmAuctionPanel from '../components/RtmAuctionPanel';
 import TeamLogo from '../components/TeamLogo';
 import { decodeJwtPayload } from '../utils/jwt';
 import { extractApiError } from '../utils/errorHandling';
+import { applyAuctionStatePatch, applyIncrementalBidUpdate } from '../utils/auctionSync';
 
 // Isolated countdown components avoid re-rendering bidHistory & recentSales on every timer tick
 const AuctionTimerCard = React.memo(({ timerEndsAt, status, remainingTime, bidDuration, timer, isSold }) => {
@@ -145,6 +146,8 @@ const AuctionPage = () => {
     const [showSoldPopup, setShowSoldPopup] = useState(false);
     const [soldPopupData, setSoldPopupData] = useState(null);
     const [rtmState, setRtmState] = useState(null);
+    const [bidFeedback, setBidFeedback] = useState(null);
+    const bidSubmitLockRef = useRef(false);
     const tournamentId = decodeSeasonId();
     const pendingTimeoutsRef = useRef(new Set());
 
@@ -246,10 +249,7 @@ const AuctionPage = () => {
 
             const handleStateUpdate = (newState) => {
                 if (!isMatchingSeason(newState)) return;
-                setAuctionState(prev => ({
-                    ...prev,
-                    ...newState,
-                }));
+                setAuctionState(prev => applyAuctionStatePatch(prev, newState));
                 if (newState.rtmState) {
                     setRtmState(newState.rtmState);
                 }
@@ -262,9 +262,26 @@ const AuctionPage = () => {
                 }
             };
 
-            // 1. Initial Sync & State Updates (Unified)
+            const handleBidUpdate = (bidUpdate) => {
+                if (!isMatchingSeason(bidUpdate)) return;
+                let syncNeeded = false;
+                setAuctionState(prev => {
+                    const res = applyIncrementalBidUpdate(prev, bidUpdate);
+                    syncNeeded = res.needsFullSync;
+                    return res.nextState;
+                });
+                if (bidUpdate?.timerEndsAt) {
+                    setTimerEndsAt(bidUpdate.timerEndsAt);
+                }
+                if (syncNeeded) {
+                    socket.emit('auction:request_sync');
+                }
+            };
+
+            // 1. Initial Sync & Lightweight / Full State Updates
             socket.on('auction:sync', handleStateUpdate);
             socket.on('auction:state', handleStateUpdate);
+            socket.on('auction:bid_update', handleBidUpdate);
 
             // 2. New Player (Animation Trigger but use State for Data)
             const handleAuctionStart = (data) => {
@@ -353,6 +370,7 @@ const AuctionPage = () => {
                 socket.off('connect', handleConnect);
                 socket.off('auction:sync', handleStateUpdate);
                 socket.off('auction:state', handleStateUpdate);
+                socket.off('auction:bid_update', handleBidUpdate);
                 socket.off('auctionStart', handleAuctionStart);
                 socket.off('bidPlaced', handleBidPlaced);
                 socket.off('playerSold', handlePlayerSold);
@@ -436,24 +454,59 @@ const AuctionPage = () => {
     const myColor = myTeam ? (TEAM_COLORS[myTeam.id?.toLowerCase()] || '#2563eb') : '#2563eb';
 
     const handleBid = async (amount) => {
-        if (!canBid || isBidding) return;
+        if (!canBid || isBidding || bidSubmitLockRef.current) return;
+        bidSubmitLockRef.current = true;
         setIsBidding(true);
+        setBidFeedback({ type: 'pending', message: `Placing ₹${amount} Cr bid...` });
         try {
-            // We pass the TOTAL amount, not just the increment
-            await placeBid(amount);
-            // Socket will update state
+            // We pass the TOTAL amount + expectedPlayerId/expectedRoundVersion race guards
+            const response = await placeBid(amount, {
+                expectedPlayerId: currentPlayer?._id || null,
+                expectedRoundVersion: auctionState?.roundVersion ?? null,
+                seasonId: tournamentId || null
+            });
+            if (response?.bidVersion) {
+                const confirmedPatch = {
+                    playerId: currentPlayer?._id,
+                    status: 'ACTIVE',
+                    currentBid: response.bid ?? amount,
+                    highestBidder: response.highestBidder,
+                    bidVersion: response.bidVersion,
+                    roundVersion: response.roundVersion ?? auctionState?.roundVersion ?? 0,
+                    timerEndsAt: response.timerEndsAt,
+                    bidEntry: response.highestBidder?.id
+                        ? { team: response.highestBidder.id, amount: response.bid ?? amount, timestamp: new Date().toISOString() }
+                        : null
+                };
+                setAuctionState(prev => applyIncrementalBidUpdate(prev, confirmedPatch).nextState);
+                if (response.timerEndsAt) {
+                    setTimerEndsAt(response.timerEndsAt);
+                }
+            }
+            setBidFeedback({ type: 'success', message: `Bid placed: ₹${response?.bid ?? amount} Cr` });
+            scheduleTimeout(() => {
+                setBidFeedback(curr => (curr?.type === 'success' ? null : curr));
+            }, 1800);
         } catch (err) {
             const parsed = extractApiError(err, 'Bid failed.');
+            const errCode = err?.response?.data?.code;
             if (parsed.isTimeout || parsed.isServerUnavailable) {
-                addToast(
-                    'Bid confirmation timed out. Syncing live auction state before placing another bid...',
-                    'error'
-                );
+                setBidFeedback({
+                    type: 'warning',
+                    message: 'Connection slow — syncing live auction state before placing another bid.'
+                });
                 if (socket) socket.emit('auction:request_sync');
             } else {
-                addToast(parsed.message, 'error');
+                setBidFeedback({ type: 'error', message: parsed.message });
+                if ((errCode === 'PLAYER_CHANGED' || errCode === 'TIMER_EXPIRED' || errCode === 'ROUND_CHANGED') && socket) {
+                    socket.emit('auction:request_sync');
+                }
+                scheduleTimeout(() => {
+                    setBidFeedback(curr => (curr?.type === 'error' ? null : curr));
+                }, 3500);
             }
         } finally {
+            bidSubmitLockRef.current = false;
             setIsBidding(false);
         }
     };
@@ -871,7 +924,7 @@ const AuctionPage = () => {
                                         )}
                                     >
                                         <span className={cn("text-sm font-bold uppercase mb-1 tracking-wider", (!canBid || isBidding) ? "text-gray-300" : "text-gray-500 group-hover:text-blue-600")}>
-                                            Place Bid
+                                            {isBidding ? 'Placing Bid...' : 'Place Bid'}
                                         </span>
                                         <div className="flex items-baseline gap-2">
                                             <span className={cn("text-4xl font-black", (!canBid || isBidding) ? "text-gray-300" : "text-gray-900")}>
@@ -890,6 +943,21 @@ const AuctionPage = () => {
                                         )}
                                     </button>
                                 </div>
+                                {bidFeedback && (
+                                    <div
+                                        role="status"
+                                        aria-live="polite"
+                                        className={cn(
+                                            "mt-3 px-3 py-1.5 rounded-xl text-center font-semibold text-xs border",
+                                            bidFeedback.type === 'pending' && "bg-blue-50 text-blue-700 border-blue-100",
+                                            bidFeedback.type === 'success' && "bg-emerald-50 text-emerald-700 border-emerald-200",
+                                            bidFeedback.type === 'warning' && "bg-amber-50 text-amber-700 border-amber-200",
+                                            bidFeedback.type === 'error' && "bg-red-50 text-red-700 border-red-200"
+                                        )}
+                                    >
+                                        {bidFeedback.message}
+                                    </div>
+                                )}
                                 {isMyBid && !isSold && (
                                     <div className="mt-4 bg-green-50 text-green-700 text-center py-2 rounded-xl font-bold text-sm animate-pulse">
                                         You are the highest bidder!

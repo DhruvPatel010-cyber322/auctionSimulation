@@ -217,6 +217,8 @@ export async function buildAuctionPayload(state, teams, ctx = null, precomputedS
         timer: timerVal,
         transitionTimer,
         auctionConfig: limits,
+        bidVersion: Number(stateObj.bidVersion || 0),
+        roundVersion: Number(stateObj.roundVersion || 0),
         automationMode: stateObj.automationMode || 'MANUAL',
         pendingModeSwitch: stateObj.pendingModeSwitch || null,
         setState: {
@@ -425,6 +427,8 @@ export async function startSetAuction(ctx, options = {}, deps = {}) {
     state.currentBid = hydratedFirst.basePrice;
     state.highestBidder = null;
     state.bidHistory = [];
+    state.bidVersion = 0;
+    state.roundVersion = Number(state.roundVersion || 0) + 1;
     state.bidDuration = limits.bidDuration;
     state.remainingTime = null;
     state.timerEndsAt = bidDeadline;
@@ -605,6 +609,8 @@ export async function advanceSetAfterTransition(
         claimed.currentBid = hydratedNext.basePrice;
         claimed.highestBidder = null;
         claimed.bidHistory = [];
+        claimed.bidVersion = 0;
+        claimed.roundVersion = Number(claimed.roundVersion || 0) + 1;
         claimed.bidDuration = limits.bidDuration;
         claimed.remainingTime = null;
         claimed.timerEndsAt = bidDeadline;

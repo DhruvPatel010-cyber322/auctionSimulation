@@ -96,9 +96,21 @@ const DashboardPage = () => {
             }
         };
 
-        // Listen for sync and state events
+        // Listen for sync, full state, and lightweight incremental bid updates
+        const handleBidUpdate = (bidUpdate) => {
+            if (bidUpdate?.seasonId && activeSeasonId && String(bidUpdate.seasonId) !== String(activeSeasonId)) {
+                return;
+            }
+            setAuctionStatus(prev => ({
+                ...prev,
+                currentBid: bidUpdate?.currentBid ?? prev.currentBid,
+                highestBidder: bidUpdate?.highestBidder !== undefined ? bidUpdate.highestBidder : prev.highestBidder,
+                timer: bidUpdate?.timer ?? prev.timer
+            }));
+        };
         socket.on('auction:sync', handleUpdate);
         socket.on('auction:state', handleUpdate);
+        socket.on('auction:bid_update', handleBidUpdate);
 
         // Listen for team-specific updates (e.g., after player sold)
         const handleTeamUpdate = (update) => {
@@ -134,6 +146,7 @@ const DashboardPage = () => {
             cancelled = true;
             socket.off('auction:sync', handleUpdate);
             socket.off('auction:state', handleUpdate);
+            socket.off('auction:bid_update', handleBidUpdate);
             socket.off('team:update', handleTeamUpdate);
             socket.off('auctionStart', handleAuctionStart);
             socket.off('bidPlaced', handleBidPlaced);
