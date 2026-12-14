@@ -214,19 +214,25 @@ const TradeMonitorPage = () => {
                 </div>
             )
         },
-        {
-            key: 'summary',
-            label: 'Player Exchange',
-            render: (t) => {
-                const offered = (t.offerPlayers || []).map((p) => p.name).join(', ') || `${t.offerPlayers?.length || 0} offered`;
-                const requested = (t.requestPlayers || []).map((p) => p.name).join(', ') || `${t.requestPlayers?.length || 0} requested`;
-                return (
-                    <div className="text-xs text-[#64748B] max-w-[280px] truncate" title={`${offered} ↔ ${requested}`}>
-                        <span className="text-[#111827]">{offered}</span> ↔ <span>{requested}</span>
-                    </div>
-                );
-            }
-        },
+            {
+                key: 'summary',
+                label: 'Player Exchange',
+                render: (t) => {
+                    const offered =
+                        (t.offerPlayers || []).length > 0
+                            ? (t.offerPlayers || []).map((p) => p.name).join(', ')
+                            : 'No players (Purse compensation)';
+                    const requested =
+                        (t.requestPlayers || []).length > 0
+                            ? (t.requestPlayers || []).map((p) => p.name).join(', ')
+                            : 'No players (Purse compensation)';
+                    return (
+                        <div className="text-xs text-[#64748B] max-w-[300px] truncate" title={`${offered} ↔ ${requested}`}>
+                            <span className="text-[#111827]">{offered}</span> ↔ <span>{requested}</span>
+                        </div>
+                    );
+                }
+            },
         {
             key: 'purse',
             label: 'Purse Adjustment',
@@ -462,15 +468,21 @@ const TradeMonitorPage = () => {
                                 {detailTrade.senderTeam?.name || detailTrade.senderTeam?.code} Offers
                             </h4>
                             <div className="border border-[#E2E8F0] rounded-lg divide-y divide-[#E2E8F0]">
-                                {(detailTrade.offerPlayers || []).map((p) => (
-                                    <div key={p._id} className="px-3.5 py-2.5 flex items-center justify-between text-xs">
-                                        <div>
-                                            <span className="font-medium text-[#111827]">{p.name}</span>
-                                            <span className="text-[#64748B] ml-1.5">({p.role}{p.isOverseas ? ', OS' : ''})</span>
+                                {(detailTrade.offerPlayers || []).length === 0 ? (
+                                    <p className="px-3.5 py-2.5 text-xs text-[#64748B] italic">
+                                        No players offered (Purse compensation trade)
+                                    </p>
+                                ) : (
+                                    (detailTrade.offerPlayers || []).map((p) => (
+                                        <div key={p._id} className="px-3.5 py-2.5 flex items-center justify-between text-xs">
+                                            <div>
+                                                <span className="font-medium text-[#111827]">{p.name}</span>
+                                                <span className="text-[#64748B] ml-1.5">({p.role}{p.isOverseas ? ', OS' : ''})</span>
+                                            </div>
+                                            <span className="font-mono text-[#111827]">{formatPrice(p)}</span>
                                         </div>
-                                        <span className="font-mono text-[#111827]">{formatPrice(p)}</span>
-                                    </div>
-                                ))}
+                                    ))
+                                )}
                             </div>
                         </div>
 
@@ -479,15 +491,21 @@ const TradeMonitorPage = () => {
                                 {detailTrade.receiverTeam?.name || detailTrade.receiverTeam?.code} Sends
                             </h4>
                             <div className="border border-[#E2E8F0] rounded-lg divide-y divide-[#E2E8F0]">
-                                {(detailTrade.requestPlayers || []).map((p) => (
-                                    <div key={p._id} className="px-3.5 py-2.5 flex items-center justify-between text-xs">
-                                        <div>
-                                            <span className="font-medium text-[#111827]">{p.name}</span>
-                                            <span className="text-[#64748B] ml-1.5">({p.role}{p.isOverseas ? ', OS' : ''})</span>
+                                {(detailTrade.requestPlayers || []).length === 0 ? (
+                                    <p className="px-3.5 py-2.5 text-xs text-[#64748B] italic">
+                                        No players sent (Purse compensation trade)
+                                    </p>
+                                ) : (
+                                    (detailTrade.requestPlayers || []).map((p) => (
+                                        <div key={p._id} className="px-3.5 py-2.5 flex items-center justify-between text-xs">
+                                            <div>
+                                                <span className="font-medium text-[#111827]">{p.name}</span>
+                                                <span className="text-[#64748B] ml-1.5">({p.role}{p.isOverseas ? ', OS' : ''})</span>
+                                            </div>
+                                            <span className="font-mono text-[#111827]">{formatPrice(p)}</span>
                                         </div>
-                                        <span className="font-mono text-[#111827]">{formatPrice(p)}</span>
-                                    </div>
-                                ))}
+                                    ))
+                                )}
                             </div>
                         </div>
 

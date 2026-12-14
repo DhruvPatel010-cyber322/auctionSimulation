@@ -76,9 +76,12 @@ function isValidObjectId(id, mongooseLib = mongoose) {
     return Boolean(id && mongooseLib.Types.ObjectId.isValid(String(id)));
 }
 
-function validateAndDedupeSideIds(rawIds, sideLabel, mongooseLib = mongoose) {
-    if (!Array.isArray(rawIds) || rawIds.length === 0) {
-        throw new TradeError(`Both sides must offer at least one player (${sideLabel} is empty).`, 400);
+function validateOptionalSideIds(rawIds, sideLabel, mongooseLib = mongoose) {
+    if (rawIds === undefined || rawIds === null) {
+        return [];
+    }
+    if (!Array.isArray(rawIds)) {
+        throw new TradeError(`${sideLabel} must be an array of player IDs.`, 400);
     }
 
     const seen = new Set();
@@ -95,6 +98,42 @@ function validateAndDedupeSideIds(rawIds, sideLabel, mongooseLib = mongoose) {
         normalized.push(strId);
     }
     return normalized;
+}
+
+/**
+ * Enforces mandatory positive purse compensation whenever a trade involves players
+ * on only one side (buy-for-purse or sell-for-purse), and forbids purse-only transfers.
+ */
+export function assertOneSidedTradePursePolicy(offerIds = [], requestIds = [], purseAdjustment = {}) {
+    const offerCount = Array.isArray(offerIds) ? offerIds.length : 0;
+    const requestCount = Array.isArray(requestIds) ? requestIds.length : 0;
+
+    if (offerCount === 0 && requestCount === 0) {
+        throw new TradeError('Trade must include at least one player on either side. Purse-only transfers are not allowed.', 400);
+    }
+
+    const amount = Number(purseAdjustment?.amount || 0);
+    const payerSide = String(purseAdjustment?.payerSide || 'NONE').toUpperCase();
+
+    // Sender gives player(s), receives 0 players -> Receiving team MUST pay positive purse
+    if (offerCount > 0 && requestCount === 0) {
+        if (payerSide !== 'RECEIVER' || !(amount > 0)) {
+            throw new TradeError(
+                'One-sided outgoing player trades require positive purse compensation from the receiving team.',
+                400
+            );
+        }
+    }
+
+    // Sender requests player(s), offers 0 players -> Proposing team (SENDER) MUST pay positive purse
+    if (offerCount === 0 && requestCount > 0) {
+        if (payerSide !== 'SENDER' || !(amount > 0)) {
+            throw new TradeError(
+                'One-sided player acquisitions require positive purse compensation from your team.',
+                400
+            );
+        }
+    }
 }
 
 /**
@@ -209,6 +248,7 @@ function attachSession(query, session) {
 }
 
 async function fetchPlayersScoped(ctx, PlayerModel, ids, session = null) {
+    if (!Array.isArray(ids) || ids.length === 0) return [];
     const objectIds = ids.map(id => new mongoose.Types.ObjectId(String(id)));
     let query = PlayerModel.find({
         ...ctx.scopeFilter,
@@ -373,8 +413,12 @@ async function validateTradeTerms({
         throw new TradeError('Cannot trade with your own team.', 400);
     }
 
-    const offerIds = validateAndDedupeSideIds(offerPlayerIds, 'offered players', mongooseLib);
-    const requestIds = validateAndDedupeSideIds(requestPlayerIds, 'requested players', mongooseLib);
+    const offerIds = validateOptionalSideIds(offerPlayerIds, 'offered players', mongooseLib);
+    const requestIds = validateOptionalSideIds(requestPlayerIds, 'requested players', mongooseLib);
+
+    if (offerIds.length === 0 && requestIds.length === 0) {
+        throw new TradeError('Trade must include at least one player on either side. Purse-only transfers are not allowed.', 400);
+    }
 
     const requestSet = new Set(requestIds);
     for (const id of offerIds) {
@@ -384,6 +428,7 @@ async function validateTradeTerms({
     }
 
     const purseAdjustment = parsePurseAdjustment(purseAdjustmentInput, senderTeam, receiverTeam);
+    assertOneSidedTradePursePolicy(offerIds, requestIds, purseAdjustment);
 
     const [offeredDocs, requestedDocs, senderCounts, receiverCounts] = await Promise.all([
         fetchPlayersScoped(ctx, PlayerModel, offerIds, session),
@@ -1268,58 +1313,62 @@ export async function respondToTradeProposal({
 
             // Step 4: Guarded bulk player ownership transfer + trade-once flag + Playing XI flags
             // NOTE: Preserves soldPrice, formerSoldPrice, retentionPrice, and globalPlayerId intact!
-            const offerClaimResult = await PlayerModel.updateMany(
-                {
-                    ...freshCtx.scopeFilter,
-                    _id: { $in: offerObjIds },
-                    soldToTeam: senderTeam.code,
-                    status: { $in: ['SOLD', 'RETAINED'] },
-                    hasBeenTraded: { $ne: true }
-                },
-                {
-                    $set: {
-                        soldToTeam: receiverTeam.code,
-                        hasBeenTraded: true,
-                        tradedAt: now,
-                        lastTradeId: claimedTrade._id,
-                        acquiredVia: 'TRADE',
-                        isInPlaying11: false,
-                        isCaptain: false,
-                        isViceCaptain: false
-                    }
-                },
-                { session }
-            );
+            if (offerObjIds.length > 0) {
+                const offerClaimResult = await PlayerModel.updateMany(
+                    {
+                        ...freshCtx.scopeFilter,
+                        _id: { $in: offerObjIds },
+                        soldToTeam: senderTeam.code,
+                        status: { $in: ['SOLD', 'RETAINED'] },
+                        hasBeenTraded: { $ne: true }
+                    },
+                    {
+                        $set: {
+                            soldToTeam: receiverTeam.code,
+                            hasBeenTraded: true,
+                            tradedAt: now,
+                            lastTradeId: claimedTrade._id,
+                            acquiredVia: 'TRADE',
+                            isInPlaying11: false,
+                            isCaptain: false,
+                            isViceCaptain: false
+                        }
+                    },
+                    { session }
+                );
 
-            if ((offerClaimResult?.modifiedCount ?? 0) !== offerObjIds.length) {
-                throw new TradeError('Offered player ownership or trade eligibility changed concurrently.', 409);
+                if ((offerClaimResult?.modifiedCount ?? 0) !== offerObjIds.length) {
+                    throw new TradeError('Offered player ownership or trade eligibility changed concurrently.', 409);
+                }
             }
 
-            const requestClaimResult = await PlayerModel.updateMany(
-                {
-                    ...freshCtx.scopeFilter,
-                    _id: { $in: requestObjIds },
-                    soldToTeam: receiverTeam.code,
-                    status: { $in: ['SOLD', 'RETAINED'] },
-                    hasBeenTraded: { $ne: true }
-                },
-                {
-                    $set: {
-                        soldToTeam: senderTeam.code,
-                        hasBeenTraded: true,
-                        tradedAt: now,
-                        lastTradeId: claimedTrade._id,
-                        acquiredVia: 'TRADE',
-                        isInPlaying11: false,
-                        isCaptain: false,
-                        isViceCaptain: false
-                    }
-                },
-                { session }
-            );
+            if (requestObjIds.length > 0) {
+                const requestClaimResult = await PlayerModel.updateMany(
+                    {
+                        ...freshCtx.scopeFilter,
+                        _id: { $in: requestObjIds },
+                        soldToTeam: receiverTeam.code,
+                        status: { $in: ['SOLD', 'RETAINED'] },
+                        hasBeenTraded: { $ne: true }
+                    },
+                    {
+                        $set: {
+                            soldToTeam: senderTeam.code,
+                            hasBeenTraded: true,
+                            tradedAt: now,
+                            lastTradeId: claimedTrade._id,
+                            acquiredVia: 'TRADE',
+                            isInPlaying11: false,
+                            isCaptain: false,
+                            isViceCaptain: false
+                        }
+                    },
+                    { session }
+                );
 
-            if ((requestClaimResult?.modifiedCount ?? 0) !== requestObjIds.length) {
-                throw new TradeError('Requested player ownership or trade eligibility changed concurrently.', 409);
+                if ((requestClaimResult?.modifiedCount ?? 0) !== requestObjIds.length) {
+                    throw new TradeError('Requested player ownership or trade eligibility changed concurrently.', 409);
+                }
             }
 
             // Step 5: Compute surgical Playing XI & Captaincy cleanup and updated squad/purse for BOTH teams

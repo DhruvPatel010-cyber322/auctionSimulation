@@ -13,6 +13,15 @@ import {
 } from '../services/api';
 import { toCr } from '../utils/formatCurrency';
 import {
+    TRADE_MODES,
+    TRADE_MODE_META,
+    computeClientProjections,
+    inferTradeMode,
+    getTradeStructureLabel,
+    filterTradeRoster,
+    formatTradePlayerPrice
+} from '../utils/tradeProjection';
+import {
     ArrowLeftRight,
     Check,
     X,
@@ -27,121 +36,223 @@ import {
     History,
     ChevronDown,
     ChevronUp,
-    ShieldAlert
+    ShieldAlert,
+    Search,
+    CheckCircle2
 } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { toast } from 'react-hot-toast';
+import TeamLogo from '../components/TeamLogo';
+import ConfirmDialog from '../components/admin/ConfirmDialog';
 import { PageErrorState } from '../components/FormFeedback';
 import { extractApiError, retryReadOperation } from '../utils/errorHandling';
 
 const STATUS_BADGE_MAP = {
-    PENDING: 'bg-yellow-100 text-yellow-800 border-yellow-200',
+    PENDING: 'bg-amber-100 text-amber-800 border-amber-200',
     COUNTERED: 'bg-indigo-100 text-indigo-800 border-indigo-200',
-    COMPLETED: 'bg-green-100 text-green-800 border-green-200',
-    ACCEPTED: 'bg-green-100 text-green-800 border-green-200',
+    COMPLETED: 'bg-emerald-100 text-emerald-800 border-emerald-200',
+    ACCEPTED: 'bg-emerald-100 text-emerald-800 border-emerald-200',
     REJECTED: 'bg-red-100 text-red-800 border-red-200',
-    CANCELLED: 'bg-gray-100 text-gray-700 border-gray-200',
+    CANCELLED: 'bg-slate-100 text-slate-700 border-slate-200',
     EXPIRED: 'bg-orange-100 text-orange-800 border-orange-200'
 };
 
-function roundCurrency(val) {
-    return Math.round(Number(val || 0) * 10000) / 10000;
-}
+const ROLE_FILTERS = [
+    { id: 'ALL', label: 'All Roles' },
+    { id: 'BAT', label: 'Batsmen' },
+    { id: 'BOWL', label: 'Bowlers' },
+    { id: 'AR', label: 'All-Rounders' },
+    { id: 'WK', label: 'Wicketkeepers' }
+];
 
-function formatPriceLabel(player) {
-    if (Number(player?.soldPrice) === -1) return 'Traded';
-    if (player?.soldPrice == null) return '₹0.00 Cr';
-    return `₹${toCr(player.soldPrice)} Cr`;
-}
+const NATIONALITY_FILTERS = [
+    { id: 'ALL', label: 'All' },
+    { id: 'DOMESTIC', label: 'Indian' },
+    { id: 'OVERSEAS', label: 'Overseas' }
+];
 
-function computeClientProjections({
-    senderTeam,
-    receiverTeam,
-    offeredPlayers,
-    requestedPlayers,
-    payerSide,
-    purseAmount,
-    limits
-}) {
-    if (!senderTeam || !receiverTeam) return null;
+const RosterPickerPanel = ({ title, roster = [], selected = [], onToggle, accent = 'emerald', emptyHint }) => {
+    const [search, setSearch] = useState('');
+    const [roleFilter, setRoleFilter] = useState('ALL');
+    const [nationality, setNationality] = useState('ALL');
 
-    const rawAmount = purseAmount === '' || purseAmount === null || purseAmount === undefined ? 0 : Number(purseAmount);
-    const hasInvalidAmount = !Number.isFinite(rawAmount) || rawAmount < 0;
-    const amount = hasInvalidAmount ? 0 : roundCurrency(rawAmount);
-    const senderSquad = Number(senderTeam.squadSize ?? senderTeam.playersBought?.length ?? 0);
-    const receiverSquad = Number(receiverTeam.squadSize ?? receiverTeam.playersBought?.length ?? 0);
-    const senderOS = Number(senderTeam.overseasCount ?? 0);
-    const receiverOS = Number(receiverTeam.overseasCount ?? 0);
+    const filtered = useMemo(
+        () => filterTradeRoster(roster, { search, role: roleFilter, nationality }),
+        [roster, search, roleFilter, nationality]
+    );
 
-    const outOS = offeredPlayers.filter(p => Boolean(p.isOverseas)).length;
-    const inOS = requestedPlayers.filter(p => Boolean(p.isOverseas)).length;
+    const selectedIds = useMemo(() => new Set(selected.map((p) => p._id)), [selected]);
+    const borderSelected = accent === 'emerald' ? 'border-emerald-500 bg-emerald-50/70' : 'border-blue-500 bg-blue-50/70';
 
-    const senderProjSquad = senderSquad - offeredPlayers.length + requestedPlayers.length;
-    const receiverProjSquad = receiverSquad - requestedPlayers.length + offeredPlayers.length;
-    const senderProjOS = senderOS - outOS + inOS;
-    const receiverProjOS = receiverOS - inOS + outOS;
+    return (
+        <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-3 shadow-sm">
+            <div className="flex items-center justify-between gap-2">
+                <h4 className="font-bold text-slate-900 text-sm">{title}</h4>
+                <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 tabular-nums">
+                    {selected.length} selected
+                </span>
+            </div>
 
-    const senderPurseDelta = payerSide === 'SENDER' ? -amount : payerSide === 'RECEIVER' ? amount : 0;
-    const receiverPurseDelta = -senderPurseDelta;
+            <div className="space-y-2">
+                <div className="relative">
+                    <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                    <input
+                        type="text"
+                        value={search}
+                        onChange={(e) => setSearch(e.target.value)}
+                        placeholder="Search player name or role..."
+                        className="w-full h-9 pl-8 pr-3 rounded-lg border border-slate-200 text-xs text-slate-900 placeholder-slate-400 focus:outline-none focus:border-emerald-500"
+                    />
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                    {ROLE_FILTERS.map((rf) => (
+                        <button
+                            key={rf.id}
+                            type="button"
+                            onClick={() => setRoleFilter(rf.id)}
+                            className={cn(
+                                'px-2 py-1 rounded-md text-[11px] font-semibold border transition-colors',
+                                roleFilter === rf.id
+                                    ? 'bg-slate-900 text-white border-slate-900'
+                                    : 'bg-slate-50 text-slate-600 border-slate-200 hover:text-slate-900'
+                            )}
+                        >
+                            {rf.label}
+                        </button>
+                    ))}
+                    {NATIONALITY_FILTERS.map((nf) => (
+                        <button
+                            key={nf.id}
+                            type="button"
+                            onClick={() => setNationality(nf.id)}
+                            className={cn(
+                                'px-2 py-1 rounded-md text-[11px] font-semibold border transition-colors',
+                                nationality === nf.id
+                                    ? 'bg-emerald-600 text-white border-emerald-600'
+                                    : 'bg-slate-50 text-slate-600 border-slate-200 hover:text-slate-900'
+                            )}
+                        >
+                            {nf.label}
+                        </button>
+                    ))}
+                </div>
+            </div>
 
-    const senderPurse = roundCurrency(senderTeam.remainingPurse ?? 0);
-    const receiverPurse = roundCurrency(receiverTeam.remainingPurse ?? 0);
-    const senderProjPurse = roundCurrency(senderPurse + senderPurseDelta);
-    const receiverProjPurse = roundCurrency(receiverPurse + receiverPurseDelta);
+            {filtered.length === 0 ? (
+                <p className="text-center text-xs text-slate-400 py-8">
+                    {emptyHint || 'No players match the current filters.'}
+                </p>
+            ) : (
+                <div className="max-h-72 overflow-y-auto space-y-2 pr-1 custom-scrollbar">
+                    {filtered.map((p) => {
+                        const isSelected = selectedIds.has(p._id);
+                        const locked = Boolean(p.hasBeenTraded);
+                        return (
+                            <button
+                                key={p._id}
+                                type="button"
+                                onClick={() => onToggle(p)}
+                                disabled={locked}
+                                className={cn(
+                                    'w-full text-left flex items-center justify-between gap-3 p-3 rounded-xl border transition-all',
+                                    locked
+                                        ? 'bg-slate-50 border-slate-200 opacity-60 cursor-not-allowed'
+                                        : isSelected
+                                        ? borderSelected
+                                        : 'bg-white border-slate-200 hover:border-slate-300'
+                                )}
+                            >
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                    <div
+                                        className={cn(
+                                            'w-5 h-5 rounded-md border flex items-center justify-center shrink-0',
+                                            isSelected ? 'bg-emerald-600 border-emerald-600 text-white' : 'border-slate-300 bg-white'
+                                        )}
+                                    >
+                                        {isSelected && <Check size={12} />}
+                                    </div>
+                                    <div className="min-w-0">
+                                        <p className="font-semibold text-xs sm:text-sm text-slate-900 truncate">{p.name}</p>
+                                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                                            <span>{p.role}</span>
+                                            {p.isOverseas && (
+                                                <span className="inline-flex items-center gap-0.5 text-blue-600 font-semibold">
+                                                    · <Plane size={10} /> OS
+                                                </span>
+                                            )}
+                                            {p.isInPlaying11 && (
+                                                <span className="text-amber-700 font-semibold">· In XI</span>
+                                            )}
+                                            {locked && (
+                                                <span className="inline-flex items-center gap-0.5 text-red-600 font-semibold">
+                                                    · <Lock size={10} /> Already Traded
+                                                </span>
+                                            )}
+                                        </div>
+                                    </div>
+                                </div>
+                                <span className="text-xs font-bold text-slate-700 tabular-nums shrink-0">
+                                    {formatTradePlayerPrice(p)}
+                                </span>
+                            </button>
+                        );
+                    })}
+                </div>
+            )}
+        </div>
+    );
+};
 
-    const errors = [];
-    if (offeredPlayers.length === 0) errors.push(`Select at least one player from ${senderTeam.code} to offer.`);
-    if (requestedPlayers.length === 0) errors.push(`Select at least one player from ${receiverTeam.code} to request.`);
-    if (senderTeam.id === receiverTeam.id) errors.push('Cannot trade with your own team.');
-    if (hasInvalidAmount) errors.push('Purse adjustment must be a valid non-negative number.');
-    if (amount > 0 && payerSide === 'NONE') errors.push('Choose which team pays the purse adjustment.');
-    if (payerSide !== 'NONE' && (!hasInvalidAmount && amount <= 0)) errors.push('Enter a purse adjustment amount greater than 0.');
+const ProjectionSummaryCard = ({ projection }) => {
+    if (!projection) return null;
+    const renderRow = (side) => (
+        <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+            <div className="flex items-center justify-between">
+                <span className="font-bold text-slate-900 text-sm">{side.code}</span>
+                {side.deltaPurse !== 0 && (
+                    <span
+                        className={cn(
+                            'text-xs font-bold tabular-nums px-2 py-0.5 rounded-full',
+                            side.deltaPurse > 0 ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'
+                        )}
+                    >
+                        {side.deltaPurse > 0 ? `+₹${toCr(side.deltaPurse)} Cr` : `-₹${toCr(Math.abs(side.deltaPurse))} Cr`}
+                    </span>
+                )}
+            </div>
+            <div className="grid grid-cols-3 gap-2 text-xs tabular-nums">
+                <div>
+                    <p className="text-[10px] text-slate-500 font-semibold uppercase">Purse</p>
+                    <p className="font-bold text-slate-900">
+                        ₹{toCr(side.currentPurse)} →{' '}
+                        <span className={side.projectedPurse < 0 ? 'text-red-600' : 'text-emerald-700'}>
+                            ₹{toCr(side.projectedPurse)} Cr
+                        </span>
+                    </p>
+                </div>
+                <div>
+                    <p className="text-[10px] text-slate-500 font-semibold uppercase">Squad</p>
+                    <p className="font-bold text-slate-900">
+                        {side.currentSquad} → {side.projectedSquad}
+                    </p>
+                </div>
+                <div>
+                    <p className="text-[10px] text-slate-500 font-semibold uppercase">Overseas</p>
+                    <p className="font-bold text-slate-900">
+                        {side.currentOS} → {side.projectedOS}
+                    </p>
+                </div>
+            </div>
+        </div>
+    );
 
-    const maxSquad = limits?.maxSquadSize ?? 25;
-    const maxOS = limits?.maxOverseas ?? 8;
-    const minSquad = limits?.minSquadSize ?? 0;
-    const maxPurseCeiling = limits?.maxPurseCeiling != null ? Number(limits.maxPurseCeiling) : null;
-
-    if (senderProjSquad > maxSquad) errors.push(`${senderTeam.code} exceeds max squad (${senderProjSquad}/${maxSquad}).`);
-    if (receiverProjSquad > maxSquad) errors.push(`${receiverTeam.code} exceeds max squad (${receiverProjSquad}/${maxSquad}).`);
-    if (minSquad > 0 && senderProjSquad < minSquad) errors.push(`${senderTeam.code} falls below min squad (${senderProjSquad}/${minSquad}).`);
-    if (minSquad > 0 && receiverProjSquad < minSquad) errors.push(`${receiverTeam.code} falls below min squad (${receiverProjSquad}/${minSquad}).`);
-    if (senderProjOS > maxOS) errors.push(`${senderTeam.code} exceeds overseas limit (${senderProjOS}/${maxOS}).`);
-    if (receiverProjOS > maxOS) errors.push(`${receiverTeam.code} exceeds overseas limit (${receiverProjOS}/${maxOS}).`);
-    if (senderProjPurse < 0) errors.push(`${senderTeam.code} does not have sufficient purse (needs ₹${amount} Cr).`);
-    if (receiverProjPurse < 0) errors.push(`${receiverTeam.code} does not have sufficient purse (needs ₹${amount} Cr).`);
-    if (maxPurseCeiling != null && senderProjPurse > maxPurseCeiling) {
-        errors.push(`${senderTeam.code} exceeds max season purse ceiling (₹${senderProjPurse} Cr > ₹${maxPurseCeiling} Cr).`);
-    }
-    if (maxPurseCeiling != null && receiverProjPurse > maxPurseCeiling) {
-        errors.push(`${receiverTeam.code} exceeds max season purse ceiling (₹${receiverProjPurse} Cr > ₹${maxPurseCeiling} Cr).`);
-    }
-
-    return {
-        sender: {
-            code: senderTeam.code,
-            currentSquad: senderSquad,
-            projectedSquad: senderProjSquad,
-            currentOS: senderOS,
-            projectedOS: senderProjOS,
-            currentPurse: senderPurse,
-            projectedPurse: senderProjPurse,
-            deltaPurse: senderPurseDelta
-        },
-        receiver: {
-            code: receiverTeam.code,
-            currentSquad: receiverSquad,
-            projectedSquad: receiverProjSquad,
-            currentOS: receiverOS,
-            projectedOS: receiverProjOS,
-            currentPurse: receiverPurse,
-            projectedPurse: receiverProjPurse,
-            deltaPurse: receiverPurseDelta
-        },
-        errors,
-        isValid: errors.length === 0
-    };
-}
+    return (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {renderRow(projection.sender)}
+            {renderRow(projection.receiver)}
+        </div>
+    );
+};
 
 const TradePage = () => {
     const { user } = useAuth();
@@ -156,8 +267,9 @@ const TradePage = () => {
     const [seasonStatus, setSeasonStatus] = useState('ACTIVE');
     const [limits, setLimits] = useState({ maxSquadSize: 25, maxOverseas: 8, minSquadSize: 0, maxPurseCeiling: null });
 
-    // Create Proposal State
+    // Guided Create Proposal State
     const [targetTeam, setTargetTeam] = useState(null);
+    const [tradeMode, setTradeMode] = useState(TRADE_MODES.EXCHANGE);
     const [offerPlayers, setOfferPlayers] = useState([]);
     const [requestPlayers, setRequestPlayers] = useState([]);
     const [payerSide, setPayerSide] = useState('NONE');
@@ -165,14 +277,18 @@ const TradePage = () => {
     const [tradeNote, setTradeNote] = useState('');
     const [submitting, setSubmitting] = useState(false);
 
-    // Proposals & Completed History State
+    // Proposals, Confirmations & Completed History State
     const [activeTab, setActiveTab] = useState('CREATE');
     const [proposals, setProposals] = useState({ sent: [], received: [], completed: [] });
     const [actingProposalId, setActingProposalId] = useState(null);
     const [expandedHistoryIds, setExpandedHistoryIds] = useState({});
+    const [acceptConfirmTarget, setAcceptConfirmTarget] = useState(null);
+    const [rejectConfirmTarget, setRejectConfirmTarget] = useState(null);
+    const [cancelConfirmTarget, setCancelConfirmTarget] = useState(null);
 
-    // Counteroffer Modal / Editor State
+    // Counteroffer Modal State
     const [counteringProposal, setCounteringProposal] = useState(null);
+    const [counterMode, setCounterMode] = useState(TRADE_MODES.EXCHANGE);
     const [counterOfferPlayers, setCounterOfferPlayers] = useState([]);
     const [counterRequestPlayers, setCounterRequestPlayers] = useState([]);
     const [counterPayerSide, setCounterPayerSide] = useState('NONE');
@@ -185,65 +301,62 @@ const TradePage = () => {
     const [completedLimit, setCompletedLimit] = useState(20);
     const [paginationMeta, setPaginationMeta] = useState({ hasMoreSent: false, hasMoreReceived: false, hasMoreCompleted: false });
 
-    const refreshProposals = useCallback(async (teamId, pLimit = proposalLimit, cLimit = completedLimit) => {
-        if (!teamId) return;
-        try {
-            const [propRes, compRes] = await Promise.all([
-                getTradeProposals(teamId, { limit: pLimit }),
-                getCompletedTrades({ limit: cLimit, paginated: 1 })
-            ]);
-            setProposals({
-                sent: propRes?.sent || [],
-                received: propRes?.received || [],
-                completed: compRes?.trades || (Array.isArray(compRes) ? compRes : [])
-            });
-            if (typeof propRes?.isTradingOpen === 'boolean') {
-                setIsTradingOpen(propRes.isTradingOpen);
+    const refreshProposals = useCallback(
+        async (teamId, pLimit = proposalLimit, cLimit = completedLimit) => {
+            if (!teamId) return;
+            try {
+                const [propRes, compRes] = await Promise.all([
+                    getTradeProposals(teamId, { limit: pLimit }),
+                    getCompletedTrades({ limit: cLimit, paginated: 1 })
+                ]);
+                setProposals({
+                    sent: propRes?.sent || [],
+                    received: propRes?.received || [],
+                    completed: compRes?.trades || (Array.isArray(compRes) ? compRes : [])
+                });
+                if (typeof propRes?.isTradingOpen === 'boolean') setIsTradingOpen(propRes.isTradingOpen);
+                if (typeof propRes?.isReadOnly === 'boolean') {
+                    setIsReadOnly(propRes.isReadOnly);
+                    if (propRes.seasonStatus) setSeasonStatus(propRes.seasonStatus);
+                    if (propRes.isReadOnly) setCounteringProposal(null);
+                }
+                if (propRes?.limits) setLimits(propRes.limits);
+                setPaginationMeta({
+                    hasMoreSent: Boolean(propRes?.pagination?.hasMoreSent),
+                    hasMoreReceived: Boolean(propRes?.pagination?.hasMoreReceived),
+                    hasMoreCompleted: Boolean(compRes?.hasMore)
+                });
+            } catch (error) {
+                console.error('Error fetching trade proposals:', error);
             }
-            if (typeof propRes?.isReadOnly === 'boolean') {
-                setIsReadOnly(propRes.isReadOnly);
-                if (propRes.seasonStatus) setSeasonStatus(propRes.seasonStatus);
-                if (propRes.isReadOnly) setCounteringProposal(null);
-            }
-            if (propRes?.limits) {
-                setLimits(propRes.limits);
-            }
-            setPaginationMeta({
-                hasMoreSent: Boolean(propRes?.pagination?.hasMoreSent),
-                hasMoreReceived: Boolean(propRes?.pagination?.hasMoreReceived),
-                hasMoreCompleted: Boolean(compRes?.hasMore)
-            });
-        } catch (error) {
-            console.error('Error fetching trade proposals:', error);
-        }
-    }, [proposalLimit, completedLimit]);
+        },
+        [proposalLimit, completedLimit]
+    );
 
-    const refreshTeamsAndProposals = useCallback(async (teamCodeOverride = null) => {
-        const targetCode = teamCodeOverride || user?.code || user?.teamCode;
-        const [stateData, teamsData] = await Promise.all([
-            getAuctionStatus(),
-            getTeams()
-        ]);
-        setIsTradingOpen(Boolean(stateData?.isTradingOpen));
-        const readOnlyFlag = Boolean(
-            stateData?.isReadOnly ||
-            stateData?.tournamentStatus === 'CLOSED' ||
-            stateData?.tournamentStatus === 'ARCHIVED' ||
-            stateData?.seasonPhase === 'SEASON_ENDED'
-        );
-        setIsReadOnly(readOnlyFlag);
-        if (stateData?.tournamentStatus) {
-            setSeasonStatus(stateData.tournamentStatus);
-        }
-        setTeams(teamsData || []);
-        if (targetCode) {
-            const currentTeam = (teamsData || []).find(t => t.id === targetCode || t.code === targetCode);
-            setMyTeam(currentTeam || null);
-            if (currentTeam) {
-                await refreshProposals(currentTeam.id);
+    const refreshTeamsAndProposals = useCallback(
+        async (teamCodeOverride = null) => {
+            const targetCode = teamCodeOverride || user?.code || user?.teamCode;
+            const [stateData, teamsData] = await Promise.all([getAuctionStatus(), getTeams()]);
+            setIsTradingOpen(Boolean(stateData?.isTradingOpen));
+            const readOnlyFlag = Boolean(
+                stateData?.isReadOnly ||
+                    stateData?.tournamentStatus === 'CLOSED' ||
+                    stateData?.tournamentStatus === 'ARCHIVED' ||
+                    stateData?.seasonPhase === 'SEASON_ENDED'
+            );
+            setIsReadOnly(readOnlyFlag);
+            if (stateData?.tournamentStatus) setSeasonStatus(stateData.tournamentStatus);
+            setTeams(teamsData || []);
+            if (targetCode) {
+                const currentTeam = (teamsData || []).find((t) => t.id === targetCode || t.code === targetCode);
+                setMyTeam(currentTeam || null);
+                if (currentTeam) {
+                    await refreshProposals(currentTeam.id);
+                }
             }
-        }
-    }, [user?.code, user?.teamCode, user?.seasonId, refreshProposals]);
+        },
+        [user?.code, user?.teamCode, refreshProposals]
+    );
 
     useEffect(() => {
         setTargetTeam(null);
@@ -260,7 +373,6 @@ const TradePage = () => {
                 setLoadError('');
                 await retryReadOperation(() => refreshTeamsAndProposals());
             } catch (error) {
-                console.error('Error loading trade data:', error);
                 const msg = extractApiError(error, 'Failed to load trade data').message;
                 setLoadError(msg);
                 toast.error(msg);
@@ -271,7 +383,6 @@ const TradePage = () => {
         loadData();
     }, [user?.seasonId, refreshTeamsAndProposals]);
 
-    // Season-scoped Socket.IO real-time synchronization with full cleanup
     useEffect(() => {
         if (!socket || !myTeam?.id) return;
 
@@ -327,45 +438,82 @@ const TradePage = () => {
         };
     }, [socket, myTeam?.id, user?.seasonId, refreshProposals, refreshTeamsAndProposals]);
 
+    const handleModeChange = (nextMode) => {
+        setTradeMode(nextMode);
+        if (nextMode === TRADE_MODES.BUY) {
+            setOfferPlayers([]);
+            setPayerSide('SENDER');
+        } else if (nextMode === TRADE_MODES.SELL) {
+            setRequestPlayers([]);
+            setPayerSide('RECEIVER');
+        } else if (nextMode === TRADE_MODES.EXCHANGE) {
+            setPayerSide('NONE');
+            setPurseAmount('');
+        } else if (nextMode === TRADE_MODES.EXCHANGE_WITH_PURSE && payerSide === 'NONE') {
+            setPayerSide('SENDER');
+        }
+    };
+
+    const handleCounterModeChange = (nextMode) => {
+        setCounterMode(nextMode);
+        if (nextMode === TRADE_MODES.BUY) {
+            setCounterOfferPlayers([]);
+            setCounterPayerSide('SENDER');
+        } else if (nextMode === TRADE_MODES.SELL) {
+            setCounterRequestPlayers([]);
+            setCounterPayerSide('RECEIVER');
+        } else if (nextMode === TRADE_MODES.EXCHANGE) {
+            setCounterPayerSide('NONE');
+            setCounterPurseAmount('');
+        } else if (nextMode === TRADE_MODES.EXCHANGE_WITH_PURSE && counterPayerSide === 'NONE') {
+            setCounterPayerSide('SENDER');
+        }
+    };
+
     const togglePlayerSelection = (player, currentList, setList) => {
         if (player.hasBeenTraded) {
             toast.error(`${player.name} has already been traded once this season.`);
             return;
         }
-        const exists = currentList.some(p => p._id === player._id);
-        if (exists) {
-            setList(currentList.filter(p => p._id !== player._id));
-        } else {
-            setList([...currentList, player]);
-        }
+        const exists = currentList.some((p) => p._id === player._id);
+        setList(exists ? currentList.filter((p) => p._id !== player._id) : [...currentList, player]);
     };
 
-    const createProjection = useMemo(() => {
-        return computeClientProjections({
-            senderTeam: myTeam,
-            receiverTeam: targetTeam,
-            offeredPlayers: offerPlayers,
-            requestedPlayers: requestPlayers,
-            payerSide,
-            purseAmount: purseAmount === '' ? 0 : Number(purseAmount),
-            limits
-        });
-    }, [myTeam, targetTeam, offerPlayers, requestPlayers, payerSide, purseAmount, limits]);
+    const createProjection = useMemo(
+        () =>
+            computeClientProjections({
+                mode: tradeMode,
+                senderTeam: myTeam,
+                receiverTeam: targetTeam,
+                offeredPlayers: offerPlayers,
+                requestedPlayers: requestPlayers,
+                payerSide,
+                purseAmount,
+                limits
+            }),
+        [tradeMode, myTeam, targetTeam, offerPlayers, requestPlayers, payerSide, purseAmount, limits]
+    );
 
-    const counterProjection = useMemo(() => {
-        if (!counteringProposal || !myTeam) return null;
+    const counterTargetTeam = useMemo(() => {
+        if (!counteringProposal) return null;
         const otherCode = counteringProposal.senderTeam?.code;
-        const counterTargetTeam = teams.find(t => t.code === otherCode || String(t._id) === String(counteringProposal.senderTeam?._id));
-        return computeClientProjections({
-            senderTeam: myTeam,
-            receiverTeam: counterTargetTeam,
-            offeredPlayers: counterOfferPlayers,
-            requestedPlayers: counterRequestPlayers,
-            payerSide: counterPayerSide,
-            purseAmount: counterPurseAmount === '' ? 0 : Number(counterPurseAmount),
-            limits
-        });
-    }, [counteringProposal, myTeam, teams, counterOfferPlayers, counterRequestPlayers, counterPayerSide, counterPurseAmount, limits]);
+        return teams.find((t) => t.code === otherCode || String(t._id) === String(counteringProposal.senderTeam?._id)) || null;
+    }, [counteringProposal, teams]);
+
+    const counterProjection = useMemo(
+        () =>
+            computeClientProjections({
+                mode: counterMode,
+                senderTeam: myTeam,
+                receiverTeam: counterTargetTeam,
+                offeredPlayers: counterOfferPlayers,
+                requestedPlayers: counterRequestPlayers,
+                payerSide: counterPayerSide,
+                purseAmount: counterPurseAmount,
+                limits
+            }),
+        [counterMode, myTeam, counterTargetTeam, counterOfferPlayers, counterRequestPlayers, counterPayerSide, counterPurseAmount, limits]
+    );
 
     const handleCreateTrade = async () => {
         if (!createProjection?.isValid) {
@@ -376,11 +524,12 @@ const TradePage = () => {
             setSubmitting(true);
             await createTradeProposal({
                 receiverTeamId: targetTeam._id,
-                offerPlayerIds: offerPlayers.map(p => p._id),
-                requestPlayerIds: requestPlayers.map(p => p._id),
-                purseAdjustment: payerSide !== 'NONE'
-                    ? { payerSide, amount: Number(purseAmount) }
-                    : { payerSide: 'NONE', amount: 0 },
+                offerPlayerIds: offerPlayers.map((p) => p._id),
+                requestPlayerIds: requestPlayers.map((p) => p._id),
+                purseAdjustment:
+                    createProjection.effectivePayerSide !== 'NONE' && createProjection.effectiveAmount > 0
+                        ? { payerSide: createProjection.effectivePayerSide, amount: createProjection.effectiveAmount }
+                        : { payerSide: 'NONE', amount: 0 },
                 note: tradeNote
             });
             toast.success('Trade proposal sent successfully!');
@@ -393,15 +542,14 @@ const TradePage = () => {
             await refreshProposals(myTeam.id);
             setActiveTab('SENT');
         } catch (error) {
-            const msg = error.response?.data?.message || 'Failed to create trade proposal';
-            toast.error(msg, { duration: 5000 });
+            toast.error(extractApiError(error, 'Failed to create trade proposal').message, { duration: 5000 });
         } finally {
             setSubmitting(false);
         }
     };
 
-    const handleRespond = async (proposal, status) => {
-        if (actingProposalId) return;
+    const handleRespondConfirmed = async (proposal, status) => {
+        if (actingProposalId || !proposal) return;
         try {
             setActingProposalId(proposal._id);
             await respondTradeProposal(proposal._id, status, proposal.version);
@@ -412,222 +560,166 @@ const TradePage = () => {
                 await refreshProposals(myTeam.id);
             }
         } catch (error) {
-            const msg = error.response?.data?.message || `Failed to ${status.toLowerCase()} trade`;
-            toast.error(msg, { duration: 5000 });
+            toast.error(extractApiError(error, `Failed to ${status.toLowerCase()} trade`).message, { duration: 5000 });
             await refreshProposals(myTeam.id);
         } finally {
             setActingProposalId(null);
+            setAcceptConfirmTarget(null);
+            setRejectConfirmTarget(null);
         }
     };
 
-    const handleCancelProposal = async (proposal) => {
-        if (actingProposalId) return;
+    const handleCancelConfirmed = async (proposal) => {
+        if (actingProposalId || !proposal) return;
         try {
             setActingProposalId(proposal._id);
             await cancelTradeProposal(proposal._id, 'Cancelled by proposer');
             toast.success('Trade proposal cancelled.');
             await refreshProposals(myTeam.id);
         } catch (error) {
-            toast.error(error.response?.data?.message || 'Failed to cancel proposal');
-            await refreshProposals(myTeam.id);
+            toast.error(extractApiError(error, 'Failed to cancel proposal').message);
         } finally {
             setActingProposalId(null);
+            setCancelConfirmTarget(null);
         }
     };
 
     const openCounterModal = (proposal) => {
+        if (!myTeam) return;
         const otherCode = proposal.senderTeam?.code;
-        const otherTeamObj = teams.find(t => t.code === otherCode || String(t._id) === String(proposal.senderTeam?._id));
-        const myPool = myTeam?.playersBought || [];
-        const theirPool = otherTeamObj?.playersBought || [];
+        const otherTeam = teams.find((t) => t.code === otherCode || String(t._id) === String(proposal.senderTeam?._id));
+        const myRosterIds = new Set((myTeam.players || []).filter((p) => !p.hasBeenTraded).map((p) => p._id));
+        const otherRosterIds = new Set((otherTeam?.players || []).filter((p) => !p.hasBeenTraded).map((p) => p._id));
 
-        const initialOffer = (proposal.requestPlayers || [])
-            .map(rp => myPool.find(mp => String(mp._id) === String(rp._id)))
-            .filter(p => p && !p.hasBeenTraded);
-        const initialRequest = (proposal.offerPlayers || [])
-            .map(op => theirPool.find(tp => String(tp._id) === String(op._id)))
-            .filter(p => p && !p.hasBeenTraded);
+        const initialOffer = (proposal.requestPlayers || []).filter((p) => myRosterIds.has(p._id));
+        const initialRequest = (proposal.offerPlayers || []).filter((p) => otherRosterIds.has(p._id));
 
-        const prevPurse = proposal.purseAdjustment || {};
+        const pa = proposal.purseAdjustment;
         let flippedSide = 'NONE';
-        if (prevPurse.payerSide === 'SENDER') flippedSide = 'RECEIVER';
-        else if (prevPurse.payerSide === 'RECEIVER') flippedSide = 'SENDER';
+        let amt = '';
+        if (pa && Number(pa.amount) > 0 && pa.payerSide !== 'NONE') {
+            flippedSide = pa.payerSide === 'SENDER' ? 'RECEIVER' : 'SENDER';
+            amt = String(pa.amount);
+        }
 
-        setCounteringProposal(proposal);
+        const detectedMode = inferTradeMode(initialOffer, initialRequest, { payerSide: flippedSide, amount: Number(amt || 0) });
+        setCounterMode(detectedMode);
         setCounterOfferPlayers(initialOffer);
         setCounterRequestPlayers(initialRequest);
-        setCounterPayerSide(prevPurse.amount > 0 ? flippedSide : 'NONE');
-        setCounterPurseAmount(prevPurse.amount > 0 ? String(prevPurse.amount) : '');
+        setCounterPayerSide(flippedSide);
+        setCounterPurseAmount(amt);
         setCounterNote('');
+        setCounteringProposal(proposal);
     };
 
-    const handleSubmitCounteroffer = async () => {
+    const handleSubmitCounter = async () => {
         if (!counteringProposal || !counterProjection?.isValid) {
-            toast.error(counterProjection?.errors?.[0] || 'Invalid counteroffer terms.');
+            toast.error(counterProjection?.errors?.[0] || 'Fix counteroffer errors before sending.');
             return;
         }
         try {
             setCounterSubmitting(true);
             await counterTradeProposal(counteringProposal._id, {
-                offerPlayerIds: counterOfferPlayers.map(p => p._id),
-                requestPlayerIds: counterRequestPlayers.map(p => p._id),
-                purseAdjustment: counterPayerSide !== 'NONE'
-                    ? { payerSide: counterPayerSide, amount: Number(counterPurseAmount) }
-                    : { payerSide: 'NONE', amount: 0 },
+                offerPlayerIds: counterOfferPlayers.map((p) => p._id),
+                requestPlayerIds: counterRequestPlayers.map((p) => p._id),
+                purseAdjustment:
+                    counterProjection.effectivePayerSide !== 'NONE' && counterProjection.effectiveAmount > 0
+                        ? { payerSide: counterProjection.effectivePayerSide, amount: counterProjection.effectiveAmount }
+                        : { payerSide: 'NONE', amount: 0 },
                 note: counterNote,
                 expectedVersion: counteringProposal.version
             });
             toast.success('Counteroffer submitted!');
             setCounteringProposal(null);
             await refreshProposals(myTeam.id);
-            setActiveTab('SENT');
         } catch (error) {
-            toast.error(error.response?.data?.message || 'Failed to submit counteroffer');
+            toast.error(extractApiError(error, 'Failed to submit counteroffer').message, { duration: 5000 });
             await refreshProposals(myTeam.id);
         } finally {
             setCounterSubmitting(false);
         }
     };
 
-    if (loading) {
-        return <div className="p-10 text-center text-gray-400 font-bold animate-pulse">Loading Trade System...</div>;
-    }
-
-    if (loadError && teams.length === 0) {
+    const renderPursePill = (pa, senderCode, receiverCode) => {
+        if (!pa || !(pa.amount > 0) || pa.payerSide === 'NONE') return null;
+        const payer = pa.payerSide === 'SENDER' ? senderCode : receiverCode;
+        const payee = pa.payerSide === 'SENDER' ? receiverCode : senderCode;
         return (
-            <div className="max-w-3xl mx-auto p-6">
-                <PageErrorState
-                    title="Failed to load Trade Center"
-                    message={loadError}
-                    onRetry={async () => {
-                        setLoading(true);
-                        setLoadError('');
-                        try {
-                            await refreshTeamsAndProposals();
-                        } catch (err) {
-                            setLoadError(extractApiError(err, 'Failed to load trade data').message);
-                        } finally {
-                            setLoading(false);
-                        }
-                    }}
-                />
-            </div>
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold bg-amber-50 text-amber-800 border border-amber-200 tabular-nums">
+                <Coins size={12} /> {payer} pays {payee} ₹{toCr(pa.amount)} Cr
+            </span>
         );
-    }
-
-    if (!myTeam || user?.role === 'admin') {
-        return (
-            <div className="flex-1 flex flex-col items-center justify-center text-gray-400 h-full p-10">
-                <AlertTriangle size={48} className="mb-4 opacity-50 text-yellow-500" />
-                <h2 className="text-2xl font-bold text-gray-700">Not Available</h2>
-                <p className="mt-2 text-center max-w-md">
-                    Only logged-in team owners can access the trading system. Admins can monitor trades inside the Admin Console.
-                </p>
-            </div>
-        );
-    }
-
-    const otherTeams = teams.filter(t => t.id !== myTeam.id);
-    const myPlayers = myTeam.playersBought || [];
-    const targetPlayers = targetTeam ? (targetTeam.playersBought || []) : [];
-
-    const formatPurseBanner = (proposal) => {
-        const pa = proposal?.purseAdjustment;
-        if (!pa || !pa.amount || pa.payerSide === 'NONE') return null;
-        const payer = pa.payerTeamCode || (pa.payerSide === 'SENDER' ? proposal.senderTeam?.code : proposal.receiverTeam?.code);
-        const receiver = pa.receiverTeamCode || (pa.payerSide === 'SENDER' ? proposal.receiverTeam?.code : proposal.senderTeam?.code);
-        return `${payer} pays ${receiver} ₹${toCr(pa.amount)} Cr`;
     };
 
-    const renderPlayerCard = (p, selectedList, setSelectedList, accentColor = 'blue') => {
-        const isSelected = selectedList.some(sp => sp._id === p._id);
-        const isLockedTraded = Boolean(p.hasBeenTraded);
+    const renderPlayerSideList = (playersList = [], emptyLabel) => {
+        if (!playersList.length) {
+            return (
+                <div className="p-3 rounded-xl bg-slate-50 border border-dashed border-slate-200 text-xs text-slate-500 italic">
+                    {emptyLabel}
+                </div>
+            );
+        }
         return (
-            <div
-                key={p._id}
-                onClick={() => !isLockedTraded && togglePlayerSelection(p, selectedList, setSelectedList)}
-                className={cn(
-                    'p-3 rounded-xl border-2 transition-all flex items-center gap-3',
-                    isLockedTraded
-                        ? 'border-gray-100 bg-gray-50 opacity-60 cursor-not-allowed'
-                        : 'cursor-pointer',
-                    !isLockedTraded && isSelected && (accentColor === 'blue' ? 'border-blue-500 bg-blue-50' : 'border-emerald-500 bg-emerald-50'),
-                    !isLockedTraded && !isSelected && 'border-gray-100 hover:border-gray-300 bg-white'
-                )}
-            >
-                <div className="w-10 h-10 rounded-full bg-gray-200 overflow-hidden flex-shrink-0">
-                    {p.image ? <img src={p.image} alt={p.name} className="w-full h-full object-cover" /> : <User className="w-full h-full p-2 text-gray-400" />}
-                </div>
-                <div className="flex-1 min-w-0">
-                    <div className="font-bold text-sm truncate flex items-center gap-2">
-                        <span>{p.name}</span>
-                        {isLockedTraded && (
-                            <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-red-100 text-red-700">
-                                Traded Once
+            <div className="space-y-1.5">
+                {playersList.map((p) => (
+                    <div
+                        key={p._id}
+                        className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50 border border-slate-100 text-xs"
+                    >
+                        <div className="min-w-0">
+                            <span className="font-bold text-slate-900">{p.name}</span>
+                            <span className="text-slate-500 ml-1.5">
+                                ({p.role}
+                                {p.isOverseas ? ', OS' : ''})
                             </span>
-                        )}
-                        {!isLockedTraded && p.acquiredVia === 'TRADE' && (
-                            <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-purple-100 text-purple-700">
-                                Acquired
-                            </span>
-                        )}
+                        </div>
+                        <span className="font-semibold text-slate-700 tabular-nums shrink-0">{formatTradePlayerPrice(p)}</span>
                     </div>
-                    <div className="text-xs text-gray-500 flex justify-between items-center mt-1">
-                        <span className="flex items-center gap-1">
-                            {p.role} {p.isOverseas && <Plane size={10} className="text-blue-500" />}
-                        </span>
-                        <span className="font-mono font-bold text-gray-700">{formatPriceLabel(p)}</span>
-                    </div>
-                </div>
-                {isSelected && <div className={accentColor === 'blue' ? 'text-blue-500' : 'text-emerald-600'}><Check size={20} className="stroke-[3]" /></div>}
+                ))}
             </div>
         );
     };
 
-    const renderProjectionSummary = (proj) => {
-        if (!proj) return null;
+    const renderHistoryTimeline = (proposal) => {
+        const history = proposal.counterOfferHistory || [];
+        if (history.length === 0) return null;
+        const isExpanded = Boolean(expandedHistoryIds[proposal._id]);
         return (
-            <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
-                <div className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
-                    Projected Impact (Limits: Max {limits.maxSquadSize} Squad, Max {limits.maxOverseas} Overseas
-                    {limits.minSquadSize > 0 ? `, Min ${limits.minSquadSize}` : ''})
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                    {[proj.sender, proj.receiver].map((side) => {
-                        const squadInvalid = side.projectedSquad > limits.maxSquadSize || (limits.minSquadSize > 0 && side.projectedSquad < limits.minSquadSize);
-                        const osInvalid = side.projectedOS > limits.maxOverseas;
-                        const purseInvalid = side.projectedPurse < 0;
-                        return (
-                            <div key={side.code} className="bg-white rounded-xl border border-slate-200 p-3 space-y-1.5">
-                                <div className="font-black text-gray-900">{side.code}</div>
-                                <div className="flex justify-between">
-                                    <span className="text-gray-500">Squad Size</span>
-                                    <span className={cn('font-mono font-bold', squadInvalid ? 'text-red-600' : 'text-gray-900')}>
-                                        {side.currentSquad} → {side.projectedSquad} / {limits.maxSquadSize}
+            <div className="mt-3 pt-3 border-t border-slate-100">
+                <button
+                    type="button"
+                    onClick={() => setExpandedHistoryIds((prev) => ({ ...prev, [proposal._id]: !prev[proposal._id] }))}
+                    className="flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-slate-900"
+                >
+                    <History size={13} />
+                    <span>Negotiation History ({history.length})</span>
+                    {isExpanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                </button>
+                {isExpanded && (
+                    <div className="mt-2 space-y-2 pl-3 border-l-2 border-slate-200">
+                        {history.map((entry) => (
+                            <div key={entry.version} className="text-xs bg-slate-50 rounded-xl p-3 space-y-1">
+                                <div className="flex justify-between font-bold text-slate-800">
+                                    <span>
+                                        v{entry.version}: {entry.proposedByCode} → {entry.toTeamCode}
+                                    </span>
+                                    <span className="text-slate-400 font-normal">
+                                        {new Date(entry.createdAt).toLocaleString()}
                                     </span>
                                 </div>
-                                <div className="flex justify-between">
-                                    <span className="text-gray-500">Overseas</span>
-                                    <span className={cn('font-mono font-bold', osInvalid ? 'text-red-600' : 'text-gray-900')}>
-                                        {side.currentOS} → {side.projectedOS} / {limits.maxOverseas}
-                                    </span>
+                                <div className="text-slate-600">
+                                    Offers:{' '}
+                                    {(entry.offerPlayerSummaries || []).map((x) => x.name).join(', ') || 'Purse only (0 players)'}{' '}
+                                    | Requests:{' '}
+                                    {(entry.requestPlayerSummaries || []).map((x) => x.name).join(', ') || 'Purse only (0 players)'}
                                 </div>
-                                <div className="flex justify-between">
-                                    <span className="text-gray-500">Purse</span>
-                                    <span className={cn('font-mono font-bold', purseInvalid ? 'text-red-600' : 'text-emerald-700')}>
-                                        ₹{toCr(side.currentPurse)} → ₹{toCr(side.projectedPurse)} Cr
-                                    </span>
-                                </div>
-                            </div>
-                        );
-                    })}
-                </div>
-                {proj.errors.length > 0 && (
-                    <div className="bg-red-50 border border-red-200 rounded-xl p-3 text-xs text-red-700 space-y-1">
-                        {proj.errors.map((err, idx) => (
-                            <div key={idx} className="flex items-start gap-1.5">
-                                <ShieldAlert size={14} className="shrink-0 mt-0.5" />
-                                <span>{err}</span>
+                                {entry.purseAdjustment?.amount > 0 && entry.purseAdjustment?.payerSide !== 'NONE' && (
+                                    <div className="text-amber-700 font-semibold">
+                                        Purse: {entry.purseAdjustment.payerTeamCode || entry.purseAdjustment.payerSide} pays ₹
+                                        {toCr(entry.purseAdjustment.amount)} Cr
+                                    </div>
+                                )}
+                                {entry.note && <div className="text-slate-500 italic">&ldquo;{entry.note}&rdquo;</div>}
                             </div>
                         ))}
                     </div>
@@ -636,624 +728,786 @@ const TradePage = () => {
         );
     };
 
-    const currentListKey = activeTab.toLowerCase();
-    const pendingReceivedCount = proposals.received.filter(p => p.status === 'PENDING').length;
+    if (loading) {
+        return (
+            <div className="flex items-center justify-center min-h-[60vh]">
+                <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-emerald-600" />
+            </div>
+        );
+    }
+
+    if (loadError) {
+        return <PageErrorState title="Could not load Trade Desk" message={loadError} onRetry={() => refreshTeamsAndProposals()} />;
+    }
+
+    if (!myTeam) {
+        return (
+            <div className="max-w-xl mx-auto mt-16 p-8 bg-white rounded-3xl border border-slate-200 text-center space-y-3">
+                <User size={40} className="mx-auto text-slate-400" />
+                <h2 className="text-xl font-bold text-slate-900">Trade Desk Available for Team Owners</h2>
+                <p className="text-sm text-slate-500">Spectators can follow completed deals from the League Table and Team pages.</p>
+            </div>
+        );
+    }
+
+    const otherTeams = teams.filter((t) => t.id !== myTeam.id);
+    const hasPlayingXIStarterOut = offerPlayers.some((p) => p.isInPlaying11);
 
     return (
-        <div className="flex flex-col h-full bg-gray-50/50">
-            {/* Header & Tabs */}
-            <div className="bg-white border-b border-gray-200 shadow-sm p-4 md:px-8">
-                <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 max-w-6xl mx-auto">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 pb-16 space-y-6">
+            {/* Header & Status Card */}
+            <div className="bg-white rounded-2xl p-5 sm:p-6 shadow-sm border border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div>
+                    <div className="flex flex-wrap items-center gap-2.5">
+                        <h1 className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight">Trade Window</h1>
+                        <span
+                            className={cn(
+                                'px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider border',
+                                isReadOnly
+                                    ? 'bg-slate-100 text-slate-700 border-slate-300'
+                                    : isTradingOpen
+                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                    : 'bg-red-50 text-red-700 border-red-200'
+                            )}
+                        >
+                            {isReadOnly ? `Historical (${seasonStatus})` : isTradingOpen ? 'Window Open' : 'Window Closed'}
+                        </span>
+                    </div>
+                    <p className="text-xs sm:text-sm text-slate-500 mt-1">
+                        Single-player buys/sales with purse compensation, multi-player swaps, and live limit checks. Each player may only be traded once per season.
+                    </p>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2 sm:gap-3 bg-slate-50 p-3 rounded-xl border border-slate-200 text-center shrink-0">
                     <div>
-                        <h1 className="text-2xl md:text-3xl font-black text-gray-900 flex items-center gap-3">
-                            <ArrowLeftRight className="text-blue-600" />
-                            Trade Hub
-                        </h1>
-                        <p className="text-gray-500 text-sm mt-1">
-                            Propose swaps, counteroffers, and purse transfers. Each player may only be traded once per season.
+                        <p className="text-[10px] font-bold uppercase text-slate-400">Your Purse</p>
+                        <p className="text-sm sm:text-base font-black text-emerald-700 tabular-nums">
+                            ₹{toCr(myTeam.remainingPurse)} Cr
                         </p>
                     </div>
-
-                    <div className="flex bg-gray-100 p-1 rounded-xl overflow-x-auto whitespace-nowrap custom-scrollbar">
-                        {['CREATE', 'RECEIVED', 'SENT', 'COMPLETED'].map(tab => (
-                            <button
-                                key={tab}
-                                onClick={() => setActiveTab(tab)}
-                                className={cn(
-                                    'px-4 py-2 rounded-lg text-sm font-bold transition-all flex items-center gap-2',
-                                    activeTab === tab
-                                        ? 'bg-white text-gray-900 shadow-sm'
-                                        : 'text-gray-500 hover:text-gray-700 hover:bg-gray-200/50'
-                                )}
-                            >
-                                {tab === 'CREATE' && <ArrowLeftRight size={16} />}
-                                {tab === 'RECEIVED' && (
-                                    <span className="flex items-center gap-1">
-                                        <Clock size={16} />
-                                        Received
-                                        {pendingReceivedCount > 0 && (
-                                            <span className="bg-red-500 text-white text-[10px] px-1.5 py-0.5 rounded-full ml-1">
-                                                {pendingReceivedCount}
-                                            </span>
-                                        )}
-                                    </span>
-                                )}
-                                {tab === 'SENT' && <Send size={16} />}
-                                {tab === 'COMPLETED' && <Check size={16} />}
-                                {tab === 'CREATE' ? 'Create' : tab === 'SENT' ? 'Sent' : tab === 'COMPLETED' ? 'Completed' : ''}
-                            </button>
-                        ))}
+                    <div>
+                        <p className="text-[10px] font-bold uppercase text-slate-400">Squad</p>
+                        <p className="text-sm sm:text-base font-black text-slate-900 tabular-nums">
+                            {myTeam.squadSize ?? 0}/{limits.maxSquadSize}
+                        </p>
+                    </div>
+                    <div>
+                        <p className="text-[10px] font-bold uppercase text-slate-400">Overseas</p>
+                        <p className="text-sm sm:text-base font-black text-slate-900 tabular-nums">
+                            {myTeam.overseasCount ?? 0}/{limits.maxOverseas}
+                        </p>
                     </div>
                 </div>
             </div>
 
-            {/* Main Content */}
-            <div className="flex-1 overflow-y-auto p-4 md:p-8 custom-scrollbar">
-                <div className="max-w-6xl mx-auto">
-                    {/* READ-ONLY SEASON BANNER */}
-                    {isReadOnly && (
-                        <div className="mb-6 p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-sm flex items-center gap-3">
-                            <Lock size={18} className="shrink-0 text-amber-600" />
-                            <div>
-                                <span className="font-bold">Read-Only Season ({seasonStatus}): </span>
-                                This season has ended or been archived. Creating, accepting, countering, or cancelling trades is disabled; historical records remain accessible.
-                            </div>
-                        </div>
-                    )}
+            {isReadOnly && (
+                <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex items-start gap-3">
+                    <ShieldAlert size={18} className="text-amber-700 shrink-0 mt-0.5" />
+                    <p className="text-xs sm:text-sm text-amber-800">
+                        This season is <strong>{seasonStatus}</strong>. Trade history remains available in read-only mode; new proposals and responses are disabled.
+                    </p>
+                </div>
+            )}
 
-                    {/* CREATE PROPOSAL TAB */}
-                    {activeTab === 'CREATE' && (isReadOnly || !isTradingOpen) && (
-                        <div className="bg-white rounded-3xl p-12 text-center border border-gray-200 shadow-sm">
-                            <Lock size={56} className="mx-auto mb-4 text-gray-400" />
-                            <h2 className="text-2xl font-black text-gray-800">
-                                {isReadOnly ? 'Season Is Read-Only' : 'Trading Window Closed'}
-                            </h2>
-                            <p className="mt-2 text-gray-500 max-w-md mx-auto">
-                                {isReadOnly
-                                    ? 'This season has concluded. Trade proposals and squad changes are locked, while existing trade history remains viewable.'
-                                    : 'The administrator has locked trading for this season. Existing proposals and history remain viewable.'}
-                            </p>
-                            <button
-                                onClick={() => setActiveTab('COMPLETED')}
-                                className="mt-6 px-6 py-2.5 bg-blue-600 text-white rounded-xl font-bold hover:bg-blue-700 transition-colors"
+            {/* Navigation Tabs */}
+            <div className="grid grid-cols-2 sm:flex gap-2 bg-white p-1.5 rounded-2xl border border-slate-200 w-full sm:w-fit shadow-sm">
+                {[
+                    { id: 'CREATE', label: 'Propose Trade', badge: null },
+                    { id: 'RECEIVED', label: 'Incoming', badge: proposals.received.filter((t) => t.status === 'PENDING').length },
+                    { id: 'SENT', label: 'Sent', badge: proposals.sent.filter((t) => t.status === 'PENDING').length },
+                    { id: 'COMPLETED', label: 'Completed', badge: proposals.completed.length }
+                ].map((tab) => (
+                    <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setActiveTab(tab.id)}
+                        className={cn(
+                            'px-4 py-2 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-colors',
+                            activeTab === tab.id ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
+                        )}
+                    >
+                        <span>{tab.label}</span>
+                        {tab.badge > 0 && (
+                            <span
+                                className={cn(
+                                    'px-2 py-0.5 rounded-full text-[11px] font-bold tabular-nums',
+                                    activeTab === tab.id ? 'bg-emerald-500 text-white' : 'bg-slate-200 text-slate-700'
+                                )}
                             >
-                                View Trade History
-                            </button>
+                                {tab.badge}
+                            </span>
+                        )}
+                    </button>
+                ))}
+            </div>
+
+            {/* PROPOSE TRADE GUIDED FLOW */}
+            {activeTab === 'CREATE' && (
+                <div className="space-y-6">
+                    {!isTradingOpen && !isReadOnly && (
+                        <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-800 text-xs sm:text-sm flex items-center gap-2">
+                            <Lock size={16} className="shrink-0" />
+                            <span>Trading window is currently closed by the administrator. You can preview trade impacts, but sending requires an open window.</span>
                         </div>
                     )}
 
-                    {activeTab === 'CREATE' && !isReadOnly && isTradingOpen && (
-                        <div className="space-y-6">
-                            <div className="grid grid-cols-1 lg:grid-cols-7 gap-6 items-start">
-                                {/* Left: My Team Players */}
-                                <div className="lg:col-span-3 bg-white p-6 rounded-3xl shadow-sm border border-gray-100">
-                                    <div className="mb-4 flex justify-between items-end">
-                                        <div>
-                                            <div className="text-xs font-bold text-gray-400 uppercase tracking-wide mb-1">Step 1</div>
-                                            <h3 className="text-xl font-bold text-gray-900">Your Offer ({myTeam.code})</h3>
-                                        </div>
-                                        <div className="text-sm font-bold text-blue-600">{offerPlayers.length} Selected</div>
-                                    </div>
-                                    <div className="space-y-2.5 max-h-[380px] overflow-y-auto custom-scrollbar pr-1">
-                                        {myPlayers.length === 0 ? (
-                                            <div className="text-center p-8 text-gray-400 font-medium">No players in squad.</div>
-                                        ) : (
-                                            myPlayers.map(p => renderPlayerCard(p, offerPlayers, setOfferPlayers, 'blue'))
+                    {/* Step 1: Select Franchise Partner */}
+                    <section className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 space-y-3 shadow-sm">
+                        <div className="flex items-center justify-between">
+                            <h2 className="text-sm font-bold text-slate-900">1. Choose Franchise Partner</h2>
+                            {targetTeam && (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setTargetTeam(null);
+                                        setRequestPlayers([]);
+                                    }}
+                                    className="text-xs font-semibold text-slate-500 hover:text-slate-900"
+                                >
+                                    Change Team
+                                </button>
+                            )}
+                        </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+                            {otherTeams.map((team) => {
+                                const isSel = targetTeam?.id === team.id;
+                                const tradeableCount = (team.players || []).filter((p) => !p.hasBeenTraded).length;
+                                return (
+                                    <button
+                                        key={team.id}
+                                        type="button"
+                                        onClick={() => {
+                                            setTargetTeam(team);
+                                            setRequestPlayers([]);
+                                        }}
+                                        className={cn(
+                                            'p-3 rounded-xl border text-left transition-all flex items-center gap-2.5',
+                                            isSel
+                                                ? 'border-emerald-500 bg-emerald-50/70 ring-1 ring-emerald-500'
+                                                : 'border-slate-200 hover:border-slate-300 bg-white'
                                         )}
-                                    </div>
-                                </div>
-
-                                {/* Center: Purse Adjustment & Submit */}
-                                <div className="lg:col-span-1 flex flex-col items-center justify-center py-4 lg:py-8">
-                                    <div className="w-12 h-12 rounded-full bg-blue-50 text-blue-600 flex items-center justify-center shadow-inner mb-3">
-                                        <ArrowLeftRight size={22} />
-                                    </div>
-                                </div>
-
-                                {/* Right: Target Team & Players */}
-                                <div className="lg:col-span-3 bg-white p-6 rounded-3xl shadow-sm border border-gray-100">
-                                    <div className="mb-4">
-                                        <div className="text-xs font-bold text-gray-400 uppercase tracking-wide mb-1">Step 2</div>
-                                        <h3 className="text-xl font-bold text-gray-900 mb-3">Select Target Team</h3>
-                                        <select
-                                            className="w-full p-3 bg-gray-50 border border-gray-200 rounded-xl font-bold text-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                                            value={targetTeam?.id || ''}
-                                            onChange={(e) => {
-                                                const team = otherTeams.find(t => t.id === e.target.value);
-                                                setTargetTeam(team || null);
-                                                setRequestPlayers([]);
-                                            }}
-                                        >
-                                            <option value="">-- Choose Franchise --</option>
-                                            {otherTeams.map(t => (
-                                                <option key={t.id} value={t.id}>
-                                                    {t.name} ({t.code} · Purse: ₹{toCr(t.remainingPurse)} Cr)
-                                                </option>
-                                            ))}
-                                        </select>
-                                    </div>
-
-                                    {targetTeam && (
-                                        <div>
-                                            <div className="mb-3 mt-6 flex justify-between items-end">
-                                                <div>
-                                                    <div className="text-xs font-bold text-gray-400 uppercase tracking-wide mb-1">Step 3</div>
-                                                    <h3 className="text-xl font-bold text-gray-900">Request Players ({targetTeam.code})</h3>
-                                                </div>
-                                                <div className="text-sm font-bold text-emerald-600">{requestPlayers.length} Selected</div>
-                                            </div>
-                                            <div className="space-y-2.5 max-h-[300px] overflow-y-auto custom-scrollbar pr-1">
-                                                {targetPlayers.length === 0 ? (
-                                                    <div className="text-center p-6 text-gray-400 font-medium">This team has no players.</div>
-                                                ) : (
-                                                    targetPlayers.map(p => renderPlayerCard(p, requestPlayers, setRequestPlayers, 'emerald'))
-                                                )}
-                                            </div>
+                                    >
+                                        <TeamLogo
+                                            team={team}
+                                            className="w-8 h-8 object-contain shrink-0"
+                                            fallbackClassName="w-8 h-8 rounded-full bg-slate-800 text-white text-[10px] font-bold shrink-0"
+                                        />
+                                        <div className="min-w-0">
+                                            <p className="font-bold text-xs text-slate-900 truncate">{team.code}</p>
+                                            <p className="text-[11px] text-emerald-700 font-semibold tabular-nums">
+                                                ₹{toCr(team.remainingPurse)} Cr
+                                            </p>
+                                            <p className="text-[10px] text-slate-400">
+                                                {team.squadSize ?? 0}/{limits.maxSquadSize} · {tradeableCount} avail
+                                            </p>
                                         </div>
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    </section>
+
+                    {targetTeam && (
+                        <>
+                            {/* Step 2: Select Trade Type */}
+                            <section className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 space-y-3 shadow-sm">
+                                <h2 className="text-sm font-bold text-slate-900">2. Select Trade Structure</h2>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                                    {TRADE_MODE_META.map((m) => {
+                                        const active = tradeMode === m.id;
+                                        return (
+                                            <button
+                                                key={m.id}
+                                                type="button"
+                                                onClick={() => handleModeChange(m.id)}
+                                                className={cn(
+                                                    'p-3.5 rounded-xl border text-left transition-all',
+                                                    active
+                                                        ? 'border-emerald-600 bg-emerald-50/70 ring-1 ring-emerald-600'
+                                                        : 'border-slate-200 hover:border-slate-300 bg-white'
+                                                )}
+                                            >
+                                                <div className="flex items-center justify-between gap-2 mb-1">
+                                                    <span className="font-bold text-xs sm:text-sm text-slate-900">{m.title}</span>
+                                                    {active && <CheckCircle2 size={15} className="text-emerald-600 shrink-0" />}
+                                                </div>
+                                                <p className="text-[11px] text-slate-500">{m.subtitle}</p>
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            </section>
+
+                            {/* Step 3: Pick Players */}
+                            <section className="space-y-3">
+                                <div
+                                    className={cn(
+                                        'grid gap-4',
+                                        tradeMode === TRADE_MODES.BUY || tradeMode === TRADE_MODES.SELL
+                                            ? 'grid-cols-1'
+                                            : 'grid-cols-1 lg:grid-cols-2'
+                                    )}
+                                >
+                                    {tradeMode !== TRADE_MODES.BUY && (
+                                        <RosterPickerPanel
+                                            title={`3a. Select from ${myTeam.code} (${tradeMode === TRADE_MODES.SELL ? 'Players You Are Selling' : 'Players You Offer'})`}
+                                            roster={myTeam.players || []}
+                                            selected={offerPlayers}
+                                            onToggle={(p) => togglePlayerSelection(p, offerPlayers, setOfferPlayers)}
+                                            accent="emerald"
+                                            emptyHint="No matching players in your squad."
+                                        />
+                                    )}
+
+                                    {tradeMode !== TRADE_MODES.SELL && (
+                                        <RosterPickerPanel
+                                            title={`3b. Select from ${targetTeam.code} (${tradeMode === TRADE_MODES.BUY ? 'Players You Want to Buy' : 'Players You Request'})`}
+                                            roster={targetTeam.players || []}
+                                            selected={requestPlayers}
+                                            onToggle={(p) => togglePlayerSelection(p, requestPlayers, setRequestPlayers)}
+                                            accent="blue"
+                                            emptyHint={`No matching players in ${targetTeam.code}'s squad.`}
+                                        />
                                     )}
                                 </div>
-                            </div>
+                            </section>
 
-                            {/* Step 4: Optional Purse Adjustment + Note + Projections */}
-                            {targetTeam && (
-                                <div className="bg-white p-6 rounded-3xl shadow-sm border border-gray-100 space-y-5">
-                                    <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-                                        <div>
-                                            <div className="text-xs font-bold text-gray-400 uppercase tracking-wide mb-1">Step 4 (Optional)</div>
-                                            <h3 className="text-lg font-bold text-gray-900 flex items-center gap-2">
-                                                <Coins size={18} className="text-amber-500" /> Purse Adjustment
-                                            </h3>
-                                        </div>
+                            {/* Step 4: Purse Compensation */}
+                            {tradeMode !== TRADE_MODES.EXCHANGE && (
+                                <section className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 space-y-3 shadow-sm">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                                            <Coins size={16} className="text-amber-600" />
+                                            4. Purse Compensation (in Crores)
+                                        </h2>
+                                        <span className="text-xs font-semibold text-slate-500">
+                                            {tradeMode === TRADE_MODES.BUY
+                                                ? `Your franchise (${myTeam.code}) pays ${targetTeam.code}`
+                                                : tradeMode === TRADE_MODES.SELL
+                                                ? `${targetTeam.code} pays your franchise (${myTeam.code})`
+                                                : 'Choose who adds purse funds to balance the deal'}
+                                        </span>
+                                    </div>
 
-                                        <div className="flex flex-wrap gap-2">
-                                            {[
-                                                { key: 'NONE', label: 'No Cash Transfer' },
-                                                { key: 'SENDER', label: `${myTeam.code} Pays ${targetTeam.code}` },
-                                                { key: 'RECEIVER', label: `${targetTeam.code} Pays ${myTeam.code}` }
-                                            ].map(opt => (
-                                                <button
-                                                    key={opt.key}
-                                                    type="button"
-                                                    onClick={() => {
-                                                        setPayerSide(opt.key);
-                                                        if (opt.key === 'NONE') setPurseAmount('');
-                                                    }}
-                                                    className={cn(
-                                                        'px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors',
-                                                        payerSide === opt.key
-                                                            ? 'bg-blue-600 text-white border-blue-600'
-                                                            : 'bg-gray-50 text-gray-700 border-gray-200 hover:bg-gray-100'
-                                                    )}
+                                    <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+                                        {tradeMode === TRADE_MODES.EXCHANGE_WITH_PURSE && (
+                                            <div className="md:col-span-5">
+                                                <label className="block text-[11px] font-bold text-slate-500 uppercase mb-1">
+                                                    Paying Franchise
+                                                </label>
+                                                <select
+                                                    value={payerSide}
+                                                    onChange={(e) => setPayerSide(e.target.value)}
+                                                    className="w-full h-10 px-3 rounded-xl border border-slate-200 text-xs sm:text-sm font-semibold text-slate-900 bg-white"
                                                 >
-                                                    {opt.label}
-                                                </button>
-                                            ))}
+                                                    <option value="SENDER">{myTeam.code} pays {targetTeam.code}</option>
+                                                    <option value="RECEIVER">{targetTeam.code} pays {myTeam.code}</option>
+                                                </select>
+                                            </div>
+                                        )}
+
+                                        <div className={tradeMode === TRADE_MODES.EXCHANGE_WITH_PURSE ? 'md:col-span-7' : 'md:col-span-12'}>
+                                            <label className="block text-[11px] font-bold text-slate-500 uppercase mb-1">
+                                                Amount (₹ Cr)
+                                            </label>
+                                            <div className="flex flex-wrap items-center gap-2">
+                                                <input
+                                                    type="number"
+                                                    step="0.25"
+                                                    min="0.25"
+                                                    value={purseAmount}
+                                                    onChange={(e) => setPurseAmount(e.target.value)}
+                                                    placeholder="e.g. 2.50"
+                                                    className="w-36 h-10 px-3 rounded-xl border border-slate-200 text-sm font-bold text-slate-900 tabular-nums focus:outline-none focus:border-emerald-500"
+                                                />
+                                                {[0.5, 1, 2, 5].map((preset) => (
+                                                    <button
+                                                        key={preset}
+                                                        type="button"
+                                                        onClick={() => setPurseAmount(String(preset))}
+                                                        className="px-3 h-10 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-700 tabular-nums"
+                                                    >
+                                                        ₹{preset} Cr
+                                                    </button>
+                                                ))}
+                                            </div>
+                                        </div>
+                                    </div>
+                                </section>
+                            )}
+
+                            {/* Step 5: Impact Review & Submit */}
+                            <section className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 space-y-4 shadow-sm">
+                                <h2 className="text-sm font-bold text-slate-900">5. Review Before Sending</h2>
+
+                                <ProjectionSummaryCard projection={createProjection} />
+
+                                {hasPlayingXIStarterOut && (
+                                    <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800 flex items-start gap-2">
+                                        <AlertTriangle size={15} className="shrink-0 mt-0.5" />
+                                        <span>
+                                            Note: One or more players you are trading out are currently in your active Playing XI. Once accepted, update your Playing XI selection cleanly.
+                                        </span>
+                                    </div>
+                                )}
+
+                                {createProjection?.errors?.length > 0 && (
+                                    <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 space-y-1">
+                                        {createProjection.errors.map((err, i) => (
+                                            <p key={i} className="text-xs font-semibold text-red-700 flex items-center gap-1.5">
+                                                <AlertTriangle size={13} className="shrink-0" /> {err}
+                                            </p>
+                                        ))}
+                                    </div>
+                                )}
+
+                                <div className="flex flex-col sm:flex-row gap-3">
+                                    <input
+                                        type="text"
+                                        value={tradeNote}
+                                        onChange={(e) => setTradeNote(e.target.value)}
+                                        maxLength={240}
+                                        placeholder="Optional pitch or rationale to partner team..."
+                                        className="flex-1 h-11 px-3.5 rounded-xl border border-slate-200 text-xs sm:text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:border-emerald-500"
+                                    />
+                                    <button
+                                        type="button"
+                                        disabled={!isTradingOpen || isReadOnly || submitting || !createProjection?.isValid}
+                                        onClick={handleCreateTrade}
+                                        className="h-11 px-6 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 text-white font-bold text-sm inline-flex items-center justify-center gap-2 shrink-0 transition-colors"
+                                    >
+                                        <Send size={15} />
+                                        <span>{submitting ? 'Sending...' : 'Send Trade Proposal'}</span>
+                                    </button>
+                                </div>
+                            </section>
+                        </>
+                    )}
+                </div>
+            )}
+
+            {/* INCOMING PROPOSALS TAB */}
+            {activeTab === 'RECEIVED' && (
+                <div className="space-y-4">
+                    {proposals.received.length === 0 ? (
+                        <div className="p-12 bg-white rounded-2xl border border-slate-200 text-center text-slate-500 text-sm">
+                            No incoming trade proposals right now.
+                        </div>
+                    ) : (
+                        proposals.received.map((t) => {
+                            const isPending = t.status === 'PENDING';
+                            const isBusy = actingProposalId === t._id;
+                            return (
+                                <div key={t._id} className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 shadow-sm space-y-4">
+                                    <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                                        <div className="flex flex-wrap items-center gap-2">
+                                            <span className="font-bold text-slate-900 text-sm">
+                                                From {t.senderTeam?.code || t.senderTeamCode}
+                                            </span>
+                                            <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[11px] font-bold">
+                                                {getTradeStructureLabel(t)}
+                                            </span>
+                                            <span className="text-[11px] text-slate-400">v{t.version || 1}</span>
+                                        </div>
+                                        <div className="flex flex-wrap items-center gap-2">
+                                            {renderPursePill(t.purseAdjustment, t.senderTeam?.code, t.receiverTeam?.code)}
+                                            <span
+                                                className={cn(
+                                                    'px-2.5 py-0.5 rounded-full text-[11px] font-bold border uppercase',
+                                                    STATUS_BADGE_MAP[t.status] || 'bg-slate-100'
+                                                )}
+                                            >
+                                                {t.status}
+                                            </span>
                                         </div>
                                     </div>
 
                                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                        {payerSide !== 'NONE' && (
-                                            <div>
-                                                <label className="block text-xs font-bold text-gray-600 mb-1">
-                                                    Purse Amount (₹ Crores)
-                                                </label>
-                                                <input
-                                                    type="number"
-                                                    min="0"
-                                                    step="0.05"
-                                                    value={purseAmount}
-                                                    onChange={(e) => setPurseAmount(e.target.value)}
-                                                    placeholder="e.g. 2.5"
-                                                    className="w-full p-2.5 bg-gray-50 border border-gray-200 rounded-xl text-sm font-mono font-bold"
-                                                />
-                                            </div>
-                                        )}
-                                        <div className={payerSide === 'NONE' ? 'md:col-span-2' : ''}>
-                                            <label className="block text-xs font-bold text-gray-600 mb-1">
-                                                Proposal Note (Optional)
-                                            </label>
-                                            <input
-                                                type="text"
-                                                value={tradeNote}
-                                                onChange={(e) => setTradeNote(e.target.value)}
-                                                placeholder="Message to franchise owner..."
-                                                className="w-full p-2.5 bg-gray-50 border border-gray-200 rounded-xl text-sm"
-                                            />
+                                        <div>
+                                            <p className="text-xs font-bold text-emerald-700 uppercase mb-1.5">
+                                                You Receive ({(t.offerPlayers || []).length})
+                                            </p>
+                                            {renderPlayerSideList(t.offerPlayers, 'No players received — check purse compensation above')}
+                                        </div>
+                                        <div>
+                                            <p className="text-xs font-bold text-red-600 uppercase mb-1.5">
+                                                You Send ({(t.requestPlayers || []).length})
+                                            </p>
+                                            {renderPlayerSideList(t.requestPlayers, 'No players requested — check purse payment above')}
                                         </div>
                                     </div>
 
-                                    {renderProjectionSummary(createProjection)}
+                                    {t.note && <p className="text-xs text-slate-600 bg-slate-50 p-3 rounded-xl italic">&ldquo;{t.note}&rdquo;</p>}
 
-                                    <div className="flex justify-end">
-                                        <button
-                                            type="button"
-                                            onClick={handleCreateTrade}
-                                            disabled={submitting || !createProjection?.isValid}
-                                            className="px-6 py-3 bg-blue-600 hover:bg-blue-700 disabled:bg-gray-300 disabled:cursor-not-allowed text-white rounded-xl font-bold flex items-center gap-2 transition-colors shadow-sm"
-                                        >
-                                            <Send size={17} />
-                                            <span>{submitting ? 'Sending...' : 'Propose Trade'}</span>
-                                        </button>
-                                    </div>
+                                    {isPending && !isReadOnly && (
+                                        <div className="flex flex-wrap items-center gap-2 pt-2">
+                                            <button
+                                                type="button"
+                                                disabled={!isTradingOpen || isBusy}
+                                                onClick={() => setAcceptConfirmTarget(t)}
+                                                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-1.5"
+                                            >
+                                                <Check size={15} /> Review &amp; Accept
+                                            </button>
+                                            <button
+                                                type="button"
+                                                disabled={!isTradingOpen || isBusy}
+                                                onClick={() => openCounterModal(t)}
+                                                className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-1.5"
+                                            >
+                                                <ArrowLeftRight size={15} /> Counteroffer
+                                            </button>
+                                            <button
+                                                type="button"
+                                                disabled={isBusy}
+                                                onClick={() => setRejectConfirmTarget(t)}
+                                                className="px-4 py-2 rounded-xl border border-red-200 text-red-600 hover:bg-red-50 text-xs sm:text-sm font-bold inline-flex items-center gap-1.5"
+                                            >
+                                                <X size={15} /> Reject
+                                            </button>
+                                        </div>
+                                    )}
+
+                                    {renderHistoryTimeline(t)}
                                 </div>
-                            )}
-                        </div>
+                            );
+                        })
                     )}
-
-                    {/* LIST TABS (RECEIVED, SENT, COMPLETED) */}
-                    {(activeTab === 'SENT' || activeTab === 'RECEIVED' || activeTab === 'COMPLETED') && (
-                        <div className="space-y-4">
-                            {proposals[currentListKey].length === 0 ? (
-                                <div className="bg-white rounded-3xl p-12 text-center border border-gray-100 shadow-sm">
-                                    {activeTab === 'COMPLETED'
-                                        ? <Check size={48} className="mx-auto text-green-300 mb-4" />
-                                        : <ArrowLeftRight size={48} className="mx-auto text-gray-300 mb-4" />}
-                                    <h3 className="text-xl font-bold text-gray-500">No {activeTab.toLowerCase()} trades</h3>
-                                </div>
-                            ) : (
-                                proposals[currentListKey].map(proposal => {
-                                    const isActing = actingProposalId === proposal._id;
-                                    const purseText = formatPurseBanner(proposal);
-                                    const history = proposal.counterOfferHistory || [];
-                                    const showHistory = Boolean(expandedHistoryIds[proposal._id]);
-                                    const badgeStyle = STATUS_BADGE_MAP[proposal.status] || 'bg-gray-100 text-gray-700';
-
-                                    // Compute live projection for PENDING Received proposals
-                                    let receivedImpact = null;
-                                    if (proposal.status === 'PENDING' && activeTab === 'RECEIVED' && myTeam) {
-                                        const senderObj = teams.find(t => String(t._id) === String(proposal.senderTeam?._id) || t.code === proposal.senderTeam?.code);
-                                        if (senderObj) {
-                                            receivedImpact = computeClientProjections({
-                                                senderTeam: senderObj,
-                                                receiverTeam: myTeam,
-                                                offeredPlayers: proposal.offerPlayers || [],
-                                                requestedPlayers: proposal.requestPlayers || [],
-                                                payerSide: proposal.purseAdjustment?.payerSide || 'NONE',
-                                                purseAmount: proposal.purseAdjustment?.amount || 0,
-                                                limits
-                                            });
-                                        }
-                                    }
-
-                                    return (
-                                        <div key={proposal._id} className="bg-white rounded-3xl p-6 shadow-sm border border-gray-200 space-y-4">
-                                            {/* Top Metadata Row */}
-                                            <div className="flex flex-wrap items-center justify-between gap-2">
-                                                <div className="flex flex-wrap items-center gap-2 text-xs text-gray-500">
-                                                    <span className="font-mono font-bold bg-gray-100 px-2 py-0.5 rounded">
-                                                        v{proposal.version || 1}
-                                                    </span>
-                                                    {proposal.parentTradeId && (
-                                                        <span className="bg-indigo-50 text-indigo-700 font-semibold px-2 py-0.5 rounded">
-                                                            Counteroffer
-                                                        </span>
-                                                    )}
-                                                    {purseText && (
-                                                        <span className="bg-amber-50 text-amber-800 border border-amber-200 font-bold px-2.5 py-0.5 rounded-full flex items-center gap-1">
-                                                            <Coins size={12} /> {purseText}
-                                                        </span>
-                                                    )}
-                                                    <span>
-                                                        {proposal.completedAt || proposal.acceptedAt
-                                                            ? `Completed: ${new Date(proposal.completedAt || proposal.acceptedAt).toLocaleString()}`
-                                                            : `Updated: ${new Date(proposal.updatedAt || proposal.createdAt).toLocaleString()}`}
-                                                    </span>
-                                                </div>
-
-                                                <span className={cn('px-3 py-1 rounded-lg font-bold text-xs border', badgeStyle)}>
-                                                    {proposal.status}
-                                                </span>
-                                            </div>
-
-                                            {/* Exchanged Players */}
-                                            <div className="flex flex-col md:flex-row items-center gap-6">
-                                                <div className="flex-1 w-full bg-blue-50/50 p-4 rounded-2xl border border-blue-100/50">
-                                                    <div className="text-sm font-black text-blue-600 mb-3 uppercase tracking-wider">
-                                                        {proposal.senderTeam?.name || proposal.senderTeam?.code || 'Sender'} Offers
-                                                    </div>
-                                                    <div className="flex flex-col gap-2">
-                                                        {(proposal.offerPlayers || []).map(p => (
-                                                            <div key={p._id} className="bg-white p-3 rounded-xl border border-gray-100 shadow-sm flex justify-between items-center">
-                                                                <div>
-                                                                    <div className="font-bold text-sm text-gray-900">{p.name}</div>
-                                                                    <div className="text-[10px] text-gray-500 font-medium uppercase mt-0.5">
-                                                                        {p.role} {p.isOverseas && '(OS)'}
-                                                                    </div>
-                                                                </div>
-                                                                <div className="font-mono font-bold text-sm text-gray-700 bg-gray-50 px-2 py-1 rounded-md">
-                                                                    {formatPriceLabel(p)}
-                                                                </div>
-                                                            </div>
-                                                        ))}
-                                                    </div>
-                                                </div>
-
-                                                <div className="flex-shrink-0 flex items-center justify-center w-10 h-10 rounded-full bg-gray-100 text-gray-500 rotate-90 md:rotate-0">
-                                                    <ArrowLeftRight size={18} />
-                                                </div>
-
-                                                <div className="flex-1 w-full bg-indigo-50/50 p-4 rounded-2xl border border-indigo-100/50">
-                                                    <div className="text-sm font-black text-indigo-600 mb-3 uppercase tracking-wider">
-                                                        {proposal.receiverTeam?.name || proposal.receiverTeam?.code || 'Receiver'} Sends
-                                                    </div>
-                                                    <div className="flex flex-col gap-2">
-                                                        {(proposal.requestPlayers || []).map(p => (
-                                                            <div key={p._id} className="bg-white p-3 rounded-xl border border-gray-100 shadow-sm flex justify-between items-center">
-                                                                <div>
-                                                                    <div className="font-bold text-sm text-gray-900">{p.name}</div>
-                                                                    <div className="text-[10px] text-gray-500 font-medium uppercase mt-0.5">
-                                                                        {p.role} {p.isOverseas && '(OS)'}
-                                                                    </div>
-                                                                </div>
-                                                                <div className="font-mono font-bold text-sm text-gray-700 bg-gray-50 px-2 py-1 rounded-md">
-                                                                    {formatPriceLabel(p)}
-                                                                </div>
-                                                            </div>
-                                                        ))}
-                                                    </div>
-                                                </div>
-                                            </div>
-
-                                            {proposal.note && (
-                                                <div className="text-xs text-gray-600 bg-gray-50 px-3 py-2 rounded-xl border border-gray-100">
-                                                    <span className="font-bold text-gray-700">Note: </span>{proposal.note}
-                                                </div>
-                                            )}
-
-                                            {proposal.cancellationReason && (
-                                                <div className="text-xs text-red-700 bg-red-50 px-3 py-2 rounded-xl border border-red-100">
-                                                    <span className="font-bold">Cancellation Reason: </span>{proposal.cancellationReason}
-                                                </div>
-                                            )}
-
-                                            {/* Live Impact Preview on Pending Received */}
-                                            {receivedImpact && renderProjectionSummary(receivedImpact)}
-
-                                            {/* Counteroffer History Accordion */}
-                                            {history.length > 0 && (
-                                                <div className="border-t border-gray-100 pt-3">
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => setExpandedHistoryIds(prev => ({ ...prev, [proposal._id]: !prev[proposal._id] }))}
-                                                        className="text-xs font-bold text-gray-600 hover:text-gray-900 flex items-center gap-1.5"
-                                                    >
-                                                        <History size={14} />
-                                                        <span>Counteroffer History ({history.length} version{history.length > 1 ? 's' : ''})</span>
-                                                        {showHistory ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-                                                    </button>
-                                                    {showHistory && (
-                                                        <div className="mt-3 space-y-2">
-                                                            {history.map(h => (
-                                                                <div key={h.version} className="bg-gray-50 border border-gray-200 rounded-xl p-3 text-xs flex flex-col gap-1">
-                                                                    <div className="flex justify-between font-bold text-gray-800">
-                                                                        <span>v{h.version}: {h.proposedByCode} → {h.toTeamCode}</span>
-                                                                        <span className="text-gray-400">{new Date(h.createdAt).toLocaleString()}</span>
-                                                                    </div>
-                                                                    <div className="text-gray-600">
-                                                                        Offered: {(h.offerPlayerSummaries || []).map(x => x.name).join(', ') || `${h.offerPlayers?.length || 0} player(s)`}
-                                                                        {' · '}
-                                                                        Requested: {(h.requestPlayerSummaries || []).map(x => x.name).join(', ') || `${h.requestPlayers?.length || 0} player(s)`}
-                                                                        {h.purseAdjustment?.amount > 0 && (
-                                                                            <span className="text-amber-700 font-semibold">
-                                                                                {' · '}Purse: {h.purseAdjustment.payerTeamCode} pays ₹{toCr(h.purseAdjustment.amount)} Cr
-                                                                            </span>
-                                                                        )}
-                                                                    </div>
-                                                                    {h.note && <div className="text-gray-500 italic">"{h.note}"</div>}
-                                                                </div>
-                                                            ))}
-                                                        </div>
-                                                    )}
-                                                </div>
-                                            )}
-
-                                            {/* Actions Row */}
-                                            {proposal.status === 'PENDING' && activeTab === 'RECEIVED' && !isReadOnly && (
-                                                <div className="flex flex-wrap gap-2.5 justify-end pt-2 border-t border-gray-100">
-                                                    <button
-                                                        type="button"
-                                                        disabled={isActing || !isTradingOpen || isReadOnly || Boolean(receivedImpact && !receivedImpact.isValid)}
-                                                        onClick={() => handleRespond(proposal, 'ACCEPTED')}
-                                                        className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:bg-gray-300 text-white rounded-xl text-sm font-bold flex items-center gap-1.5"
-                                                    >
-                                                        <Check size={16} />
-                                                        <span>{isActing ? 'Processing...' : 'Accept Trade'}</span>
-                                                    </button>
-                                                    <button
-                                                        type="button"
-                                                        disabled={isActing || !isTradingOpen || isReadOnly}
-                                                        onClick={() => openCounterModal(proposal)}
-                                                        className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:bg-gray-300 text-white rounded-xl text-sm font-bold flex items-center gap-1.5"
-                                                    >
-                                                        <ArrowLeftRight size={16} />
-                                                        <span>Counteroffer</span>
-                                                    </button>
-                                                    <button
-                                                        type="button"
-                                                        disabled={isActing || !isTradingOpen || isReadOnly}
-                                                        onClick={() => handleRespond(proposal, 'REJECTED')}
-                                                        className="px-4 py-2 bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 disabled:opacity-50 rounded-xl text-sm font-bold flex items-center gap-1.5"
-                                                    >
-                                                        <X size={16} />
-                                                        <span>Reject</span>
-                                                    </button>
-                                                </div>
-                                            )}
-
-                                            {proposal.status === 'PENDING' && activeTab === 'SENT' && !isReadOnly && (
-                                                <div className="flex justify-end pt-2 border-t border-gray-100">
-                                                    <button
-                                                        type="button"
-                                                        disabled={isActing || !isTradingOpen || isReadOnly}
-                                                        onClick={() => handleCancelProposal(proposal)}
-                                                        className="px-4 py-2 bg-gray-100 hover:bg-gray-200 text-gray-800 disabled:opacity-50 rounded-xl text-sm font-bold flex items-center gap-1.5"
-                                                    >
-                                                        <Ban size={15} />
-                                                        <span>{isActing ? 'Cancelling...' : 'Cancel Proposal'}</span>
-                                                    </button>
-                                                </div>
-                                            )}
-                                        </div>
-                                    );
-                                })
-                            )}
-
-                            {/* Load More Pagination */}
-                            {((activeTab === 'SENT' && paginationMeta.hasMoreSent) ||
-                                (activeTab === 'RECEIVED' && paginationMeta.hasMoreReceived)) && (
-                                <div className="flex justify-center pt-2">
-                                    <button
-                                        type="button"
-                                        onClick={() => {
-                                            const next = proposalLimit + 20;
-                                            setProposalLimit(next);
-                                            refreshProposals(myTeam.id, next, completedLimit);
-                                        }}
-                                        className="px-5 py-2 bg-white border border-gray-200 rounded-xl text-sm font-bold text-gray-700 hover:bg-gray-50"
-                                    >
-                                        Load More Proposals
-                                    </button>
-                                </div>
-                            )}
-
-                            {activeTab === 'COMPLETED' && paginationMeta.hasMoreCompleted && (
-                                <div className="flex justify-center pt-2">
-                                    <button
-                                        type="button"
-                                        onClick={() => {
-                                            const next = completedLimit + 20;
-                                            setCompletedLimit(next);
-                                            refreshProposals(myTeam.id, proposalLimit, next);
-                                        }}
-                                        className="px-5 py-2 bg-white border border-gray-200 rounded-xl text-sm font-bold text-gray-700 hover:bg-gray-50"
-                                    >
-                                        Load More History
-                                    </button>
-                                </div>
-                            )}
-                        </div>
+                    {paginationMeta.hasMoreReceived && (
+                        <button
+                            type="button"
+                            onClick={() => {
+                                const nextLim = proposalLimit + 20;
+                                setProposalLimit(nextLim);
+                                refreshProposals(myTeam.id, nextLim, completedLimit);
+                            }}
+                            className="w-full py-2.5 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50"
+                        >
+                            Load More Incoming
+                        </button>
                     )}
                 </div>
-            </div>
+            )}
 
-            {/* COUNTEROFFER MODAL */}
-            {counteringProposal && (() => {
-                const otherCode = counteringProposal.senderTeam?.code;
-                const otherTeamObj = teams.find(t => t.code === otherCode || String(t._id) === String(counteringProposal.senderTeam?._id));
-                const theirPool = otherTeamObj?.playersBought || [];
-
-                return (
-                    <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
-                        <div className="bg-white rounded-3xl max-w-4xl w-full max-h-[90vh] overflow-y-auto p-6 space-y-5 shadow-2xl">
-                            <div className="flex items-center justify-between border-b border-gray-100 pb-4">
-                                <div>
-                                    <h3 className="text-xl font-black text-gray-900">
-                                        Counteroffer to {otherCode} (Replacing v{counteringProposal.version || 1})
-                                    </h3>
-                                    <p className="text-xs text-gray-500 mt-0.5">
-                                        Adjust offered players, requested players, or purse cash transfer.
-                                    </p>
-                                </div>
-                                <button
-                                    type="button"
-                                    onClick={() => setCounteringProposal(null)}
-                                    className="p-2 rounded-xl hover:bg-gray-100 text-gray-500"
-                                >
-                                    <X size={20} />
-                                </button>
-                            </div>
-
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                <div>
-                                    <div className="text-xs font-bold uppercase text-gray-500 mb-2">
-                                        Your Offer ({myTeam.code}) — {counterOfferPlayers.length} selected
+            {/* SENT PROPOSALS TAB */}
+            {activeTab === 'SENT' && (
+                <div className="space-y-4">
+                    {proposals.sent.length === 0 ? (
+                        <div className="p-12 bg-white rounded-2xl border border-slate-200 text-center text-slate-500 text-sm">
+                            You have not sent any trade proposals yet.
+                        </div>
+                    ) : (
+                        proposals.sent.map((t) => (
+                            <div key={t._id} className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 shadow-sm space-y-4">
+                                <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                        <span className="font-bold text-slate-900 text-sm">To {t.receiverTeam?.code || t.receiverTeamCode}</span>
+                                        <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[11px] font-bold">
+                                            {getTradeStructureLabel(t)}
+                                        </span>
+                                        <span className="text-[11px] text-slate-400">v{t.version || 1}</span>
                                     </div>
-                                    <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
-                                        {myPlayers.map(p => renderPlayerCard(p, counterOfferPlayers, setCounterOfferPlayers, 'blue'))}
-                                    </div>
-                                </div>
-                                <div>
-                                    <div className="text-xs font-bold uppercase text-gray-500 mb-2">
-                                        Request from {otherCode} — {counterRequestPlayers.length} selected
-                                    </div>
-                                    <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
-                                        {theirPool.map(p => renderPlayerCard(p, counterRequestPlayers, setCounterRequestPlayers, 'emerald'))}
-                                    </div>
-                                </div>
-                            </div>
-
-                            <div className="bg-gray-50 border border-gray-200 rounded-2xl p-4 space-y-3">
-                                <div className="flex flex-wrap gap-2">
-                                    {[
-                                        { key: 'NONE', label: 'No Cash Transfer' },
-                                        { key: 'SENDER', label: `${myTeam.code} Pays ${otherCode}` },
-                                        { key: 'RECEIVER', label: `${otherCode} Pays ${myTeam.code}` }
-                                    ].map(opt => (
-                                        <button
-                                            key={opt.key}
-                                            type="button"
-                                            onClick={() => {
-                                                setCounterPayerSide(opt.key);
-                                                if (opt.key === 'NONE') setCounterPurseAmount('');
-                                            }}
+                                    <div className="flex flex-wrap items-center gap-2">
+                                        {renderPursePill(t.purseAdjustment, t.senderTeam?.code, t.receiverTeam?.code)}
+                                        <span
                                             className={cn(
-                                                'px-3 py-1.5 rounded-xl text-xs font-bold border',
-                                                counterPayerSide === opt.key
-                                                    ? 'bg-indigo-600 text-white border-indigo-600'
-                                                    : 'bg-white text-gray-700 border-gray-200'
+                                                'px-2.5 py-0.5 rounded-full text-[11px] font-bold border uppercase',
+                                                STATUS_BADGE_MAP[t.status] || 'bg-slate-100'
                                             )}
                                         >
-                                            {opt.label}
-                                        </button>
-                                    ))}
+                                            {t.status}
+                                        </span>
+                                    </div>
                                 </div>
 
-                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                    {counterPayerSide !== 'NONE' && (
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                    <div>
+                                        <p className="text-xs font-bold text-slate-500 uppercase mb-1.5">
+                                            You Offered ({(t.offerPlayers || []).length})
+                                        </p>
+                                        {renderPlayerSideList(t.offerPlayers, 'No players offered — purse transfer')}
+                                    </div>
+                                    <div>
+                                        <p className="text-xs font-bold text-slate-500 uppercase mb-1.5">
+                                            You Requested ({(t.requestPlayers || []).length})
+                                        </p>
+                                        {renderPlayerSideList(t.requestPlayers, 'No players requested — purse compensation')}
+                                    </div>
+                                </div>
+
+                                {t.status === 'PENDING' && !isReadOnly && (
+                                    <button
+                                        type="button"
+                                        disabled={actingProposalId === t._id}
+                                        onClick={() => setCancelConfirmTarget(t)}
+                                        className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-red-50 text-slate-700 hover:text-red-700 text-xs font-bold inline-flex items-center gap-1.5"
+                                    >
+                                        <Ban size={14} /> Withdraw Proposal
+                                    </button>
+                                )}
+
+                                {renderHistoryTimeline(t)}
+                            </div>
+                        ))
+                    )}
+                </div>
+            )}
+
+            {/* COMPLETED TRADES TAB */}
+            {activeTab === 'COMPLETED' && (
+                <div className="space-y-4">
+                    {proposals.completed.length === 0 ? (
+                        <div className="p-12 bg-white rounded-2xl border border-slate-200 text-center text-slate-500 text-sm">
+                            No completed trades recorded in this season yet.
+                        </div>
+                    ) : (
+                        proposals.completed.map((t) => (
+                            <div key={t._id} className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 shadow-sm space-y-4">
+                                <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                        <span className="font-bold text-slate-900 text-sm">
+                                            {t.senderTeam?.code || t.senderTeamCode} ↔ {t.receiverTeam?.code || t.receiverTeamCode}
+                                        </span>
+                                        <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 text-[11px] font-bold">
+                                            {getTradeStructureLabel(t)}
+                                        </span>
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-2">
+                                        {renderPursePill(t.purseAdjustment, t.senderTeam?.code, t.receiverTeam?.code)}
+                                        <span className="text-xs text-slate-400 flex items-center gap-1">
+                                            <Clock size={12} /> {new Date(t.completedAt || t.createdAt).toLocaleDateString()}
+                                        </span>
+                                    </div>
+                                </div>
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                    <div>
+                                        <p className="text-xs font-bold text-slate-500 uppercase mb-1.5">
+                                            From {t.senderTeam?.code || t.senderTeamCode}
+                                        </p>
+                                        {renderPlayerSideList(t.offerPlayers, 'No players transferred (purse-backed deal)')}
+                                    </div>
+                                    <div>
+                                        <p className="text-xs font-bold text-slate-500 uppercase mb-1.5">
+                                            From {t.receiverTeam?.code || t.receiverTeamCode}
+                                        </p>
+                                        {renderPlayerSideList(t.requestPlayers, 'No players transferred (purse-backed deal)')}
+                                    </div>
+                                </div>
+                            </div>
+                        ))
+                    )}
+                    {paginationMeta.hasMoreCompleted && (
+                        <button
+                            type="button"
+                            onClick={() => {
+                                const nextLim = completedLimit + 20;
+                                setCompletedLimit(nextLim);
+                                refreshProposals(myTeam.id, proposalLimit, nextLim);
+                            }}
+                            className="w-full py-2.5 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50"
+                        >
+                            Load More Completed Deals
+                        </button>
+                    )}
+                </div>
+            )}
+
+            {/* COUNTEROFFER MODAL */}
+            {counteringProposal && !isReadOnly && (
+                <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-3 sm:p-4">
+                    <div className="bg-white rounded-2xl max-w-4xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl border border-slate-200">
+                        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+                            <div>
+                                <h3 className="text-base sm:text-lg font-bold text-slate-900">
+                                    Counteroffer to {counteringProposal.senderTeam?.code} (v{counteringProposal.version || 1})
+                                </h3>
+                                <p className="text-xs text-slate-500">
+                                    Switch structure or adjust players and purse compensation freely.
+                                </p>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => setCounteringProposal(null)}
+                                className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500"
+                            >
+                                <X size={18} />
+                            </button>
+                        </div>
+
+                        <div className="p-5 overflow-y-auto space-y-4">
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                                {TRADE_MODE_META.map((m) => (
+                                    <button
+                                        key={m.id}
+                                        type="button"
+                                        onClick={() => handleCounterModeChange(m.id)}
+                                        className={cn(
+                                            'p-2.5 rounded-xl border text-left text-xs font-bold transition-colors',
+                                            counterMode === m.id
+                                                ? 'border-indigo-600 bg-indigo-50 text-indigo-900'
+                                                : 'border-slate-200 text-slate-700 hover:border-slate-300'
+                                        )}
+                                    >
+                                        {m.shortLabel}
+                                    </button>
+                                ))}
+                            </div>
+
+                            <div
+                                className={cn(
+                                    'grid gap-4',
+                                    counterMode === TRADE_MODES.BUY || counterMode === TRADE_MODES.SELL
+                                        ? 'grid-cols-1'
+                                        : 'grid-cols-1 md:grid-cols-2'
+                                )}
+                            >
+                                {counterMode !== TRADE_MODES.BUY && (
+                                    <RosterPickerPanel
+                                        title={`Your Players (${myTeam.code})`}
+                                        roster={myTeam.players || []}
+                                        selected={counterOfferPlayers}
+                                        onToggle={(p) => togglePlayerSelection(p, counterOfferPlayers, setCounterOfferPlayers)}
+                                        accent="emerald"
+                                    />
+                                )}
+                                {counterMode !== TRADE_MODES.SELL && (
+                                    <RosterPickerPanel
+                                        title={`Their Players (${counterTargetTeam?.code || ''})`}
+                                        roster={counterTargetTeam?.players || []}
+                                        selected={counterRequestPlayers}
+                                        onToggle={(p) => togglePlayerSelection(p, counterRequestPlayers, setCounterRequestPlayers)}
+                                        accent="blue"
+                                    />
+                                )}
+                            </div>
+
+                            {counterMode !== TRADE_MODES.EXCHANGE && (
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
+                                    {counterMode === TRADE_MODES.EXCHANGE_WITH_PURSE && (
+                                        <div>
+                                            <label className="block text-[11px] font-bold text-slate-500 uppercase mb-1">
+                                                Paying Team
+                                            </label>
+                                            <select
+                                                value={counterPayerSide}
+                                                onChange={(e) => setCounterPayerSide(e.target.value)}
+                                                className="w-full h-9 px-3 rounded-lg border border-slate-200 text-xs font-semibold bg-white"
+                                            >
+                                                <option value="SENDER">{myTeam.code} pays</option>
+                                                <option value="RECEIVER">{counterTargetTeam?.code} pays</option>
+                                            </select>
+                                        </div>
+                                    )}
+                                    <div className={counterMode === TRADE_MODES.EXCHANGE_WITH_PURSE ? '' : 'sm:col-span-2'}>
+                                        <label className="block text-[11px] font-bold text-slate-500 uppercase mb-1">
+                                            Purse Compensation (₹ Cr)
+                                        </label>
                                         <input
                                             type="number"
-                                            min="0"
-                                            step="0.05"
+                                            step="0.25"
+                                            min="0.25"
                                             value={counterPurseAmount}
                                             onChange={(e) => setCounterPurseAmount(e.target.value)}
-                                            placeholder="Amount (₹ Cr)"
-                                            className="p-2.5 bg-white border border-gray-200 rounded-xl text-sm font-mono font-bold"
+                                            className="w-full h-9 px-3 rounded-lg border border-slate-200 text-sm font-bold bg-white tabular-nums"
                                         />
-                                    )}
-                                    <input
-                                        type="text"
-                                        value={counterNote}
-                                        onChange={(e) => setCounterNote(e.target.value)}
-                                        placeholder="Counteroffer note (optional)..."
-                                        className="p-2.5 bg-white border border-gray-200 rounded-xl text-sm"
-                                    />
+                                    </div>
                                 </div>
-                            </div>
+                            )}
 
-                            {renderProjectionSummary(counterProjection)}
+                            <ProjectionSummaryCard projection={counterProjection} />
 
-                            <div className="flex justify-end gap-3 pt-2 border-t border-gray-100">
-                                <button
-                                    type="button"
-                                    onClick={() => setCounteringProposal(null)}
-                                    className="px-4 py-2.5 bg-gray-100 hover:bg-gray-200 text-gray-800 rounded-xl text-sm font-bold"
-                                >
-                                    Cancel
-                                </button>
-                                <button
-                                    type="button"
-                                    disabled={counterSubmitting || !counterProjection?.isValid}
-                                    onClick={handleSubmitCounteroffer}
-                                    className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:bg-gray-300 text-white rounded-xl text-sm font-bold flex items-center gap-2"
-                                >
-                                    <Send size={15} />
-                                    <span>{counterSubmitting ? 'Submitting...' : 'Send Counteroffer'}</span>
-                                </button>
-                            </div>
+                            {counterProjection?.errors?.length > 0 && (
+                                <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 space-y-1">
+                                    {counterProjection.errors.map((err, i) => (
+                                        <p key={i} className="font-semibold">
+                                            {err}
+                                        </p>
+                                    ))}
+                                </div>
+                            )}
+
+                            <input
+                                type="text"
+                                value={counterNote}
+                                onChange={(e) => setCounterNote(e.target.value)}
+                                placeholder="Optional counteroffer note..."
+                                maxLength={240}
+                                className="w-full h-10 px-3 rounded-xl border border-slate-200 text-xs sm:text-sm"
+                            />
+                        </div>
+
+                        <div className="px-5 py-4 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+                            <button
+                                type="button"
+                                onClick={() => setCounteringProposal(null)}
+                                className="px-4 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700"
+                            >
+                                Cancel
+                            </button>
+                            <button
+                                type="button"
+                                disabled={counterSubmitting || !counterProjection?.isValid}
+                                onClick={handleSubmitCounter}
+                                className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-xs font-bold"
+                            >
+                                {counterSubmitting ? 'Submitting...' : 'Submit Counteroffer'}
+                            </button>
                         </div>
                     </div>
-                );
-            })()}
+                </div>
+            )}
+
+            {/* ACCEPT TRADE CONFIRMATION DIALOG */}
+            <ConfirmDialog
+                open={Boolean(acceptConfirmTarget)}
+                title="Confirm Trade Execution"
+                description={
+                    acceptConfirmTarget
+                        ? `You are about to finalize a ${getTradeStructureLabel(acceptConfirmTarget)} with ${
+                              acceptConfirmTarget.senderTeam?.code || acceptConfirmTarget.senderTeamCode
+                          }. Receiving ${(acceptConfirmTarget.offerPlayers || []).length} player(s) and sending ${
+                              (acceptConfirmTarget.requestPlayers || []).length
+                          } player(s)${
+                              acceptConfirmTarget.purseAdjustment?.amount > 0
+                                  ? ` with ₹${toCr(acceptConfirmTarget.purseAdjustment.amount)} Cr purse adjustment`
+                                  : ''
+                          }. Traded players cannot be traded again this season and are removed from active Playing XI.`
+                        : ''
+                }
+                confirmLabel="Confirm & Execute Trade"
+                variant="green"
+                loading={Boolean(actingProposalId)}
+                onConfirm={() => handleRespondConfirmed(acceptConfirmTarget, 'ACCEPTED')}
+                onCancel={() => setAcceptConfirmTarget(null)}
+            />
+
+            {/* REJECT CONFIRMATION DIALOG */}
+            <ConfirmDialog
+                open={Boolean(rejectConfirmTarget)}
+                title="Reject Trade Proposal?"
+                description={`Decline this proposal from ${
+                    rejectConfirmTarget?.senderTeam?.code || rejectConfirmTarget?.senderTeamCode || 'partner'
+                }?`}
+                confirmLabel="Reject Proposal"
+                variant="danger"
+                loading={Boolean(actingProposalId)}
+                onConfirm={() => handleRespondConfirmed(rejectConfirmTarget, 'REJECTED')}
+                onCancel={() => setRejectConfirmTarget(null)}
+            />
+
+            {/* WITHDRAW PROPOSAL CONFIRMATION DIALOG */}
+            <ConfirmDialog
+                open={Boolean(cancelConfirmTarget)}
+                title="Withdraw Sent Proposal?"
+                description={`Cancel your pending trade proposal to ${
+                    cancelConfirmTarget?.receiverTeam?.code || cancelConfirmTarget?.receiverTeamCode || 'partner'
+                }?`}
+                confirmLabel="Withdraw Proposal"
+                variant="danger"
+                loading={Boolean(actingProposalId)}
+                onConfirm={() => handleCancelConfirmed(cancelConfirmTarget)}
+                onCancel={() => setCancelConfirmTarget(null)}
+            />
         </div>
     );
 };
