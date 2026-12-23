@@ -1,6 +1,6 @@
 import React, { Suspense, useState, useEffect, useCallback } from 'react';
 import { Outlet, NavLink, Link, useNavigate, useLocation } from 'react-router-dom';
-import { LayoutDashboard, Gavel, Users, UserCircle, Menu, X, BookOpen, LogOut, Wallet, Shield, Trophy, Check, ArrowLeftRight, ArrowLeft, Zap, Activity, ListOrdered, Lock } from 'lucide-react';
+import { LayoutDashboard, Gavel, Users, UserCircle, Menu, BookOpen, LogOut, ShieldHalf, ShieldCheck, SlidersHorizontal, Trophy, Check, ArrowLeftRight, ArrowLeft, Zap, Activity, ListOrdered, Lock, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
@@ -16,18 +16,41 @@ const MainLayout = () => {
     const navigate = useNavigate();
     const location = useLocation();
     const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+    const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(() => {
+        try {
+            return localStorage.getItem('auction_sidebar_collapsed') === '1';
+        } catch {
+            return false;
+        }
+    });
+    const toggleSidebarCollapse = useCallback(() => {
+        setIsSidebarCollapsed((prev) => {
+            const next = !prev;
+            try {
+                localStorage.setItem('auction_sidebar_collapsed', next ? '1' : '0');
+            } catch {
+                // ignore storage limits
+            }
+            return next;
+        });
+    }, []);
     const { user: team, logout, refreshUser } = useAuth(); // Map user to team for compatibility
     const { socket } = useSocket();
     const [teamDetails, setTeamDetails] = useState(team);
     const [activeUsers, setActiveUsers] = useState([]);
     const [seasonEntryStatus, setSeasonEntryStatus] = useState(null);
     const [tradingStatus, setTradingStatus] = useState({ seasonId: null, isOpen: false });
+    const [auctionLiveStatus, setAuctionLiveStatus] = useState({ seasonId: null, isLive: false });
     const [showEndedModal, setShowEndedModal] = useState(false);
 
     const activeSeasonId = team?.seasonId || team?.tournamentId || null;
     const isTradingOpen =
         tradingStatus.seasonId && activeSeasonId && String(tradingStatus.seasonId) === String(activeSeasonId)
             ? Boolean(tradingStatus.isOpen)
+            : false;
+    const isAuctionLive =
+        auctionLiveStatus.seasonId && activeSeasonId && String(auctionLiveStatus.seasonId) === String(activeSeasonId)
+            ? Boolean(auctionLiveStatus.isLive)
             : false;
     const activeTeamCode = normalizeTeamCode(
         teamDetails?.seasonId === activeSeasonId
@@ -138,6 +161,14 @@ const MainLayout = () => {
                 if (typeof data?.isTradingOpen === 'boolean' && activeSeasonId) {
                     setTradingStatus({ seasonId: activeSeasonId, isOpen: data.isTradingOpen });
                 }
+                if (activeSeasonId && data && ('status' in data || 'rtmState' in data || 'setState' in data)) {
+                    const liveFlag =
+                        data.status === 'ACTIVE' ||
+                        data.status === 'PAUSED' ||
+                        Boolean(data.rtmState?.active) ||
+                        Boolean(data.setState?.active);
+                    setAuctionLiveStatus({ seasonId: activeSeasonId, isLive: liveFlag });
+                }
                 if (Array.isArray(data?.teams) && targetCode) {
                     const myData = data.teams.find(
                         t => normalizeTeamCode(t.code || t.teamCode || t.id) === targetCode
@@ -184,21 +215,45 @@ const MainLayout = () => {
                 }
             };
 
+            const handleAuctionLivePing = (payload) => {
+                if (payload?.seasonId && activeSeasonId && String(payload.seasonId) !== String(activeSeasonId)) return;
+                if (activeSeasonId) {
+                    setAuctionLiveStatus({ seasonId: activeSeasonId, isLive: true });
+                }
+            };
+
+            const handleSeasonReset = (payload) => {
+                const incomingSeasonId = payload?.seasonId || payload?.tournamentId;
+                if (incomingSeasonId && activeSeasonId && String(incomingSeasonId) !== String(activeSeasonId)) return;
+                if (activeSeasonId) {
+                    setTradingStatus({ seasonId: activeSeasonId, isOpen: false });
+                    setAuctionLiveStatus({ seasonId: activeSeasonId, isLive: false });
+                }
+                setShowEndedModal(false);
+                checkCurrentSeasonStatus();
+            };
+
             socket.on('auction:state', handleUpdate);
             socket.on('auction:sync', handleUpdate);
+            socket.on('auctionStart', handleAuctionLivePing);
+            socket.on('rtm:opportunity', handleAuctionLivePing);
             socket.on('team:update', handleTeamUpdate);
             socket.on('users:active_list', handleUserList);
             socket.on('season:phase_changed', handleSeasonEvent);
             socket.on('season:ended', handleSeasonEvent);
+            socket.on('season:reset', handleSeasonReset);
             socket.on('trading:status', handleTradingStatus);
 
             return () => {
                 socket.off('auction:state', handleUpdate);
                 socket.off('auction:sync', handleUpdate);
+                socket.off('auctionStart', handleAuctionLivePing);
+                socket.off('rtm:opportunity', handleAuctionLivePing);
                 socket.off('team:update', handleTeamUpdate);
                 socket.off('users:active_list', handleUserList);
                 socket.off('season:phase_changed', handleSeasonEvent);
                 socket.off('season:ended', handleSeasonEvent);
+                socket.off('season:reset', handleSeasonReset);
                 socket.off('trading:status', handleTradingStatus);
             };
         }
@@ -207,20 +262,20 @@ const MainLayout = () => {
     const isSpectatorRole = team?.role === 'spectator';
     const isAdminRole = team?.role === 'admin';
 
-    // Navigation Items tailored per authenticated role
+    // Navigation Items tailored per authenticated role (distinct icons for instant recognition)
     const navItems = [
         { name: 'Dashboard', path: '/dashboard', icon: LayoutDashboard },
         { name: 'Auction', path: '/auction', icon: Gavel },
         { name: 'Players', path: '/players', icon: Users },
-        { name: 'Teams', path: '/teams', icon: Users },
+        { name: 'Teams', path: '/teams', icon: ShieldHalf },
         { name: 'Trade', path: '/trade', icon: ArrowLeftRight, hidden: isSpectatorRole },
         { name: 'Match Centre', path: '/match-centre', icon: Activity },
         { name: 'Rules', path: '/rules', icon: BookOpen },
         { name: 'Playing XI', path: '/select-playing-xi', icon: Check },
-        ...(activeSeasonId ? [{ name: 'Retention', path: '/retention', icon: Shield, hidden: isSpectatorRole || isAdminRole }] : []),
+        ...(activeSeasonId ? [{ name: 'Retention', path: '/retention', icon: ShieldCheck, hidden: isSpectatorRole || isAdminRole }] : []),
         { name: 'Points Table', path: '/points-table', icon: ListOrdered },
         { name: 'Player Points', path: '/player-points', icon: Zap },
-        ...(isAdminRole ? [{ name: 'Admin Console', path: '/admin', icon: Shield }] : []),
+        ...(isAdminRole ? [{ name: 'Admin Console', path: '/admin', icon: SlidersHorizontal }] : []),
         { name: 'Main Menu', path: '/main-menu', icon: ArrowLeft },
     ];
 
@@ -240,31 +295,49 @@ const MainLayout = () => {
 
     return (
         <div className="min-h-screen bg-gray-50 flex flex-col md:flex-row font-sans text-gray-900">
-            {/* Desktop Sidebar */}
-            <aside className="hidden md:flex flex-col w-64 bg-white shadow-xl h-screen fixed left-0 top-0 z-30 border-r border-gray-100">
-                <div className="p-6 border-b border-gray-100 flex items-center justify-center">
-                    <h1 className="text-2xl font-black text-auction-primary tracking-tighter">Auction <span className="text-auction-secondary">Arena</span></h1>
+            {/* Desktop Collapsible Sidebar */}
+            <aside
+                className={cn(
+                    "hidden md:flex flex-col bg-white shadow-xl h-screen fixed left-0 top-0 z-30 border-r border-gray-100 transition-all duration-200",
+                    isSidebarCollapsed ? "w-[76px]" : "w-64"
+                )}
+            >
+                <div className={cn("p-4 border-b border-gray-100 flex items-center", isSidebarCollapsed ? "justify-center" : "justify-between px-5")}>
+                    {!isSidebarCollapsed && (
+                        <h1 className="text-xl font-black text-auction-primary tracking-tighter whitespace-nowrap">
+                            Auction <span className="text-auction-secondary">Arena</span>
+                        </h1>
+                    )}
+                    <button
+                        type="button"
+                        onClick={toggleSidebarCollapse}
+                        title={isSidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+                        aria-label={isSidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+                        className="p-2 rounded-xl text-gray-400 hover:text-auction-primary hover:bg-gray-50 transition-colors shrink-0"
+                    >
+                        {isSidebarCollapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
+                    </button>
                 </div>
-                <nav className="flex-1 overflow-y-auto py-6">
-                    <ul className="space-y-2 px-4">
+                <nav className="flex-1 overflow-y-auto py-4">
+                    <ul className={cn("space-y-1.5", isSidebarCollapsed ? "px-2" : "px-3")}>
                         {navItems.filter(item => !item.hidden).map((item) => (
                             <li key={item.path}>
                                 <NavLink
                                     to={item.path}
+                                    title={isSidebarCollapsed ? item.name : undefined}
                                     className={({ isActive }) =>
                                         cn(
-                                            "flex items-center gap-3 px-4 py-3.5 rounded-2xl transition-all duration-200 font-bold text-sm",
+                                            "flex items-center rounded-2xl transition-all duration-200 font-bold text-sm",
+                                            isSidebarCollapsed ? "justify-center p-3" : "gap-3 px-4 py-3",
                                             isActive
-                                                ? "bg-auction-primary text-white shadow-lg shadow-blue-500/30 translate-x-1"
-                                                : "text-gray-500 hover:bg-gray-50 hover:text-auction-primary hover:pl-6"
+                                                ? "bg-auction-primary text-white shadow-lg shadow-blue-500/30"
+                                                : "text-gray-500 hover:bg-gray-50 hover:text-auction-primary"
                                         )
                                     }
                                 >
-                                    <div className="flex items-center gap-3">
-                                        <item.icon size={20} strokeWidth={2.5} />
-                                        <span>{item.name}</span>
-                                    </div>
-                                    {checkIsNew(item.name) && (
+                                    <item.icon size={20} strokeWidth={2.3} className="shrink-0" />
+                                    {!isSidebarCollapsed && <span className="truncate">{item.name}</span>}
+                                    {!isSidebarCollapsed && checkIsNew(item.name) && (
                                         <span className="ml-auto bg-red-500 text-white text-[9px] font-black px-1.5 py-0.5 rounded shadow-sm animate-pulse uppercase tracking-wider">New</span>
                                     )}
                                 </NavLink>
@@ -272,17 +345,28 @@ const MainLayout = () => {
                         ))}
                     </ul>
                 </nav>
-                <div className="p-4 border-t border-gray-100 bg-gray-50/50">
+                <div className="p-3 border-t border-gray-100 bg-gray-50/50">
                     <button
+                        type="button"
                         onClick={logout}
-                        className="w-full py-3 px-4 rounded-xl border border-red-100 text-sm font-bold text-red-600 hover:bg-red-50 transition-colors flex items-center justify-center gap-2">
-                        <span>Logout</span>
+                        title={isSidebarCollapsed ? 'Logout' : undefined}
+                        className={cn(
+                            "w-full py-2.5 rounded-xl border border-red-100 text-sm font-bold text-red-600 hover:bg-red-50 transition-colors flex items-center justify-center gap-2",
+                            isSidebarCollapsed ? "px-2" : "px-4"
+                        )}>
+                        <LogOut size={16} className="shrink-0" />
+                        {!isSidebarCollapsed && <span>Logout</span>}
                     </button>
                 </div>
             </aside>
 
             {/* Main Content Area */}
-            <main className="flex-1 md:ml-64 flex flex-col h-screen overflow-hidden">
+            <main
+                className={cn(
+                    "flex-1 flex flex-col h-screen overflow-hidden transition-all duration-200",
+                    isSidebarCollapsed ? "md:ml-[76px]" : "md:ml-64"
+                )}
+            >
                 {/* Top Header */}
                 <header className="bg-white/80 backdrop-blur-md border-b border-gray-200 px-3 sm:px-6 py-3 sm:py-4 flex items-center justify-between sticky top-0 z-20 pt-safe">
                     <div className="md:hidden">
@@ -349,7 +433,7 @@ const MainLayout = () => {
                     </div>
                 </header>
 
-                <div className="flex-1 overflow-y-auto overflow-x-hidden p-3 sm:p-4 md:p-8 pb-[calc(5.25rem+env(safe-area-inset-bottom))] md:pb-8">
+                <div className="flex-1 overflow-y-auto overflow-x-hidden p-3 sm:p-4 md:p-5 lg:p-6 pb-[calc(5.25rem+env(safe-area-inset-bottom))] md:pb-6">
                     {isReadOnlySeason && (
                         <div className="mb-4 px-4 py-3 rounded-2xl bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-3 text-amber-900 text-xs">
                             <div className="flex items-center gap-2 font-bold">
@@ -417,6 +501,7 @@ const MainLayout = () => {
                         seasonEntryStatus?.tournament?.status ||
                         null,
                     isTradingOpen,
+                    isAuctionLive,
                     isReadOnly: isReadOnlySeason
                 });
                 const isMoreActive = isMobileMenuOpen || isRouteInList(location.pathname, moreItems);

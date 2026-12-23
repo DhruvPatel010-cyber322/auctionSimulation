@@ -30,66 +30,66 @@ const PreviousFantasyTeamCard = ({ player, compact = false, showEmptyForSeasonTw
         <div
             className={cn(
                 'rounded-xl border border-indigo-200/80 bg-indigo-50/50',
-                compact ? 'p-3 space-y-2' : 'p-3.5 space-y-2.5'
+                compact ? 'px-2.5 py-2 space-y-1.5' : 'p-3.5 space-y-2.5'
             )}
         >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-700 inline-flex items-center gap-1">
-                    <History size={12} /> Previous Fantasy Team
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-700 inline-flex items-center gap-1 shrink-0">
+                    <History size={11} /> Prev Team
                 </span>
-                <div className="flex flex-wrap items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1">
                     <span
                         className={cn(
-                            'px-2 py-0.5 rounded-full text-[10px] font-bold inline-flex items-center gap-1',
+                            'px-1.5 py-0.5 rounded-full text-[10px] font-bold inline-flex items-center gap-0.5 leading-none',
                             isEligible
                                 ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
                                 : 'bg-slate-100 text-slate-600 border border-slate-200'
                         )}
                     >
-                        <Shield size={10} />
-                        {isEligible ? 'RTM Eligible' : 'Not RTM Eligible'}
+                        <Shield size={9} />
+                        {isEligible ? 'RTM Eligible' : 'No RTM'}
                     </span>
                     {rtmCards != null && (
                         <span
                             className={cn(
-                                'px-2 py-0.5 rounded-full text-[10px] font-bold inline-flex items-center gap-1 tabular-nums',
+                                'px-1.5 py-0.5 rounded-full text-[10px] font-bold inline-flex items-center gap-0.5 tabular-nums leading-none',
                                 hasCards
                                     ? 'bg-amber-100 text-amber-800 border border-amber-200'
                                     : 'bg-slate-100 text-slate-500 border border-slate-200'
                             )}
                         >
-                            <Sparkles size={10} />
-                            {rtmCards} RTM {Number(rtmCards) === 1 ? 'Card' : 'Cards'} Left
+                            <Sparkles size={9} />
+                            {rtmCards} Left
                         </span>
                     )}
                 </div>
             </div>
 
-            <div className="flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="w-8 h-8 rounded-lg bg-white border border-indigo-100 p-1 flex items-center justify-center shrink-0">
+            <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                    <div className={cn('rounded-lg bg-white border border-indigo-100 p-0.5 flex items-center justify-center shrink-0', compact ? 'w-7 h-7' : 'w-8 h-8')}>
                         <TeamLogo
                             code={prevTeam.code}
                             src={prevTeam.logo}
                             className="w-full h-full object-contain"
-                            fallbackClassName="w-full h-full text-[10px] font-black text-indigo-700"
+                            fallbackClassName="w-full h-full text-[9px] font-black text-indigo-700"
                         />
                     </div>
                     <div className="min-w-0">
-                        <p className="text-xs font-bold text-slate-900 truncate">
+                        <p className="text-xs font-bold text-slate-900 truncate leading-tight">
                             {prevTeam.name} <span className="text-slate-500 font-semibold">({prevTeam.code})</span>
                         </p>
                         {isEligible && rtmCards === 0 && (
-                            <p className="text-[10px] text-amber-700 font-medium">
-                                Eligible, but {prevTeam.code} has 0 RTM cards remaining
+                            <p className="text-[10px] text-amber-700 font-medium leading-tight">
+                                0 RTM cards remaining
                             </p>
                         )}
                     </div>
                 </div>
 
                 <div className="text-right shrink-0">
-                    <p className="text-[10px] uppercase tracking-wider text-slate-500 font-medium">Prev Price</p>
-                    <p className="text-sm font-black text-slate-900 tabular-nums">
+                    <p className="text-[9px] uppercase tracking-wider text-slate-500 font-semibold leading-none">Prev Price</p>
+                    <p className="text-xs sm:text-sm font-black text-slate-900 tabular-nums leading-tight mt-0.5">
                         {prevTeam.formerSoldPrice != null ? `₹${toCr(prevTeam.formerSoldPrice)} Cr` : '—'}
                     </p>
                 </div>

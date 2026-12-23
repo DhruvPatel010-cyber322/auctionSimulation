@@ -996,6 +996,11 @@ export async function resolveExpiredRtmDecision(
                 seasonId: ctx.seasonId,
                 'rtmState.active': true,
                 'rtmState.processing': false,
+                ...(deps.expectedResetGeneration != null
+                    ? Number(deps.expectedResetGeneration) === 0
+                        ? { $or: [{ resetGeneration: 0 }, { resetGeneration: { $exists: false } }] }
+                        : { resetGeneration: Number(deps.expectedResetGeneration) }
+                    : {}),
                 ...(triggeredByTimer ? { 'rtmState.decisionEndsAt': { $ne: null, $lte: now } } : {})
             };
 

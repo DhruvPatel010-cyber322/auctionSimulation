@@ -50,6 +50,11 @@ const seasonAuctionStateSchema = new mongoose.Schema({
         type: Number,
         default: 0
     },
+    resetGeneration: {
+        type: Number,
+        default: 0,
+        min: 0
+    },
     timerEndsAt: {
         type: Date,
         default: null

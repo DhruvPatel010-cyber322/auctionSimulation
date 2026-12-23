@@ -196,7 +196,10 @@ export const resetTimer = async (req, res) => {
         }
         await state.save();
 
-        updateAuctionTimer(nextTimerDeadline, ctx.roomName, ctx.seasonId, { kind: nextTimerKind });
+        updateAuctionTimer(nextTimerDeadline, ctx.roomName, ctx.seasonId, {
+            kind: nextTimerKind,
+            resetGeneration: Number(state.resetGeneration || 0)
+        });
 
         const fullState = await populateCurrentPlayer(ctx, await AuctionState.findById(state._id));
         const teams = await Team.find(ctx.scopeFilter);
@@ -283,7 +286,10 @@ export const startAuction = async (req, res) => {
         }
         await state.save();
 
-        updateAuctionTimer(state.timerEndsAt, ctx.roomName, ctx.seasonId, { kind: 'BIDDING' });
+        updateAuctionTimer(state.timerEndsAt, ctx.roomName, ctx.seasonId, {
+            kind: 'BIDDING',
+            resetGeneration: Number(state.resetGeneration || 0)
+        });
 
         const fullState = await populateCurrentPlayer(ctx, await AuctionState.findById(state._id));
         const teams = await Team.find(ctx.scopeFilter);
@@ -402,7 +408,10 @@ export const nextPlayer = async (req, res) => {
             { new: true, upsert: true }
         );
 
-        updateAuctionTimer(newState.timerEndsAt, ctx.roomName, ctx.seasonId, { kind: 'BIDDING' });
+        updateAuctionTimer(newState.timerEndsAt, ctx.roomName, ctx.seasonId, {
+            kind: 'BIDDING',
+            resetGeneration: Number(newState.resetGeneration || 0)
+        });
 
         const fullState = await populateCurrentPlayer(ctx, await AuctionState.findById(newState._id));
         const teams = await Team.find(ctx.scopeFilter);
@@ -443,7 +452,7 @@ export const placeBid = async (req, res) => {
             return res.status(401).json({ message: 'Unauthorized. Please login.' });
         }
 
-        const { amount, expectedPlayerId, expectedRoundVersion } = req.body || {};
+        const { amount, expectedPlayerId, expectedRoundVersion, expectedResetGeneration } = req.body || {};
         const newBidAmount = Math.round(parseFloat(amount) * 100) / 100;
         if (Number.isNaN(newBidAmount) || newBidAmount <= 0) {
             return res.status(400).json({ message: 'Invalid bid amount' });
@@ -464,7 +473,7 @@ export const placeBid = async (req, res) => {
 
         let stateQuery = AuctionState.findOne(ctx.scopeFilter);
         if (stateQuery && typeof stateQuery.select === 'function') {
-            stateQuery = stateQuery.select('status currentPlayer currentBid highestBidder timerEndsAt bidDuration setState.active setState.bidDurationSeconds rtmState.active bidVersion roundVersion');
+            stateQuery = stateQuery.select('status currentPlayer currentBid highestBidder timerEndsAt bidDuration setState.active setState.bidDurationSeconds rtmState.active bidVersion roundVersion resetGeneration');
         }
         if (stateQuery && typeof stateQuery.populate === 'function') {
             stateQuery = ctx.isSeasonOne
@@ -488,6 +497,19 @@ export const placeBid = async (req, res) => {
         if (!state) {
             return res.status(400).json({ message: 'No active auction' });
         }
+
+        const currentResetGeneration = Number(state.resetGeneration || 0);
+        if (
+            expectedResetGeneration !== undefined &&
+            expectedResetGeneration !== null &&
+            Number(expectedResetGeneration) !== currentResetGeneration
+        ) {
+            return res.status(409).json({
+                code: 'SEASON_RESET',
+                message: 'This season was reset. Reloading fresh auction state.'
+            });
+        }
+
         if (state.rtmState?.active) {
             return res.status(409).json({ message: 'Bidding is paused while an RTM decision is pending.' });
         }
@@ -591,6 +613,9 @@ export const placeBid = async (req, res) => {
                     ? { $or: [{ roundVersion: 0 }, { roundVersion: { $exists: false } }] }
                     : { roundVersion: currentRoundVersion }),
                 $and: [
+                    ...(currentResetGeneration === 0
+                        ? [{ $or: [{ resetGeneration: 0 }, { resetGeneration: { $exists: false } }] }]
+                        : [{ resetGeneration: currentResetGeneration }]),
                     { $expr: { $gt: ['$timerEndsAt', '$$NOW'] } },
                     {
                         $or: [
@@ -632,7 +657,10 @@ export const placeBid = async (req, res) => {
             return res.status(400).json({ message: 'Bid rejected: Outbid or auction state changed concurrently' });
         }
 
-        updateAuctionTimer(atomicUpdate.timerEndsAt || nextTimerEndsAt, ctx.roomName, ctx.seasonId, { kind: 'BIDDING' });
+        updateAuctionTimer(atomicUpdate.timerEndsAt || nextTimerEndsAt, ctx.roomName, ctx.seasonId, {
+            kind: 'BIDDING',
+            resetGeneration: currentResetGeneration
+        });
 
         const staticTeamCfg = TEAMS.find((t) => String(t.id || '').toUpperCase() === team.code);
         const highestBidderObj = {
@@ -660,6 +688,7 @@ export const placeBid = async (req, res) => {
                 },
                 bidVersion,
                 roundVersion,
+                resetGeneration: currentResetGeneration,
                 bidDuration: limits.bidDuration,
                 timer: limits.bidDuration,
                 remainingTime: null,
@@ -682,6 +711,7 @@ export const placeBid = async (req, res) => {
             bid: newBidAmount,
             bidVersion,
             roundVersion,
+            resetGeneration: currentResetGeneration,
             highestBidder: highestBidderObj,
             timerEndsAt: atomicUpdate.timerEndsAt || nextTimerEndsAt,
             serverTime: Date.now()
@@ -733,6 +763,13 @@ export const resolveAuctionTurn = async (
         }
 
         if ((state.status !== 'ACTIVE' && state.status !== 'RESOLVING') || !state.currentPlayer) {
+            await session.abortTransaction();
+            return;
+        }
+        if (
+            deps.expectedResetGeneration != null &&
+            Number(state.resetGeneration || 0) !== Number(deps.expectedResetGeneration)
+        ) {
             await session.abortTransaction();
             return;
         }

@@ -262,6 +262,7 @@ export async function buildAuctionPayload(state, teams, ctx = null, precomputedS
         auctionConfig: limits,
         bidVersion: Number(stateObj.bidVersion || 0),
         roundVersion: Number(stateObj.roundVersion || 0),
+        resetGeneration: Number(stateObj.resetGeneration || 0),
         automationMode: stateObj.automationMode || 'MANUAL',
         pendingModeSwitch: stateObj.pendingModeSwitch || null,
         setState: {
@@ -629,6 +630,13 @@ export async function advanceSetAfterTransition(
         if (!existingState) {
             await session.abortTransaction();
             return { advanced: false, reason: 'missing_state' };
+        }
+        if (
+            deps.expectedResetGeneration != null &&
+            Number(existingState.resetGeneration || 0) !== Number(deps.expectedResetGeneration)
+        ) {
+            await session.abortTransaction();
+            return { advanced: false, reason: 'stale_reset_generation' };
         }
         if (existingState.rtmState?.active) {
             await session.abortTransaction();

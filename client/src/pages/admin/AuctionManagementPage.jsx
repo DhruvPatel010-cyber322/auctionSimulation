@@ -285,6 +285,15 @@ const AuctionManagementPage = () => {
             appendEventLog('SET_DONE', `Set ${s?.currentSetNumber} completed — Sold ${s?.soldCount || 0}, Unsold ${s?.unsoldCount || 0}`);
         };
 
+        const handleSeasonReset = (data) => {
+            if (data?.seasonId && String(data.seasonId) !== String(selectedSeasonId)) return;
+            completedRtmTxIdsRef.current.clear();
+            setRtmState(null);
+            setActivityLog([]);
+            setSuccessMsg(`Season reset completed (Generation #${data?.resetGeneration ?? ''}). Reloaded fresh state.`);
+            loadAuctionWorkspace();
+        };
+
         joinRoomAndSync();
         socket.on('connect', joinRoomAndSync);
         document.addEventListener('visibilitychange', handleVisibilityChange);
@@ -303,6 +312,7 @@ const AuctionManagementPage = () => {
         socket.on('rtm:completed', handleRtmCompleted);
         socket.on('rtm:timeout', handleRtmTimeout);
         socket.on('auction:set_completed', handleSetCompleted);
+        socket.on('season:reset', handleSeasonReset);
 
         return () => {
             socket.off('connect', joinRoomAndSync);
@@ -322,8 +332,9 @@ const AuctionManagementPage = () => {
             socket.off('rtm:completed', handleRtmCompleted);
             socket.off('rtm:timeout', handleRtmTimeout);
             socket.off('auction:set_completed', handleSetCompleted);
+            socket.off('season:reset', handleSeasonReset);
         };
-    }, [socket, selectedSeasonId, appendEventLog, syncClock]);
+    }, [socket, selectedSeasonId, appendEventLog, syncClock, loadAuctionWorkspace]);
 
     const runAction = async (actionKey, fn, successText = '') => {
         if (submittingAction) return;

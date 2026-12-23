@@ -33,6 +33,7 @@ export function resolveNavigationPhase({
     seasonPhase = null,
     seasonStatus = null,
     isTradingOpen = false,
+    isAuctionLive = false,
     isReadOnly = false
 } = {}) {
     const status = String(seasonStatus || '').toUpperCase();
@@ -48,12 +49,13 @@ export function resolveNavigationPhase({
         return NAV_PHASE_GROUPS.SEASON_ENDED;
     }
 
-    if (phase === 'RETENTION_STARTED' || phase === 'RETENTION_ENDED') {
-        return NAV_PHASE_GROUPS.RETENTION;
+    // Live auction ALWAYS takes highest operational priority over simultaneous trading flags
+    if (isAuctionLive || phase === 'AUCTION_STARTED') {
+        return NAV_PHASE_GROUPS.AUCTION;
     }
 
-    if (phase === 'AUCTION_STARTED') {
-        return NAV_PHASE_GROUPS.AUCTION;
+    if (phase === 'RETENTION_STARTED' || phase === 'RETENTION_ENDED') {
+        return NAV_PHASE_GROUPS.RETENTION;
     }
 
     if (phase === 'AUCTION_ENDED' || phase === 'TOURNAMENT_UPCOMING') {
@@ -105,6 +107,7 @@ export function resolveParticipantMobileNav({
     seasonPhase = null,
     seasonStatus = null,
     isTradingOpen = false,
+    isAuctionLive = false,
     isReadOnly = false
 } = {}) {
     const visibleItems = (navItems || []).filter((item) => item && !item.hidden);
@@ -113,6 +116,7 @@ export function resolveParticipantMobileNav({
         seasonPhase,
         seasonStatus,
         isTradingOpen,
+        isAuctionLive,
         isReadOnly
     });
 
@@ -174,6 +178,7 @@ export function resolveAdminMobileNavPaths({
     hasSelectedSeason = false,
     seasonPhase = null,
     seasonStatus = null,
+    isAuctionLive = false,
     isReadOnly = false
 } = {}) {
     if (!hasSelectedSeason) {
@@ -184,6 +189,7 @@ export function resolveAdminMobileNavPaths({
         seasonPhase,
         seasonStatus,
         isTradingOpen: false,
+        isAuctionLive,
         isReadOnly
     });
 

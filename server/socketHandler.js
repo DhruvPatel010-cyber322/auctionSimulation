@@ -13,8 +13,22 @@ let timerInterval = null;
 // Per-tournament room state: roomName -> Map<socketId, teamCode>
 const connectedUsersByRoom = new Map();
 
-// Per-tournament timer state: roomName -> { endsAt, isProcessing, tournamentId, kind }
+// Per-tournament timer state: roomName -> { endsAt, isProcessing, tournamentId, kind, resetGeneration }
 const activeTimers = new Map();
+
+// Per-room highest committed reset generation: roomName -> number
+const roomResetGenerations = new Map();
+
+export const setRoomResetGeneration = (roomName, generation) => {
+    if (!roomName) return;
+    const nextGen = Number(generation || 0);
+    const currGen = Number(roomResetGenerations.get(roomName) || 0);
+    if (nextGen >= currGen) {
+        roomResetGenerations.set(roomName, nextGen);
+    }
+};
+
+export const getRoomResetGeneration = (roomName) => Number(roomResetGenerations.get(roomName) || 0);
 
 export const getIO = () => ioInstance;
 
@@ -29,17 +43,30 @@ export const getActiveTimersSnapshot = () =>
         endsAt: state.endsAt ? new Date(state.endsAt) : null,
         isProcessing: Boolean(state.isProcessing),
         tournamentId: state.tournamentId || null,
-        kind: state.kind || 'BIDDING'
+        kind: state.kind || 'BIDDING',
+        resetGeneration: Number(state.resetGeneration || 0)
     }));
 
 export const clearActiveTimers = () => {
     activeTimers.clear();
+    roomResetGenerations.clear();
 };
 
 export const updateAuctionTimer = (endsAt, roomName = 'tournament:season1', tournamentId = null, options = {}) => {
+    const currentGen = getRoomResetGeneration(roomName);
+    const incomingGen = options?.resetGeneration != null ? Number(options.resetGeneration) : currentGen;
+
+    // Ignore stale timer mutations generated before a committed season reset
+    if (incomingGen < currentGen) {
+        return false;
+    }
+    if (incomingGen > currentGen) {
+        roomResetGenerations.set(roomName, incomingGen);
+    }
+
     if (!endsAt) {
         activeTimers.delete(roomName);
-        return;
+        return true;
     }
     const kind =
         options?.kind === 'TRANSITION'
@@ -51,8 +78,10 @@ export const updateAuctionTimer = (endsAt, roomName = 'tournament:season1', tour
         endsAt: new Date(endsAt),
         isProcessing: false,
         tournamentId: tournamentId ? String(tournamentId) : null,
-        kind
+        kind,
+        resetGeneration: incomingGen
     });
+    return true;
 };
 
 export const processExpiredAuctionTimers = async (deps = {}) => {
@@ -63,6 +92,12 @@ export const processExpiredAuctionTimers = async (deps = {}) => {
 
     for (const [roomName, timerState] of activeTimers.entries()) {
         try {
+            const currentGen = getRoomResetGeneration(roomName);
+            const timerGen = Number(timerState.resetGeneration || 0);
+            if (timerGen < currentGen) {
+                activeTimers.delete(roomName);
+                continue;
+            }
             if (timerState.endsAt && !timerState.isProcessing && now >= timerState.endsAt) {
                 const timerKind = timerState.kind || 'BIDDING';
                 console.log(`[Timer:${roomName}] Expired (${timerKind}), processing...`);
@@ -72,17 +107,17 @@ export const processExpiredAuctionTimers = async (deps = {}) => {
                     if (!advanceFn) {
                         advanceFn = (await import('./services/auctionSetService.js')).advanceSetAfterTransition;
                     }
-                    await advanceFn(true, timerState.tournamentId, roomName);
+                    await advanceFn(true, timerState.tournamentId, roomName, { expectedResetGeneration: timerGen });
                 } else if (timerKind === 'RTM_DECISION') {
                     if (!resolveRtmFn) {
                         resolveRtmFn = (await import('./services/rtmService.js')).resolveExpiredRtmDecision;
                     }
-                    await resolveRtmFn(true, timerState.tournamentId, roomName);
+                    await resolveRtmFn(true, timerState.tournamentId, roomName, { expectedResetGeneration: timerGen });
                 } else {
                     if (!resolveFn) {
                         resolveFn = (await import('./controllers/auctionController.js')).resolveAuctionTurn;
                     }
-                    await resolveFn(true, timerState.tournamentId, roomName);
+                    await resolveFn(true, timerState.tournamentId, roomName, { expectedResetGeneration: timerGen });
                 }
             }
         } catch (err) {

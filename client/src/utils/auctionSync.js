@@ -20,10 +20,26 @@ export function applyAuctionStatePatch(prev, nextState) {
 
     const prevPlayerId = prev.currentPlayer?._id ? String(prev.currentPlayer._id) : null;
     const nextPlayerId = nextState.currentPlayer?._id ? String(nextState.currentPlayer._id) : null;
+    const prevResetGen = Number(prev.resetGeneration || 0);
+    const nextResetGen = nextState.resetGeneration != null ? Number(nextState.resetGeneration) : prevResetGen;
     const prevRound = Number(prev.roundVersion || 0);
     const nextRound = Number(nextState.roundVersion || 0);
     const prevVersion = Number(prev.bidVersion || 0);
     const nextVersion = Number(nextState.bidVersion || 0);
+
+    // Reject stale full-state snapshots from before a committed season reset
+    if (nextResetGen < prevResetGen) {
+        return prev;
+    }
+
+    // Always accept authoritative state from a newer reset generation even though roundVersion resets to 0
+    if (nextResetGen > prevResetGen) {
+        return {
+            ...nextState,
+            resetGeneration: nextResetGen,
+            timerEndsAt: nextState.status === 'ACTIVE' || nextState.status === 'PAUSED' ? (nextState.timerEndsAt ?? null) : null
+        };
+    }
 
     // Reject stale full-state snapshots from an earlier auction round or timer reset
     if (nextRound < prevRound) {
@@ -94,6 +110,15 @@ export function applyIncrementalBidUpdate(prev, bidUpdate) {
         recordServerTimeHint(bidUpdate.serverTime);
     }
     if (!prev || typeof prev !== 'object') {
+        return { nextState: prev, applied: false, needsFullSync: true };
+    }
+
+    const prevResetGen = Number(prev.resetGeneration || 0);
+    const nextResetGen = bidUpdate.resetGeneration != null ? Number(bidUpdate.resetGeneration) : prevResetGen;
+    if (nextResetGen < prevResetGen) {
+        return { nextState: prev, applied: false, needsFullSync: false };
+    }
+    if (nextResetGen > prevResetGen) {
         return { nextState: prev, applied: false, needsFullSync: true };
     }
 

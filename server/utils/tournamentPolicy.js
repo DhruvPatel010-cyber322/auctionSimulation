@@ -86,6 +86,13 @@ export function assertTournamentWritable(seasonOrTournament, operation, options 
     const seasonNum = Number(seasonOrTournament.seasonNumber ?? seasonOrTournament.season ?? 1);
     const status = seasonOrTournament.status || TOURNAMENT_STATUSES.OPEN;
 
+    if (operation !== TOURNAMENT_OPERATIONS.READ && seasonOrTournament.resetInProgress) {
+        throw new TournamentPolicyError(
+            'A season reset is currently in progress. Please wait until it finishes.',
+            409
+        );
+    }
+
     if (
         operation === TOURNAMENT_OPERATIONS.DELETE_TOURNAMENT &&
         (seasonOrTournament.isDefaultLegacy || seasonOrTournament.usesLegacyCollections)

@@ -5,7 +5,7 @@ import {
     submitRtmCounter,
     submitRtmFormerFinalDecision
 } from '../services/api';
-import { computeRemainingSeconds, getServerNowMs, recordServerTimeHint } from '../utils/clockSync';
+import { computeRemainingMs, getServerNowMs, recordServerTimeHint } from '../utils/clockSync';
 import TeamLogo from './TeamLogo';
 import { cn } from '../lib/utils';
 
@@ -22,23 +22,19 @@ const STAGE_META = {
     AWAITING_FORMER_FINAL_DECISION: { step: 3, short: 'Stage 3/3 · Final Match' }
 };
 
-function getCalibratedSecondsLeft(decisionEndsAt, fallbackDuration = 30) {
-    if (!decisionEndsAt) return Number(fallbackDuration || 30);
-    return computeRemainingSeconds(decisionEndsAt);
-}
-
 const RtmCountdownBadge = React.memo(({ decisionEndsAt, phase, fallbackDuration = 30, onExpired }) => {
-    const [secondsLeft, setSecondsLeft] = useState(() =>
-        getCalibratedSecondsLeft(decisionEndsAt, fallbackDuration)
+    const totalMs = Math.max(1000, Number(fallbackDuration || 30) * 1000);
+    const [remainingMs, setRemainingMs] = useState(() =>
+        decisionEndsAt ? computeRemainingMs(decisionEndsAt) : totalMs
     );
 
     useEffect(() => {
         if (!decisionEndsAt) return;
         const tick = () => {
-            const next = getCalibratedSecondsLeft(decisionEndsAt, fallbackDuration);
-            setSecondsLeft(next);
-            if (next <= 0 && onExpired) onExpired();
-            return next;
+            const nextMs = computeRemainingMs(decisionEndsAt);
+            setRemainingMs(nextMs);
+            if (nextMs <= 0 && onExpired) onExpired();
+            return nextMs;
         };
         const t0 = setTimeout(tick, 0);
         const interval = setInterval(() => {
@@ -50,19 +46,35 @@ const RtmCountdownBadge = React.memo(({ decisionEndsAt, phase, fallbackDuration 
         };
     }, [decisionEndsAt, phase, fallbackDuration, onExpired]);
 
-    const isLow = secondsLeft <= 8;
+    const secondsLeft = remainingMs <= 0 ? 0 : Math.ceil(remainingMs / 1000);
+    const pct = Math.max(0, Math.min(100, (remainingMs / totalMs) * 100));
+    const isCritical = secondsLeft <= 5 || pct <= 20;
+    const isWarning = !isCritical && (secondsLeft <= 10 || pct <= 45);
 
     return (
         <div
             className={cn(
-                'inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border text-xs font-black tabular-nums shrink-0',
-                isLow
-                    ? 'bg-red-600 border-red-600 text-white animate-pulse'
-                    : 'bg-amber-100 border-amber-300 text-amber-900'
+                'inline-flex flex-col items-stretch gap-1 px-2.5 py-1.5 rounded-xl border min-w-[58px] shrink-0',
+                isCritical
+                    ? 'bg-red-600 border-red-600 text-white'
+                    : isWarning
+                    ? 'bg-amber-100 border-amber-300 text-amber-900'
+                    : 'bg-emerald-50 border-emerald-200 text-emerald-800'
             )}
         >
-            <Clock size={13} />
-            <span>{secondsLeft}s</span>
+            <div className="flex items-center justify-center gap-1 text-xs font-black tabular-nums leading-none">
+                <Clock size={12} />
+                <span>{secondsLeft}s</span>
+            </div>
+            <div className={cn('h-1 w-full rounded-full overflow-hidden', isCritical ? 'bg-red-400/50' : 'bg-black/10')}>
+                <div
+                    className={cn(
+                        'h-full rounded-full transition-[width] duration-150 ease-linear',
+                        isCritical ? 'bg-white' : isWarning ? 'bg-amber-500' : 'bg-emerald-500'
+                    )}
+                    style={{ width: `${pct}%` }}
+                />
+            </div>
         </div>
     );
 });

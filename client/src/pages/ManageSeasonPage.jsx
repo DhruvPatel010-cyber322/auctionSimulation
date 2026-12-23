@@ -28,6 +28,7 @@ import EmptyState from '../components/admin/EmptyState';
 import LoadingState from '../components/admin/LoadingState';
 import AdminRetentionPanel from '../components/AdminRetentionPanel';
 import SeasonPlayerPoolPanel from '../components/admin/SeasonPlayerPoolPanel';
+import SeasonResetDangerZone from '../components/admin/SeasonResetDangerZone';
 import EditTournamentModal from '../components/EditTournamentModal';
 import {
     SEASON_PHASE_META,
@@ -142,12 +143,14 @@ const ManageSeasonPage = () => {
         socket.on('season:ended', handleScopedRefresh);
         socket.on('season:updated', handleScopedRefresh);
         socket.on('season:announcement', handleScopedRefresh);
+        socket.on('season:reset', handleScopedRefresh);
 
         return () => {
             socket.off('season:phase_changed', handleScopedRefresh);
             socket.off('season:ended', handleScopedRefresh);
             socket.off('season:updated', handleScopedRefresh);
             socket.off('season:announcement', handleScopedRefresh);
+            socket.off('season:reset', handleScopedRefresh);
         };
     }, [socket, seasonId, loadWorkspace]);
 
@@ -551,6 +554,20 @@ const ManageSeasonPage = () => {
                             )}
                         </div>
                     </div>
+
+                    <SeasonResetDangerZone
+                        seasonId={seasonId}
+                        season={tournament}
+                        onSeasonUpdated={async () => {
+                            await loadWorkspace();
+                            await refreshContext(true);
+                        }}
+                        onResetComplete={async (res) => {
+                            setActionSuccess(res?.message || 'Season reset complete.');
+                            await loadWorkspace();
+                            await refreshContext(true);
+                        }}
+                    />
                 </div>
             )}
 
@@ -683,6 +700,20 @@ const ManageSeasonPage = () => {
                             )}
                         </div>
                     </div>
+
+                    <SeasonResetDangerZone
+                        seasonId={seasonId}
+                        season={tournament}
+                        onSeasonUpdated={async () => {
+                            await loadWorkspace();
+                            await refreshContext(true);
+                        }}
+                        onResetComplete={async (res) => {
+                            setActionSuccess(res?.message || 'Season reset complete.');
+                            await loadWorkspace();
+                            await refreshContext(true);
+                        }}
+                    />
                 </div>
             )}
 
@@ -728,6 +759,20 @@ const ManageSeasonPage = () => {
                             )}
                         </div>
                     </div>
+
+                    <SeasonResetDangerZone
+                        seasonId={seasonId}
+                        season={tournament}
+                        onSeasonUpdated={async () => {
+                            await loadWorkspace();
+                            await refreshContext(true);
+                        }}
+                        onResetComplete={async (res) => {
+                            setActionSuccess(res?.message || 'Season reset complete.');
+                            await loadWorkspace();
+                            await refreshContext(true);
+                        }}
+                    />
                 </div>
             )}
 

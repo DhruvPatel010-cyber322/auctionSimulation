@@ -624,4 +624,28 @@ export const enterHistoricalSeason = async (seasonId) => {
     return response.data;
 };
 
+// --- ADMIN TEST-SEASON DESIGNATION & SAFE RESET API ---
+export const setAdminSeasonTestMode = async (seasonId, { enabled, confirmSeasonName = '', reason = '' }) => {
+    const response = await api.put(`/api/v2/auth/admin/seasons/${seasonId}/test-mode`, {
+        enabled: Boolean(enabled),
+        confirmSeasonName,
+        reason
+    });
+    return response.data;
+};
+
+export const getAdminSeasonResetPreview = async (seasonId) => {
+    const response = await api.get(`/api/v2/auth/admin/seasons/${seasonId}/reset-preview`);
+    return response.data;
+};
+
+export const resetAdminSeason = async (seasonId, { confirmSeasonName, explicitConfirm, reason = '' }) => {
+    const response = await api.post(`/api/v2/auth/admin/seasons/${seasonId}/reset`, {
+        confirmSeasonName,
+        explicitConfirm: Boolean(explicitConfirm),
+        reason
+    });
+    return response.data;
+};
+
 export default api;

@@ -73,6 +73,44 @@ const seasonSchema = new mongoose.Schema({
         type: Boolean,
         default: false
     },
+    // Explicit test-season designation & safe reset metadata (never inferred from name)
+    isTestSeason: {
+        type: Boolean,
+        default: false,
+        index: true
+    },
+    testDesignatedAt: {
+        type: Date,
+        default: null
+    },
+    testDesignatedBy: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'User',
+        default: null
+    },
+    resetGeneration: {
+        type: Number,
+        default: 0,
+        min: 0
+    },
+    resetInProgress: {
+        type: Boolean,
+        default: false
+    },
+    lastResetAt: {
+        type: Date,
+        default: null
+    },
+    lastResetBy: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'User',
+        default: null
+    },
+    resetCount: {
+        type: Number,
+        default: 0,
+        min: 0
+    },
     // Sibling edition chain STRICTLY within the same parent tournamentId
     previousSeasonId: {
         type: mongoose.Schema.Types.ObjectId,

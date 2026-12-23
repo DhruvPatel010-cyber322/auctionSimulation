@@ -37,6 +37,15 @@ import {
     getSeasonEntryStatusForUser,
     recordSeasonEndedPromptAction
 } from '../services/seasonManagementService.js';
+import {
+    SeasonResetError,
+    updateSeasonTestDesignation,
+    getSeasonResetPreview,
+    executeSeasonReset
+} from '../services/seasonResetService.js';
+import { buildAuctionPayload } from '../services/auctionSetService.js';
+import SeasonTeam from '../models/SeasonTeam.js';
+import { getSeasonContext } from '../utils/seasonContext.js';
 import { detectAutomaticIplMatchStatus, resolveStoredSeasonPhase } from '../services/seasonMatchStatusService.js';
 import { respondWithDomainError, sendErrorResponse } from '../utils/errorResponse.js';
 
@@ -58,6 +67,7 @@ function handleSeasonError(res, err, fallbackMessage) {
         logLabel: '[SeasonManagement Error]',
         domainErrorClasses: [
             SeasonManagementError,
+            SeasonResetError,
             SeasonContextError,
             TournamentPolicyError,
             SeasonSeederError
@@ -316,6 +326,93 @@ router.post(['/admin/seasons/:id/end-season', '/admin/tournaments/:id/end-season
         });
     } catch (err) {
         handleSeasonError(res, err, 'Failed to end season');
+    }
+});
+
+// ── Admin Test-Season Designation & Safe Reset Routes ─────────────────────────
+
+router.put('/admin/seasons/:id/test-mode', protect, requireAdmin, async (req, res) => {
+    try {
+        const { enabled, confirmSeasonName, reason } = req.body || {};
+        const result = await updateSeasonTestDesignation(req.params.id, enabled, req.user, {
+            confirmSeasonName,
+            reason
+        });
+        res.json({
+            success: true,
+            message: result.isTestSeason
+                ? 'Season explicitly designated as a resettable TEST season.'
+                : 'TEST season designation removed. Reset is now locked.',
+            isTestSeason: result.isTestSeason,
+            season: result.season
+        });
+    } catch (err) {
+        handleSeasonError(res, err, 'Failed to update test-season designation');
+    }
+});
+
+router.get('/admin/seasons/:id/reset-preview', protect, requireAdmin, async (req, res) => {
+    try {
+        const preview = await getSeasonResetPreview(req.params.id, req.user);
+        res.json({ success: true, ...preview });
+    } catch (err) {
+        handleSeasonError(res, err, 'Failed to load season reset preview');
+    }
+});
+
+router.post('/admin/seasons/:id/reset', protect, requireAdmin, async (req, res) => {
+    try {
+        const { confirmSeasonName, explicitConfirm, reason } = req.body || {};
+        const result = await executeSeasonReset(req.params.id, req.user, {
+            confirmSeasonName,
+            explicitConfirm,
+            reason
+        });
+        const s = result.season;
+
+        const resetPayload = {
+            seasonId: String(s._id),
+            tournamentId: s.tournamentId ? String(s.tournamentId) : null,
+            seasonNumber: Number(s.seasonNumber || 1),
+            seasonName: s.seasonName || `Season ${s.seasonNumber || 1}`,
+            resetGeneration: result.resetGeneration,
+            resetAt: result.resetAt,
+            seasonPhase: s.seasonPhase,
+            status: s.status,
+            serverTime: Date.now()
+        };
+
+        emitSeasonScopedEvent(req, s._id, 'season:reset', resetPayload);
+        emitSeasonScopedEvent(req, s._id, 'season:phase_changed', {
+            ...resetPayload,
+            toPhase: s.seasonPhase,
+            toStatus: s.status
+        });
+        emitSeasonScopedEvent(req, s._id, 'trading:status', {
+            seasonId: String(s._id),
+            tournamentId: s.tournamentId ? String(s.tournamentId) : null,
+            isTradingOpen: false
+        });
+
+        try {
+            const ctx = await getSeasonContext(s._id);
+            const teams = await SeasonTeam.find({ seasonId: s._id }).lean();
+            const freshAuctionPayload = await buildAuctionPayload(result.auctionState, teams, ctx);
+            emitSeasonScopedEvent(req, s._id, 'auction:sync', freshAuctionPayload);
+        } catch {
+            // Clients still clear state and request sync upon receiving season:reset
+        }
+
+        res.json({
+            success: true,
+            message: `${s.seasonName || `Season ${s.seasonNumber || 1}`} reset to initial playable state (Reset #${result.resetGeneration}).`,
+            resetGeneration: result.resetGeneration,
+            affectedCounts: result.affectedCounts,
+            resetAt: result.resetAt,
+            season: s
+        });
+    } catch (err) {
+        handleSeasonError(res, err, 'Failed to reset season');
     }
 });
 
