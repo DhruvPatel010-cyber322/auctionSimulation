@@ -3,6 +3,7 @@ import { Clock, Gavel, Globe, User, CheckCircle2, Layers } from 'lucide-react';
 import StatusBadge from './StatusBadge';
 import PreviousFantasyTeamCard from '../PreviousFantasyTeamCard';
 import { toCr } from '../../utils/formatCurrency';
+import { computeRemainingSeconds } from '../../utils/clockSync';
 import { cn } from '../../lib/utils';
 
 function computeTransitionSecondsLeft(setState = {}, fallbackTransitionTimer = 0) {
@@ -10,7 +11,7 @@ function computeTransitionSecondsLeft(setState = {}, fallbackTransitionTimer = 0
         return Math.max(0, Math.ceil(Number(setState.remainingTransitionTime) / 1000));
     }
     if (setState.status === 'TRANSITION' && setState.transitionEndsAt) {
-        return Math.max(0, Math.ceil((new Date(setState.transitionEndsAt) - Date.now()) / 1000));
+        return computeRemainingSeconds(setState.transitionEndsAt);
     }
     return fallbackTransitionTimer;
 }
@@ -55,7 +56,7 @@ const AdminTimerBadge = React.memo(({ auctionState, fallbackTimer = 0, fallbackT
 
     const [bidSeconds, setBidSeconds] = useState(() => {
         if (auctionState?.timerEndsAt && status === 'ACTIVE') {
-            return Math.max(0, Math.ceil((new Date(auctionState.timerEndsAt) - Date.now()) / 1000));
+            return computeRemainingSeconds(auctionState.timerEndsAt);
         }
         if (status === 'PAUSED' && auctionState?.remainingTime != null) {
             return Math.max(0, Math.ceil(Number(auctionState.remainingTime) / 1000));
@@ -74,9 +75,9 @@ const AdminTimerBadge = React.memo(({ auctionState, fallbackTimer = 0, fallbackT
             const id = setTimeout(() => setBidSeconds(nextVal), 0);
             return () => clearTimeout(id);
         }
-        const update = () => setBidSeconds(Math.max(0, Math.ceil((new Date(auctionState.timerEndsAt) - Date.now()) / 1000)));
+        const update = () => setBidSeconds(computeRemainingSeconds(auctionState.timerEndsAt));
         const initId = setTimeout(update, 0);
-        const interval = setInterval(update, 200);
+        const interval = setInterval(update, 150);
         return () => {
             clearTimeout(initId);
             clearInterval(interval);
@@ -157,9 +158,9 @@ const AuctionPlayerPanel = ({
     const pct = totalSet > 0 ? Math.min(100, Math.round((processedSet / totalSet) * 100)) : 0;
 
     return (
-        <div className="bg-white border border-[#E2E8F0] rounded-lg p-6 space-y-5">
+        <div className="bg-white border border-[#E2E8F0] rounded-lg p-3.5 sm:p-5 space-y-3">
             {/* Stage Status & Prominent Timer */}
-            <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#E2E8F0]">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E2E8F0]">
                 <div className="flex items-center gap-2.5 flex-wrap">
                     <StatusBadge label={status} variant={statusVariant} pulse={isActive} />
                     <StatusBadge
@@ -267,29 +268,29 @@ const AuctionPlayerPanel = ({
 
             {/* Current Player Showcase */}
             {currentPlayer ? (
-                <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-center">
-                    <div className="md:col-span-4 flex justify-center">
+                <div className="flex flex-col sm:flex-row gap-3.5 sm:gap-5 items-center sm:items-start">
+                    <div className="flex justify-center shrink-0">
                         {currentPlayer.image ? (
                             <img
                                 src={currentPlayer.image}
                                 alt={currentPlayer.name}
-                                className="w-36 h-36 rounded-xl object-cover bg-[#F8FAFC] border border-[#E2E8F0]"
+                                className="w-24 h-24 sm:w-28 sm:h-28 rounded-xl object-cover bg-[#F8FAFC] border border-[#E2E8F0]"
                             />
                         ) : (
-                            <div className="w-36 h-36 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] flex items-center justify-center text-[#94A3B8]">
-                                <User size={42} />
+                            <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] flex items-center justify-center text-[#94A3B8]">
+                                <User size={34} />
                             </div>
                         )}
                     </div>
 
-                    <div className="md:col-span-8 space-y-4">
+                    <div className="flex-1 min-w-0 w-full space-y-2.5 text-center sm:text-left">
                         <div>
-                            <h3 className="text-2xl font-semibold text-[#111827] tracking-tight">
+                            <h3 className="text-lg sm:text-xl font-semibold text-[#111827] tracking-tight truncate">
                                 {currentPlayer.name}
                             </h3>
-                            <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-[#64748B]">
+                            <div className="mt-1 flex flex-wrap items-center justify-center sm:justify-start gap-1.5 text-xs text-[#64748B]">
                                 <StatusBadge label={currentPlayer.role || 'Player'} variant="blue" />
-                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#F8FAFC] border border-[#E2E8F0] text-xs text-[#111827]">
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#F8FAFC] border border-[#E2E8F0] text-[11px] text-[#111827]">
                                     <Globe size={11} className="text-[#64748B]" />
                                     {currentPlayer.country || 'Unknown'}
                                 </span>
@@ -299,28 +300,28 @@ const AuctionPlayerPanel = ({
                             </div>
                         </div>
 
-                        <div className="grid grid-cols-3 gap-3">
-                            <div className="p-3 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0]">
-                                <p className="text-[11px] font-medium text-[#64748B]">Base Price</p>
-                                <p className="text-sm font-semibold text-[#111827] tabular-nums mt-0.5">
+                        <div className="grid grid-cols-3 gap-2">
+                            <div className="p-2 sm:p-2.5 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0]">
+                                <p className="text-[10px] font-medium text-[#64748B]">Base</p>
+                                <p className="text-xs sm:text-sm font-semibold text-[#111827] tabular-nums mt-0.5">
                                     ₹{toCr(currentPlayer.basePrice ?? 0)} Cr
                                 </p>
                             </div>
-                            <div className="p-3 rounded-lg bg-emerald-50/70 border border-emerald-200">
-                                <p className="text-[11px] font-medium text-[#059669]">Current Bid</p>
-                                <p className="text-lg font-semibold text-[#059669] tabular-nums mt-0.5">
+                            <div className="p-2 sm:p-2.5 rounded-lg bg-emerald-50/70 border border-emerald-200">
+                                <p className="text-[10px] font-medium text-[#059669]">Current Bid</p>
+                                <p className="text-sm sm:text-base font-semibold text-[#059669] tabular-nums mt-0.5">
                                     ₹{toCr(currentBid)} Cr
                                 </p>
                             </div>
-                            <div className="p-3 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0]">
-                                <p className="text-[11px] font-medium text-[#64748B]">Highest Bidder</p>
-                                <p className="text-sm font-semibold text-[#111827] truncate mt-0.5">
+                            <div className="p-2 sm:p-2.5 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] min-w-0">
+                                <p className="text-[10px] font-medium text-[#64748B]">Leader</p>
+                                <p className="text-xs sm:text-sm font-semibold text-[#111827] truncate mt-0.5">
                                     {highestBidder?.name || highestBidder?.id || 'No Bids'}
                                 </p>
                             </div>
                         </div>
 
-                        <PreviousFantasyTeamCard player={currentPlayer} />
+                        <PreviousFantasyTeamCard player={currentPlayer} compact />
                     </div>
                 </div>
             ) : (

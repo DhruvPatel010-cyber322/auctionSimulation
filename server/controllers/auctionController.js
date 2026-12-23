@@ -453,7 +453,7 @@ export const placeBid = async (req, res) => {
         const { AuctionState, Player, Team } = ctx.models;
         const normalizedTeamId = teamCode.toUpperCase();
 
-        // Parallelize independent team + live auction state reads (minimal projection + lean when supported)
+        // Parallelize independent team, live auction state, and authoritative squad/overseas count reads
         let teamQuery = Team.findOne({ ...ctx.scopeFilter, code: normalizedTeamId });
         if (teamQuery && typeof teamQuery.select === 'function') {
             teamQuery = teamQuery.select('code name logo remainingPurse squadSize overseasCount');
@@ -475,7 +475,11 @@ export const placeBid = async (req, res) => {
             stateQuery = stateQuery.lean();
         }
 
-        const [team, loadedState] = await Promise.all([teamQuery, stateQuery]);
+        const [team, loadedState, preloadedTeamCounts] = await Promise.all([
+            teamQuery,
+            stateQuery,
+            resolveAuthoritativeTeamCounts(ctx, Player, { code: normalizedTeamId })
+        ]);
         if (!team) {
             return res.status(404).json({ message: 'Team not found' });
         }
@@ -555,7 +559,7 @@ export const placeBid = async (req, res) => {
         const limits = resolveAcquisitionConfig(ctx, state);
         const player = hydrateSeasonPlayer(rawPlayer);
         const isOverseas = resolveAuthoritativePlayerOverseas(ctx, rawPlayer, player);
-        const teamCounts = await resolveAuthoritativeTeamCounts(ctx, Player, team);
+        const teamCounts = preloadedTeamCounts || (await resolveAuthoritativeTeamCounts(ctx, Player, team));
 
         if (teamCounts.squadSize >= limits.maxSquadSize) {
             return res.status(400).json({ message: `Maximum squad size of ${limits.maxSquadSize} reached` });
@@ -610,7 +614,8 @@ export const placeBid = async (req, res) => {
                 $push: {
                     bidHistory: {
                         $each: [{ team: team.code, amount: newBidAmount, timestamp: bidTimestamp }],
-                        $position: 0
+                        $position: 0,
+                        $slice: 100
                     }
                 }
             },
@@ -679,7 +684,8 @@ export const placeBid = async (req, res) => {
             bidVersion,
             roundVersion,
             highestBidder: highestBidderObj,
-            timerEndsAt: atomicUpdate.timerEndsAt || nextTimerEndsAt
+            timerEndsAt: atomicUpdate.timerEndsAt || nextTimerEndsAt,
+            serverTime: Date.now()
         });
     } catch (error) {
         handleControllerError(res, error);
@@ -868,6 +874,7 @@ export const resolveAuctionTurn = async (
             if (io) {
                 io.to(roomName).emit('playerSold', {
                     seasonId: ctx.seasonId ? String(ctx.seasonId) : null,
+                    serverTime: Date.now(),
                     player,
                     soldTo: { id: teamCode, name: teamDoc.name, logo: teamDoc.logo },
                     price: amount,
@@ -933,6 +940,7 @@ export const resolveAuctionTurn = async (
             if (io) {
                 io.to(roomName).emit('playerSold', {
                     seasonId: ctx.seasonId ? String(ctx.seasonId) : null,
+                    serverTime: Date.now(),
                     player,
                     soldTo: null
                 });

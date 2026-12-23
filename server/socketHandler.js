@@ -101,7 +101,7 @@ export const startAuctionCheckLoop = ({ restart = false } = {}) => {
 
     timerInterval = setInterval(async () => {
         await processExpiredAuctionTimers();
-    }, 1000);
+    }, 250);
 };
 
 export const stopAuctionCheckLoop = () => {
@@ -256,6 +256,18 @@ export const setupSocket = (io) => {
         } catch (err) {
             console.error(err);
         }
+
+        socket.on('auction:time_sync', (payload, ack) => {
+            const reply = {
+                clientSentAt: payload?.clientSentAt ?? null,
+                serverTime: Date.now()
+            };
+            if (typeof ack === 'function') {
+                ack(reply);
+            } else {
+                socket.emit('auction:time_sync_reply', reply);
+            }
+        });
 
         socket.on('auction:request_sync', async (requestedSeasonId = null) => {
             try {

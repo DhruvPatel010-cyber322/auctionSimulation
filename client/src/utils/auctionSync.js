@@ -1,10 +1,21 @@
 /**
  * Pure state-merging helpers for real-time auction synchronization.
- * Guards against out-of-order bid updates, timer resets, re-nominations, and stale full-state snapshots.
+ * Guards against out-of-order bid updates, timer resets, re-nominations, stale RTM events,
+ * and stale full-state snapshots.
  */
+import { recordServerTimeHint } from './clockSync.js';
+
+function getDeadlineMs(val) {
+    if (!val) return 0;
+    const ms = val instanceof Date ? val.getTime() : new Date(val).getTime();
+    return Number.isFinite(ms) ? ms : 0;
+}
 
 export function applyAuctionStatePatch(prev, nextState) {
     if (!nextState || typeof nextState !== 'object') return prev;
+    if (nextState.serverTime != null) {
+        recordServerTimeHint(nextState.serverTime);
+    }
     if (!prev || typeof prev !== 'object') return nextState;
 
     const prevPlayerId = prev.currentPlayer?._id ? String(prev.currentPlayer._id) : null;
@@ -42,15 +53,45 @@ export function applyAuctionStatePatch(prev, nextState) {
         };
     }
 
+    // Also guard same-round same-version active timer from being pushed backwards by a delayed snapshot
+    const isFinalized = nextState.status === 'SOLD' || nextState.status === 'UNSOLD' || nextState.status === 'WAITING';
+    const nextTimerEndsAt = isFinalized
+        ? null
+        : nextState.timerEndsAt !== undefined
+        ? nextState.timerEndsAt
+        : prev.timerEndsAt;
+
+    if (
+        !isFinalized &&
+        nextRound === prevRound &&
+        prev.status === 'ACTIVE' &&
+        nextState.status === 'ACTIVE' &&
+        prevPlayerId === nextPlayerId &&
+        nextVersion === prevVersion &&
+        prev.timerEndsAt &&
+        nextState.timerEndsAt &&
+        getDeadlineMs(nextState.timerEndsAt) < getDeadlineMs(prev.timerEndsAt)
+    ) {
+        return {
+            ...prev,
+            ...nextState,
+            timerEndsAt: prev.timerEndsAt
+        };
+    }
+
     return {
         ...prev,
-        ...nextState
+        ...nextState,
+        timerEndsAt: nextTimerEndsAt
     };
 }
 
 export function applyIncrementalBidUpdate(prev, bidUpdate) {
     if (!bidUpdate || typeof bidUpdate !== 'object') {
         return { nextState: prev, applied: false, needsFullSync: false };
+    }
+    if (bidUpdate.serverTime != null) {
+        recordServerTimeHint(bidUpdate.serverTime);
     }
     if (!prev || typeof prev !== 'object') {
         return { nextState: prev, applied: false, needsFullSync: true };
@@ -74,6 +115,13 @@ export function applyIncrementalBidUpdate(prev, bidUpdate) {
         }
     }
 
+    // Do not resurrect an active bid on a round that already finalized locally (SOLD/UNSOLD)
+    if ((prev.status === 'SOLD' || prev.status === 'UNSOLD') && bidUpdate.status === 'ACTIVE') {
+        if (incomingRound === null || currentRound === null || incomingRound <= currentRound) {
+            return { nextState: prev, applied: false, needsFullSync: false };
+        }
+    }
+
     const currentVersion = Number(prev.bidVersion || 0);
     const incomingVersion = Number(bidUpdate.bidVersion || 0);
 
@@ -90,7 +138,7 @@ export function applyIncrementalBidUpdate(prev, bidUpdate) {
             prevHistory.length > 0 &&
             prevHistory[0]?.team === nextEntry.team &&
             Number(prevHistory[0]?.amount) === Number(nextEntry.amount);
-        nextHistory = isDuplicateTop ? prevHistory : [nextEntry, ...prevHistory];
+        nextHistory = isDuplicateTop ? prevHistory : [nextEntry, ...prevHistory.slice(0, 99)];
     }
 
     return {

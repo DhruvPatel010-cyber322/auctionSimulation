@@ -760,7 +760,8 @@ export async function advanceSetAfterTransition(
                 currentPlayer: payload.currentPlayer,
                 currentBid: fullState.currentBid,
                 bidDuration: limits.bidDuration,
-                timerEndsAt: bidDeadline
+                timerEndsAt: bidDeadline,
+                serverTime: Date.now()
             });
             io.to(roomName).emit('auction:state', payload);
         }

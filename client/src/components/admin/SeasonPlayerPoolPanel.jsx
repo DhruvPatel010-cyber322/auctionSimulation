@@ -469,7 +469,7 @@ const SeasonPlayerPoolPanel = ({ seasonId, onPoolChanged }) => {
                     role="dialog"
                     aria-modal="true"
                 >
-                    <div className="bg-white border border-[#E2E8F0] rounded-xl max-w-4xl w-full p-6 shadow-xl space-y-4 max-h-[88vh] flex flex-col">
+                    <div className="bg-white border border-[#E2E8F0] rounded-xl max-w-4xl w-full p-4 sm:p-6 shadow-xl space-y-4 max-h-[88dvh] flex flex-col">
                         <div className="flex items-start justify-between gap-3 shrink-0 pb-3 border-b border-[#E2E8F0]">
                             <div>
                                 <h3 className="text-base font-semibold text-[#111827]">Add Players from Global Master</h3>
@@ -629,7 +629,7 @@ const SeasonPlayerPoolPanel = ({ seasonId, onPoolChanged }) => {
                 >
                     <form
                         onSubmit={handleSaveSettingsModal}
-                        className="bg-white border border-[#E2E8F0] rounded-xl max-w-md w-full p-6 shadow-xl space-y-4"
+                        className="bg-white border border-[#E2E8F0] rounded-xl max-w-md w-full max-h-[90dvh] overflow-y-auto p-4 sm:p-6 shadow-xl space-y-4"
                     >
                         <div className="flex items-start justify-between gap-2 pb-3 border-b border-[#E2E8F0]">
                             <div>

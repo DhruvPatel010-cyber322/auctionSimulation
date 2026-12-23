@@ -67,7 +67,7 @@ const AdminHeader = ({ onOpenMobileNav }) => {
     };
 
     return (
-        <header className="h-16 bg-white border-b border-[#E2E8F0] px-4 sm:px-6 flex items-center justify-between gap-4 sticky top-0 z-20">
+        <header className="h-14 sm:h-16 bg-white border-b border-[#E2E8F0] px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-4 sticky top-0 z-20 pt-safe">
             <div className="flex items-center gap-3 min-w-0">
                 <button
                     type="button"

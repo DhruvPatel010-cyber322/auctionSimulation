@@ -105,7 +105,7 @@ const AuctionControlPanel = ({
         (selectedSetObj?.availableCount || 0) > 0;
 
     return (
-        <div className="bg-white border border-[#E2E8F0] rounded-lg p-5 space-y-5">
+        <div className="bg-white border border-[#E2E8F0] rounded-lg p-4 space-y-3.5">
             <div className="flex items-center justify-between">
                 <h3 className="text-sm font-semibold text-[#111827]">Auction Controls</h3>
                 {pendingModeSwitch && (

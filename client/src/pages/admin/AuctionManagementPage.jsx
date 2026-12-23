@@ -39,11 +39,12 @@ import AuctionControlPanel from '../../components/admin/AuctionControlPanel';
 import TeamPurseTable from '../../components/admin/TeamPurseTable';
 import RtmAuctionPanel from '../../components/RtmAuctionPanel';
 import { applyAuctionStatePatch, applyIncrementalBidUpdate } from '../../utils/auctionSync';
+import { recordServerTimeHint } from '../../utils/clockSync';
 import { toCr } from '../../utils/formatCurrency';
 
 const AuctionManagementPage = () => {
     const { selectedSeason, selectedSeasonId } = useAdminContext();
-    const { socket, isConnected } = useSocket();
+    const { socket, isConnected, syncClock } = useSocket();
 
     const [auctionState, setAuctionState] = useState(null);
     const [players, setPlayers] = useState([]);
@@ -105,6 +106,7 @@ const AuctionManagementPage = () => {
                 getPlayers({}, selectedSeasonId),
                 getAdminSeasonDetail(selectedSeasonId)
             ]);
+            if (statusRes?.serverTime) recordServerTimeHint(statusRes.serverTime);
             setAuctionState(statusRes);
             setPlayers(Array.isArray(playersRes) ? playersRes : []);
             const sDoc = detailRes?.season || detailRes?.tournament || null;
@@ -141,10 +143,25 @@ const AuctionManagementPage = () => {
 
         const joinRoomAndSync = () => {
             socket.emit('season:join_admin_room', selectedSeasonId);
+            socket.emit('auction:request_sync', selectedSeasonId);
+            syncClock?.(2);
+        };
+
+        const handleVisibilityChange = () => {
+            if (document.visibilityState === 'visible') {
+                syncClock?.(2);
+                socket.emit('auction:request_sync', selectedSeasonId);
+            }
+        };
+
+        const handleOnline = () => {
+            syncClock?.(2);
+            socket.emit('auction:request_sync', selectedSeasonId);
         };
 
         const handleStatePayload = (data) => {
             if (data?.seasonId && String(data.seasonId) !== String(selectedSeasonId)) return;
+            if (data?.serverTime) recordServerTimeHint(data.serverTime);
             setAuctionState((prev) => applyAuctionStatePatch(prev, data));
             if ('rtmState' in (data || {})) {
                 const incomingRtm = data?.rtmState;
@@ -158,6 +175,7 @@ const AuctionManagementPage = () => {
 
         const handleBidUpdatePayload = (data) => {
             if (data?.seasonId && String(data.seasonId) !== String(selectedSeasonId)) return;
+            if (data?.serverTime) recordServerTimeHint(data.serverTime);
             let syncNeeded = false;
             setAuctionState((prev) => {
                 const res = applyIncrementalBidUpdate(prev, data);
@@ -171,16 +189,30 @@ const AuctionManagementPage = () => {
 
         const handleAuctionStart = (data) => {
             if (data?.seasonId && String(data.seasonId) !== String(selectedSeasonId)) return;
+            if (data?.serverTime) recordServerTimeHint(data.serverTime);
             appendEventLog('NOMINATED', `${data?.currentPlayer?.name || 'Player'} at ₹${toCr(data?.currentBid || 0)} Cr`);
         };
 
         const handleBidPlaced = (data) => {
             if (data?.seasonId && String(data.seasonId) !== String(selectedSeasonId)) return;
+            if (data?.serverTime) recordServerTimeHint(data.serverTime);
             appendEventLog('BID', `Bid placed: ₹${toCr(data?.amount || 0)} Cr`);
         };
 
         const handlePlayerSold = (data) => {
             if (data?.seasonId && String(data.seasonId) !== String(selectedSeasonId)) return;
+            if (data?.serverTime) recordServerTimeHint(data.serverTime);
+            setRtmState(null);
+            setAuctionState((prev) =>
+                prev
+                    ? {
+                          ...prev,
+                          status: data?.isSold ? 'SOLD' : 'UNSOLD',
+                          timerEndsAt: null,
+                          rtmState: { active: false, phase: 'NONE' }
+                      }
+                    : prev
+            );
             if (data?.isSold && data?.soldTo) {
                 appendEventLog('SOLD', `${data.player?.name || 'Player'} sold to ${data.soldTo.name || data.soldTo.id} for ₹${toCr(data.price)} Cr`);
             } else {
@@ -191,6 +223,7 @@ const AuctionManagementPage = () => {
 
         const handleRtmOpportunity = (data) => {
             if (data?.seasonId && String(data.seasonId) !== String(selectedSeasonId)) return;
+            if (data?.serverTime) recordServerTimeHint(data.serverTime);
             const incoming = data?.rtmState;
             if (!incoming?.active || completedRtmTxIdsRef.current.has(incoming?.txId)) return;
             setRtmState({ ...incoming, player: data?.player || incoming?.player });
@@ -199,6 +232,7 @@ const AuctionManagementPage = () => {
 
         const handleRtmTransition = (data) => {
             if (data?.seasonId && String(data.seasonId) !== String(selectedSeasonId)) return;
+            if (data?.serverTime) recordServerTimeHint(data.serverTime);
             const incoming = data?.rtmState;
             if (!incoming?.active || completedRtmTxIdsRef.current.has(incoming?.txId)) return;
             setRtmState((prev) => {
@@ -211,10 +245,19 @@ const AuctionManagementPage = () => {
 
         const handleRtmCompleted = (data) => {
             if (data?.seasonId && String(data.seasonId) !== String(selectedSeasonId)) return;
+            if (data?.serverTime) recordServerTimeHint(data.serverTime);
             const txId = data?.txId || data?.auctionState?.rtmState?.txId;
             if (txId) completedRtmTxIdsRef.current.add(txId);
             setRtmState(null);
-            setAuctionState((prev) => (prev ? { ...prev, rtmState: { active: false, phase: 'NONE', txId } } : prev));
+            setAuctionState((prev) =>
+                prev
+                    ? {
+                          ...prev,
+                          timerEndsAt: null,
+                          rtmState: { active: false, phase: 'NONE', txId }
+                      }
+                    : prev
+            );
             const outcomeMsg =
                 data?.outcome === 'RTM_TIMEOUT' || data?.timedOut
                     ? `RTM stage timed out — ${data?.player?.name || 'Player'} sold to ${data?.winningTeam?.id || 'winner'} at ₹${toCr(data?.finalPrice || 0)} Cr`
@@ -227,8 +270,12 @@ const AuctionManagementPage = () => {
 
         const handleRtmTimeout = (data) => {
             if (data?.seasonId && String(data.seasonId) !== String(selectedSeasonId)) return;
+            if (data?.serverTime) recordServerTimeHint(data.serverTime);
             if (data?.txId) completedRtmTxIdsRef.current.add(data.txId);
             setRtmState(null);
+            setAuctionState((prev) =>
+                prev ? { ...prev, timerEndsAt: null, rtmState: { active: false, phase: 'NONE', txId: data?.txId } } : prev
+            );
             appendEventLog('RTM_TIMEOUT', `RTM deadline expired for ${data?.player?.name || 'Player'}`);
         };
 
@@ -240,6 +287,8 @@ const AuctionManagementPage = () => {
 
         joinRoomAndSync();
         socket.on('connect', joinRoomAndSync);
+        document.addEventListener('visibilitychange', handleVisibilityChange);
+        window.addEventListener('online', handleOnline);
         socket.on('auction:sync', handleStatePayload);
         socket.on('auction:state', handleStatePayload);
         socket.on('auction:bid_update', handleBidUpdatePayload);
@@ -257,6 +306,8 @@ const AuctionManagementPage = () => {
 
         return () => {
             socket.off('connect', joinRoomAndSync);
+            document.removeEventListener('visibilitychange', handleVisibilityChange);
+            window.removeEventListener('online', handleOnline);
             socket.off('auction:sync', handleStatePayload);
             socket.off('auction:state', handleStatePayload);
             socket.off('auction:bid_update', handleBidUpdatePayload);
@@ -272,7 +323,7 @@ const AuctionManagementPage = () => {
             socket.off('rtm:timeout', handleRtmTimeout);
             socket.off('auction:set_completed', handleSetCompleted);
         };
-    }, [socket, selectedSeasonId, appendEventLog]);
+    }, [socket, selectedSeasonId, appendEventLog, syncClock]);
 
     const runAction = async (actionKey, fn, successText = '') => {
         if (submittingAction) return;
@@ -438,7 +489,7 @@ const AuctionManagementPage = () => {
     ];
 
     return (
-        <div className="space-y-6">
+        <div className="space-y-4">
             <PageHeader
                 title="Live Auction Console"
                 description={`Pool: ${playerCounts.available} available · ${playerCounts.sold} sold · ${playerCounts.unsold} unsold (${playerCounts.total} total)`}
@@ -452,9 +503,12 @@ const AuctionManagementPage = () => {
                 actions={
                     <button
                         type="button"
-                        onClick={loadAuctionWorkspace}
+                        onClick={() => {
+                            syncClock?.(2);
+                            loadAuctionWorkspace();
+                        }}
                         disabled={loading}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white hover:bg-[#F8FAFC] border border-[#E2E8F0] text-sm font-medium text-[#111827] disabled:opacity-50"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-[#F8FAFC] border border-[#E2E8F0] text-xs sm:text-sm font-medium text-[#111827] disabled:opacity-50"
                     >
                         <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
                         <span>Sync</span>
@@ -481,8 +535,8 @@ const AuctionManagementPage = () => {
             ) : (
                 <>
                     {/* Main Stage + Right Control Deck */}
-                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                        <div className="lg:col-span-8 space-y-5">
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                        <div className="lg:col-span-8 space-y-4 min-w-0">
                             <AuctionPlayerPanel
                                 auctionState={auctionState}
                                 currentPlayer={auctionState?.currentPlayer}
@@ -753,12 +807,12 @@ const AuctionManagementPage = () => {
             </DetailDrawer>
 
             {startSetConfigTarget && (
-                <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+                <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-end sm:items-center justify-center p-0 sm:p-4">
                     <form
                         onSubmit={handleConfirmConfigureStartSet}
-                        className="w-full max-w-md bg-white border border-[#E2E8F0] rounded-xl shadow-xl overflow-hidden"
+                        className="w-full max-w-md max-h-[90dvh] flex flex-col bg-white border border-[#E2E8F0] rounded-t-2xl sm:rounded-xl shadow-xl overflow-hidden pb-safe"
                     >
-                        <div className="px-5 py-4 border-b border-[#E2E8F0] flex items-center justify-between">
+                        <div className="px-4 sm:px-5 py-3.5 border-b border-[#E2E8F0] flex items-center justify-between shrink-0">
                             <div className="flex items-center gap-2">
                                 <SlidersHorizontal size={16} className="text-[#059669]" />
                                 <h3 className="text-sm font-semibold text-[#111827]">
@@ -774,7 +828,7 @@ const AuctionManagementPage = () => {
                             </button>
                         </div>
 
-                        <div className="p-5 space-y-4">
+                        <div className="p-4 sm:p-5 space-y-3.5 overflow-y-auto flex-1">
                             {startSetConfigTarget.setName && (
                                 <p className="text-xs text-[#64748B]">
                                     Starting <span className="font-semibold text-[#111827]">{startSetConfigTarget.setName}</span>

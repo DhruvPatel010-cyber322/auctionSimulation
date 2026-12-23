@@ -557,7 +557,7 @@ const TradeMonitorPage = () => {
                 <div className="fixed inset-0 z-50 bg-slate-900/45 flex items-center justify-center p-4">
                     <form
                         onSubmit={handleConfirmAdminCancel}
-                        className="bg-white border border-[#E2E8F0] rounded-xl max-w-md w-full p-6 space-y-4 shadow-xl"
+                        className="bg-white border border-[#E2E8F0] rounded-xl max-w-md w-full max-h-[90dvh] overflow-y-auto p-4 sm:p-6 space-y-4 shadow-xl"
                     >
                         <div className="flex items-center justify-between">
                             <h3 className="text-base font-semibold text-[#111827]">Cancel Pending Trade</h3>

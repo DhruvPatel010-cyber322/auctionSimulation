@@ -24,6 +24,7 @@ import TeamLogo from '../components/TeamLogo';
 import { decodeJwtPayload } from '../utils/jwt';
 import { extractApiError } from '../utils/errorHandling';
 import { applyAuctionStatePatch, applyIncrementalBidUpdate } from '../utils/auctionSync';
+import { computeRemainingSeconds, recordServerTimeHint } from '../utils/clockSync';
 
 function computeAuctionSeconds({ timerEndsAt, status, remainingTime, bidDuration, timer }) {
     if (!timerEndsAt || status !== 'ACTIVE') {
@@ -35,7 +36,7 @@ function computeAuctionSeconds({ timerEndsAt, status, remainingTime, bidDuration
         if (timer != null) return Math.max(0, Number(timer));
         return 30;
     }
-    return Math.max(0, Math.ceil((new Date(timerEndsAt) - Date.now()) / 1000));
+    return computeRemainingSeconds(timerEndsAt);
 }
 
 // Isolated countdown components avoid re-rendering bidHistory & recentSales on every timer tick
@@ -51,14 +52,14 @@ const AuctionTimerCard = React.memo(({ timerEndsAt, status, remainingTime, bidDu
             return () => clearTimeout(tid);
         }
         const updateRemaining = () => {
-            const diff = Math.max(0, Math.ceil((new Date(timerEndsAt) - Date.now()) / 1000));
+            const diff = computeRemainingSeconds(timerEndsAt);
             setDisplayTimer(diff);
             return diff;
         };
         const initId = setTimeout(updateRemaining, 0);
         const interval = setInterval(() => {
             if (updateRemaining() <= 0) clearInterval(interval);
-        }, 200);
+        }, 150);
         return () => {
             clearTimeout(initId);
             clearInterval(interval);
@@ -73,7 +74,7 @@ const AuctionTimerCard = React.memo(({ timerEndsAt, status, remainingTime, bidDu
         return (
             <div
                 className={cn(
-                    'flex items-center gap-1.5 px-3 py-1.5 rounded-xl border tabular-nums font-bold text-sm shrink-0',
+                    'flex items-center gap-1 px-2.5 py-2 rounded-xl border tabular-nums font-black text-sm shrink-0',
                     isUrgent
                         ? 'bg-red-600 border-red-600 text-white animate-pulse'
                         : isLow
@@ -90,7 +91,7 @@ const AuctionTimerCard = React.memo(({ timerEndsAt, status, remainingTime, bidDu
     return (
         <div
             className={cn(
-                'rounded-2xl p-6 flex flex-col items-center justify-center border transition-colors duration-300',
+                'rounded-2xl p-4 sm:p-5 flex flex-col items-center justify-center border transition-colors duration-200',
                 isLow
                     ? 'bg-red-50 border-red-200 text-red-600'
                     : 'bg-slate-900 border-slate-800 text-white'
@@ -98,20 +99,20 @@ const AuctionTimerCard = React.memo(({ timerEndsAt, status, remainingTime, bidDu
         >
             <h3
                 className={cn(
-                    'text-xs font-bold uppercase tracking-widest mb-2',
+                    'text-[10px] font-bold uppercase tracking-widest mb-1',
                     isLow ? 'text-red-500' : 'text-slate-400'
                 )}
             >
-                Time Remaining
+                Time Left
             </h3>
             <div className="relative inline-flex items-baseline">
-                <span className="text-6xl sm:text-7xl font-black tabular-nums leading-none tracking-tight">
+                <span className="text-5xl xl:text-6xl font-black tabular-nums leading-none tracking-tight">
                     {val}
                 </span>
-                <span className="text-xl font-bold ml-1 opacity-60">s</span>
+                <span className="text-lg font-bold ml-1 opacity-60">s</span>
             </div>
             {isUrgent && (
-                <div className="mt-3 px-3 py-1 bg-red-600 text-white text-[11px] font-bold rounded-full uppercase tracking-wider">
+                <div className="mt-2 px-2.5 py-0.5 bg-red-600 text-white text-[10px] font-bold rounded-full uppercase tracking-wider">
                     Closing Soon
                 </div>
             )}
@@ -124,7 +125,7 @@ function computeTransitionSeconds({ status, transitionEndsAt, remainingTransitio
         return Math.max(0, Math.ceil(Number(remainingTransitionTime) / 1000));
     }
     if (status === 'TRANSITION' && transitionEndsAt) {
-        return Math.max(0, Math.ceil((new Date(transitionEndsAt) - Date.now()) / 1000));
+        return computeRemainingSeconds(transitionEndsAt);
     }
     return 0;
 }
@@ -141,14 +142,14 @@ const SetTransitionBadge = React.memo(({ status, transitionEndsAt, remainingTran
             return () => clearTimeout(tid);
         }
         const updateTransition = () => {
-            const diff = Math.max(0, Math.ceil((new Date(transitionEndsAt) - Date.now()) / 1000));
+            const diff = computeRemainingSeconds(transitionEndsAt);
             setSeconds(diff);
             return diff;
         };
         const initId = setTimeout(updateTransition, 0);
         const interval = setInterval(() => {
             if (updateTransition() <= 0) clearInterval(interval);
-        }, 200);
+        }, 150);
         return () => {
             clearTimeout(initId);
             clearInterval(interval);
@@ -156,7 +157,7 @@ const SetTransitionBadge = React.memo(({ status, transitionEndsAt, remainingTran
     }, [status, transitionEndsAt, remainingTransitionTime]);
 
     return (
-        <span className="px-3 py-1 rounded-full bg-emerald-600 text-white text-xs font-bold tabular-nums shrink-0">
+        <span className="px-2.5 py-0.5 rounded-full bg-emerald-600 text-white text-[11px] font-bold tabular-nums shrink-0">
             {status === 'PAUSED_TRANSITION'
                 ? `Next Paused (${seconds}s)`
                 : `Next Player in ${seconds}s`}
@@ -171,7 +172,7 @@ function decodeSeasonId() {
 }
 
 const AuctionPage = () => {
-    const { socket, isConnected } = useSocket();
+    const { socket, isConnected, clockCalibrated, syncClock } = useSocket();
     const { user } = useAuth();
     const [auctionState, setAuctionState] = useState({
         currentPlayer: null,
@@ -188,7 +189,6 @@ const AuctionPage = () => {
     const [recentSales, setRecentSales] = useState([]);
     const [activeFeedTab, setActiveFeedTab] = useState('BIDS');
 
-    // Sold Popup State
     const [showSoldPopup, setShowSoldPopup] = useState(false);
     const [soldPopupData, setSoldPopupData] = useState(null);
     const [rtmState, setRtmState] = useState(null);
@@ -214,9 +214,7 @@ const AuctionPage = () => {
     useEffect(() => {
         const timeouts = pendingTimeoutsRef.current;
         return () => {
-            for (const tid of timeouts) {
-                clearTimeout(tid);
-            }
+            for (const tid of timeouts) clearTimeout(tid);
             timeouts.clear();
         };
     }, []);
@@ -226,13 +224,14 @@ const AuctionPage = () => {
         try {
             const res = await getRtmState(tournamentId);
             const nextRtm = res?.rtmState;
+            if (nextRtm?.serverTime) recordServerTimeHint(nextRtm.serverTime);
             if (nextRtm?.active && !completedRtmTxIdsRef.current.has(nextRtm?.txId)) {
                 setRtmState(nextRtm);
             } else {
                 setRtmState(null);
             }
         } catch {
-            // Season 1 tournaments return 400 ("only available on Season 2+"); ignore cleanly
+            // Season 1 returns 400 cleanly
         }
     }, [tournamentId]);
 
@@ -274,7 +273,7 @@ const AuctionPage = () => {
             osc.connect(gain);
             gain.connect(ctx.destination);
             osc.frequency.value = 800;
-            gain.gain.value = 0.08;
+            gain.gain.value = 0.06;
             osc.start();
             scheduleTimeout(() => {
                 try {
@@ -282,7 +281,7 @@ const AuctionPage = () => {
                 } catch {
                     // ignore
                 }
-            }, 90);
+            }, 80);
         } catch {
             // ignore WebAudio restrictions
         }
@@ -291,8 +290,8 @@ const AuctionPage = () => {
     const addToast = useCallback(
         (msg, type = 'info') => {
             const id = `${Date.now()}-${Math.random()}`;
-            setToasts((prev) => [...prev.slice(-3), { id, msg, type }]);
-            scheduleTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), 4000);
+            setToasts((prev) => [...prev.slice(-2), { id, msg, type }]);
+            scheduleTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), 3500);
         },
         [scheduleTimeout]
     );
@@ -300,33 +299,51 @@ const AuctionPage = () => {
     const formatPrice = useCallback((price) => {
         if (!price && price !== 0) return '-';
         if (Number(price) === -1) return 'Traded';
-        if (price < 1) {
-            return `₹${Math.round(price * 100)} L`;
-        }
-        const formattedCr = Number(price).toLocaleString('en-IN', { maximumFractionDigits: 2 });
-        return `₹${formattedCr} Cr`;
+        if (price < 1) return `₹${Math.round(price * 100)} L`;
+        return `₹${Number(price).toLocaleString('en-IN', { maximumFractionDigits: 2 })} Cr`;
     }, []);
 
-    // Live Socket Listening with strict season/round/RTM-tx guards
+    // Live Socket Listening with strict season/round/RTM-tx guards + visibility/online resync
     useEffect(() => {
         if (!socket) return;
+
+        const resyncAll = () => {
+            if (socket.connected) {
+                socket.emit('auction:request_sync');
+                syncClock?.({ samplesCount: 2, spacingMs: 80 });
+            }
+            refreshRtmState();
+        };
 
         if (socket.connected) {
             socket.emit('auction:request_sync');
         }
 
-        const handleConnect = () => {
-            socket.emit('auction:request_sync');
-            refreshRtmState();
+        const handleConnect = () => resyncAll();
+        const handleVisibility = () => {
+            if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+                resyncAll();
+            }
         };
+        const handleOnline = () => resyncAll();
+
         socket.on('connect', handleConnect);
+        if (typeof document !== 'undefined') document.addEventListener('visibilitychange', handleVisibility);
+        if (typeof window !== 'undefined') window.addEventListener('online', handleOnline);
 
         const isMatchingSeason = (payload) =>
             !payload?.seasonId || !tournamentId || String(payload.seasonId) === String(tournamentId);
 
         const handleStateUpdate = (newState) => {
             if (!isMatchingSeason(newState)) return;
-            setAuctionState((prev) => applyAuctionStatePatch(prev, newState));
+            if (newState?.serverTime) recordServerTimeHint(newState.serverTime);
+
+            setAuctionState((prev) => {
+                const merged = applyAuctionStatePatch(prev, newState);
+                setTimerEndsAt(merged.timerEndsAt || null);
+                return merged;
+            });
+
             if ('rtmState' in (newState || {})) {
                 const incomingRtm = newState?.rtmState;
                 if (incomingRtm?.active && !completedRtmTxIdsRef.current.has(incomingRtm?.txId)) {
@@ -335,25 +352,29 @@ const AuctionPage = () => {
                     setRtmState(null);
                 }
             }
-            setTimerEndsAt(newState.timerEndsAt || null);
 
             if (user && newState.teams) {
-                const updatedMe = newState.teams.find((t) => t.id === user.id || t.id === user.code);
+                const updatedMe = newState.teams.find(
+                    (t) =>
+                        String(t.id || '').toUpperCase() === String(user.id || user.code || '').toUpperCase() ||
+                        String(t.code || '').toUpperCase() === String(user.code || user.id || '').toUpperCase()
+                );
                 if (updatedMe) setMyTeam(updatedMe);
             }
         };
 
         const handleBidUpdate = (bidUpdate) => {
             if (!isMatchingSeason(bidUpdate)) return;
+            if (bidUpdate?.serverTime) recordServerTimeHint(bidUpdate.serverTime);
             let syncNeeded = false;
             setAuctionState((prev) => {
                 const res = applyIncrementalBidUpdate(prev, bidUpdate);
                 syncNeeded = res.needsFullSync;
+                if (res.applied && res.nextState?.timerEndsAt) {
+                    setTimerEndsAt(res.nextState.timerEndsAt);
+                }
                 return res.nextState;
             });
-            if (bidUpdate?.timerEndsAt) {
-                setTimerEndsAt(bidUpdate.timerEndsAt);
-            }
             if (syncNeeded) {
                 socket.emit('auction:request_sync');
             }
@@ -361,7 +382,8 @@ const AuctionPage = () => {
 
         const handleAuctionStart = (data) => {
             if (!isMatchingSeason(data)) return;
-            addToast(`On the block: ${data.currentPlayer?.name}`, 'info');
+            if (data?.serverTime) recordServerTimeHint(data.serverTime);
+            addToast(`On block: ${data.currentPlayer?.name}`, 'info');
         };
 
         const handleBidPlaced = (data) => {
@@ -371,26 +393,22 @@ const AuctionPage = () => {
 
         const handlePlayerSold = (data) => {
             if (!isMatchingSeason(data)) return;
+            if (data?.serverTime) recordServerTimeHint(data.serverTime);
+            setTimerEndsAt(null);
+            setRtmState(null);
             const { player, soldTo, price } = data;
             if (soldTo) {
-                addToast(`SOLD! ${player.name} to ${soldTo.name} (${formatPrice(price)})`, 'success');
+                addToast(`SOLD! ${player.name} → ${soldTo.name} (${formatPrice(price)})`, 'success');
                 setSoldPopupData({ player, soldTo, price });
                 setShowSoldPopup(true);
-                scheduleTimeout(() => setShowSoldPopup(false), 2800);
+                scheduleTimeout(() => setShowSoldPopup(false), 2400);
 
                 setRecentSales((prev) => {
                     const filtered = prev.filter((item) => String(item._id) !== String(player._id));
-                    return [
-                        {
-                            ...player,
-                            soldPrice: price,
-                            soldToTeam: soldTo.id
-                        },
-                        ...filtered
-                    ];
+                    return [{ ...player, soldPrice: price, soldToTeam: soldTo.id }, ...filtered];
                 });
             } else {
-                addToast(`${player.name} remains UNSOLD`, 'error');
+                addToast(`${player.name} — UNSOLD`, 'error');
             }
         };
 
@@ -399,9 +417,11 @@ const AuctionPage = () => {
         const handleRtmOpportunity = (data) => {
             if (!isMatchingSeason(data)) return;
             const incoming = data?.rtmState;
+            if (incoming?.serverTime) recordServerTimeHint(incoming.serverTime);
             if (!incoming?.active || completedRtmTxIdsRef.current.has(incoming?.txId)) return;
+            setTimerEndsAt(null);
             setRtmState({ ...incoming, player: data.player || incoming?.player });
-            addToast(`RTM Opportunity opened for ${data.player?.name || 'player'}!`, 'info');
+            addToast(`RTM opened for ${data.player?.name || 'player'}`, 'info');
         };
 
         const handleRtmTransition = (data) => {
@@ -411,6 +431,7 @@ const AuctionPage = () => {
                 refreshRtmState();
                 return;
             }
+            if (incoming?.serverTime) recordServerTimeHint(incoming.serverTime);
             if (!incoming.active || completedRtmTxIdsRef.current.has(incoming.txId)) return;
             setRtmState((prev) => {
                 if (prev?.txId && incoming?.txId && prev.txId === incoming.txId) {
@@ -425,6 +446,7 @@ const AuctionPage = () => {
             const txId = data?.txId || data?.auctionState?.rtmState?.txId;
             if (txId) completedRtmTxIdsRef.current.add(txId);
             setRtmState(null);
+            setTimerEndsAt(null);
             setAuctionState((prev) =>
                 prev ? { ...prev, rtmState: { active: false, phase: 'NONE', txId } } : prev
             );
@@ -433,8 +455,8 @@ const AuctionPage = () => {
             if (data?.winningTeam) {
                 addToast(
                     data?.timedOut
-                        ? `RTM timed out — ${playerName} sold to ${teamName} (${formatPrice(data.finalPrice)})`
-                        : `RTM finalized — ${playerName} to ${teamName} (${formatPrice(data.finalPrice)})`,
+                        ? `RTM timeout — ${playerName} → ${teamName} (${formatPrice(data.finalPrice)})`
+                        : `RTM done — ${playerName} → ${teamName} (${formatPrice(data.finalPrice)})`,
                     'success'
                 );
             }
@@ -445,11 +467,13 @@ const AuctionPage = () => {
             if (!isMatchingSeason(data)) return;
             if (data?.txId) completedRtmTxIdsRef.current.add(data.txId);
             setRtmState(null);
+            setTimerEndsAt(null);
         };
 
         const handleSetCompleted = (data) => {
             if (!isMatchingSeason(data)) return;
             const s = data?.setState;
+            setTimerEndsAt(null);
             if (s?.currentSetName) {
                 addToast(`Set ${s.currentSetNumber} (${s.currentSetName}) completed!`, 'info');
             }
@@ -474,6 +498,8 @@ const AuctionPage = () => {
 
         return () => {
             socket.off('connect', handleConnect);
+            if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', handleVisibility);
+            if (typeof window !== 'undefined') window.removeEventListener('online', handleOnline);
             socket.off('auction:sync', handleStateUpdate);
             socket.off('auction:state', handleStateUpdate);
             socket.off('auction:bid_update', handleBidUpdate);
@@ -491,7 +517,7 @@ const AuctionPage = () => {
             socket.off('rtm:cards_updated', refreshRtmState);
             socket.off('auction:set_completed', handleSetCompleted);
         };
-    }, [socket, user, tournamentId, refreshRtmState, addToast, playBeep, scheduleTimeout, formatPrice]);
+    }, [socket, user, tournamentId, refreshRtmState, addToast, playBeep, scheduleTimeout, formatPrice, syncClock]);
 
     const teamsById = useMemo(() => {
         const m = new Map();
@@ -512,10 +538,8 @@ const AuctionPage = () => {
     const bidAmount = currentBid || currentPlayer?.basePrice || 0;
     let increment = 0;
     let nextBidValue = 0;
-
     if (!highestBidder) {
         nextBidValue = currentPlayer?.basePrice || 0;
-        increment = 0;
     } else {
         if (bidAmount < 1) increment = 0.05;
         else if (bidAmount < 2) increment = 0.1;
@@ -534,11 +558,10 @@ const AuctionPage = () => {
 
     const isSpectator = myTeam?.role === 'spectator';
     const hasActiveRtm = Boolean(rtmState?.active && rtmState?.phase && rtmState.phase !== 'COMPLETED' && rtmState.phase !== 'NONE');
-    const isRtmPending = hasActiveRtm;
 
-    const myBudget = Number(myTeam?.budget ?? 0);
-    const maxSquad = auctionState?.maxSquadSize ?? 25;
-    const maxOverseas = auctionState?.maxOverseas ?? 8;
+    const myBudget = Number(myTeam?.budget ?? myTeam?.remainingPurse ?? 0);
+    const maxSquad = auctionState?.maxSquadSize ?? auctionState?.auctionConfig?.maxSquadSize ?? 25;
+    const maxOverseas = auctionState?.maxOverseas ?? auctionState?.auctionConfig?.maxOverseas ?? 8;
     const isSquadFull = Number(myTeam?.squadSize ?? 0) >= maxSquad;
     const isPlayerOverseas = Boolean(
         currentPlayer?.isOverseas ||
@@ -548,7 +571,7 @@ const AuctionPage = () => {
 
     const canBid =
         !isSpectator &&
-        !isRtmPending &&
+        !hasActiveRtm &&
         !isPaused &&
         !isTransition &&
         !auctionState?.isReadOnly &&
@@ -563,29 +586,30 @@ const AuctionPage = () => {
     const myColor = myTeam ? TEAM_COLORS[myTeam.id?.toLowerCase()] || '#059669' : '#059669';
 
     let bidBlockReason = null;
-    if (isSpectator) bidBlockReason = 'Spectator View Only';
-    else if (auctionState?.isReadOnly) bidBlockReason = 'Season Closed (Read Only)';
-    else if (isRtmPending) bidBlockReason = 'RTM Decision In Progress';
-    else if (isTransition) bidBlockReason = 'Moving to Next Player';
-    else if (isPaused) bidBlockReason = 'Auction Paused by Admin';
-    else if (isSold) bidBlockReason = 'Player Sold';
-    else if (isUnsold) bidBlockReason = 'Player Unsold';
-    else if (isMyBid) bidBlockReason = 'You Hold the Highest Bid';
-    else if (isSquadFull) bidBlockReason = 'Squad Limit Reached';
-    else if (isOverseasFull) bidBlockReason = 'Overseas Limit Reached';
-    else if (myBudget < nextBidValue) bidBlockReason = 'Insufficient Purse';
+    if (isSpectator) bidBlockReason = 'Spectator View';
+    else if (auctionState?.isReadOnly) bidBlockReason = 'Season Closed';
+    else if (hasActiveRtm) bidBlockReason = 'RTM Active';
+    else if (isTransition) bidBlockReason = 'Next Player...';
+    else if (isPaused) bidBlockReason = 'Paused';
+    else if (isSold) bidBlockReason = 'Sold';
+    else if (isUnsold) bidBlockReason = 'Unsold';
+    else if (isMyBid) bidBlockReason = 'Highest Bidder';
+    else if (isSquadFull) bidBlockReason = 'Squad Full';
+    else if (isOverseasFull) bidBlockReason = 'OS Limit Full';
+    else if (myBudget < nextBidValue) bidBlockReason = 'Low Purse';
 
     const handleBid = async (amount) => {
         if (!canBid || isBidding || bidSubmitLockRef.current) return;
         bidSubmitLockRef.current = true;
         setIsBidding(true);
-        setBidFeedback({ type: 'pending', message: `Placing ${formatPrice(amount)} bid...` });
+        setBidFeedback({ type: 'pending', message: `Bidding ${formatPrice(amount)}...` });
         try {
             const response = await placeBid(amount, {
                 expectedPlayerId: currentPlayer?._id || null,
                 expectedRoundVersion: auctionState?.roundVersion ?? null,
                 seasonId: tournamentId || null
             });
+            if (response?.serverTime) recordServerTimeHint(response.serverTime);
             if (response?.bidVersion) {
                 const confirmedPatch = {
                     playerId: currentPlayer?._id,
@@ -595,6 +619,7 @@ const AuctionPage = () => {
                     bidVersion: response.bidVersion,
                     roundVersion: response.roundVersion ?? auctionState?.roundVersion ?? 0,
                     timerEndsAt: response.timerEndsAt,
+                    serverTime: response.serverTime,
                     bidEntry: response.highestBidder?.id
                         ? { team: response.highestBidder.id, amount: response.bid ?? amount, timestamp: new Date().toISOString() }
                         : null
@@ -602,18 +627,15 @@ const AuctionPage = () => {
                 setAuctionState((prev) => applyIncrementalBidUpdate(prev, confirmedPatch).nextState);
                 if (response.timerEndsAt) setTimerEndsAt(response.timerEndsAt);
             }
-            setBidFeedback({ type: 'success', message: `Bid placed: ${formatPrice(response?.bid ?? amount)}` });
+            setBidFeedback({ type: 'success', message: `Accepted: ${formatPrice(response?.bid ?? amount)}` });
             scheduleTimeout(() => {
                 setBidFeedback((curr) => (curr?.type === 'success' ? null : curr));
-            }, 1800);
+            }, 1500);
         } catch (err) {
             const parsed = extractApiError(err, 'Bid failed.');
             const errCode = err?.response?.data?.code;
             if (parsed.isTimeout || parsed.isServerUnavailable) {
-                setBidFeedback({
-                    type: 'warning',
-                    message: 'Connection slow — syncing live auction state.'
-                });
+                setBidFeedback({ type: 'warning', message: 'Network slow — syncing state...' });
                 if (socket) socket.emit('auction:request_sync');
             } else {
                 setBidFeedback({ type: 'error', message: parsed.message });
@@ -622,7 +644,7 @@ const AuctionPage = () => {
                 }
                 scheduleTimeout(() => {
                     setBidFeedback((curr) => (curr?.type === 'error' ? null : curr));
-                }, 3500);
+                }, 3000);
             }
         } finally {
             bidSubmitLockRef.current = false;
@@ -633,7 +655,8 @@ const AuctionPage = () => {
     const handleRefresh = () => {
         if (socket) {
             socket.emit('auction:request_sync');
-            addToast('Refreshing live auction state...', 'info');
+            syncClock?.({ samplesCount: 2, spacingMs: 80 });
+            addToast('Syncing live auction...', 'info');
         }
     };
 
@@ -650,51 +673,47 @@ const AuctionPage = () => {
               `Grp ${currentPlayer.battingPositionGroup}`
             : null;
 
-    // Set Completed / Waiting Before Next Set
     if (isSetCompleted || (!currentPlayer && auctionState?.nextEligibleSet)) {
         const nextSet = auctionState?.nextEligibleSet;
         return (
-            <div className="flex flex-col items-center justify-center min-h-[75vh] text-center space-y-6 px-4">
-                <div className="p-6 sm:p-10 bg-white rounded-3xl shadow-sm border border-slate-200 max-w-2xl w-full space-y-6">
-                    <div className="w-16 h-16 bg-emerald-50 rounded-full flex items-center justify-center mx-auto text-emerald-600">
-                        <Trophy size={32} strokeWidth={1.75} />
+            <div className="flex flex-col items-center justify-center min-h-[65vh] text-center px-2">
+                <div className="p-5 sm:p-8 bg-white rounded-2xl shadow-sm border border-slate-200 max-w-xl w-full space-y-4">
+                    <div className="w-12 h-12 bg-emerald-50 rounded-full flex items-center justify-center mx-auto text-emerald-600">
+                        <Trophy size={24} />
                     </div>
                     <div>
-                        <p className="text-xs font-bold uppercase tracking-widest text-emerald-600 mb-1">
+                        <p className="text-[11px] font-bold uppercase tracking-widest text-emerald-600">
                             {isSetCompleted ? 'Set Finished' : 'Auction Ready'}
                         </p>
-                        <h2 className="text-2xl sm:text-3xl font-black text-slate-900">
+                        <h2 className="text-xl sm:text-2xl font-black text-slate-900 mt-1">
                             {isSetCompleted
-                                ? `Set ${setState.currentSetNumber}: ${setState.currentSetName} Completed`
+                                ? `Set ${setState.currentSetNumber}: ${setState.currentSetName} Done`
                                 : 'Waiting for Next Set'}
                         </h2>
-                        <p className="text-slate-500 text-sm mt-2">
-                            Waiting for the administrator to configure and start{' '}
-                            {nextSet ? `Set ${nextSet.setNumber} (${nextSet.setName})` : 'the next set'}.
+                        <p className="text-slate-500 text-xs sm:text-sm mt-1">
+                            Waiting for admin to start {nextSet ? `Set ${nextSet.setNumber} (${nextSet.setName})` : 'the next set'}.
                         </p>
                     </div>
-
                     {isSetCompleted && (
-                        <div className="grid grid-cols-3 gap-2.5 text-left">
-                            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                                <p className="text-[10px] font-bold uppercase text-slate-400">Processed</p>
-                                <p className="text-xl font-black text-slate-900 tabular-nums">{setState.processedPlayersCount || 0}</p>
+                        <div className="grid grid-cols-3 gap-2 text-left">
+                            <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                                <p className="text-[10px] font-bold uppercase text-slate-400">Done</p>
+                                <p className="text-lg font-black text-slate-900 tabular-nums">{setState.processedPlayersCount || 0}</p>
                             </div>
-                            <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200">
+                            <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200">
                                 <p className="text-[10px] font-bold uppercase text-emerald-700">Sold</p>
-                                <p className="text-xl font-black text-emerald-700 tabular-nums">{setState.soldCount || 0}</p>
+                                <p className="text-lg font-black text-emerald-700 tabular-nums">{setState.soldCount || 0}</p>
                             </div>
-                            <div className="p-3 rounded-xl bg-red-50 border border-red-200">
+                            <div className="p-2.5 rounded-xl bg-red-50 border border-red-200">
                                 <p className="text-[10px] font-bold uppercase text-red-600">Unsold</p>
-                                <p className="text-xl font-black text-red-600 tabular-nums">{setState.unsoldCount || 0}</p>
+                                <p className="text-lg font-black text-red-600 tabular-nums">{setState.unsoldCount || 0}</p>
                             </div>
                         </div>
                     )}
-
                     {Array.isArray(setState.completedResults) && setState.completedResults.length > 0 && (
-                        <div className="text-left max-h-52 overflow-y-auto space-y-2 border-t border-slate-100 pt-4">
+                        <div className="text-left max-h-44 overflow-y-auto space-y-1.5 border-t border-slate-100 pt-3">
                             {setState.completedResults.map((res, idx) => (
-                                <div key={`${res.playerId}-${idx}`} className="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-50 text-xs">
+                                <div key={`${res.playerId}-${idx}`} className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-slate-50 text-xs">
                                     <span className="font-bold text-slate-800 truncate pr-2">{res.playerName}</span>
                                     <span className={res.outcome === 'SOLD' ? 'font-bold text-emerald-700 tabular-nums shrink-0' : 'font-semibold text-slate-400 shrink-0'}>
                                         {res.outcome === 'SOLD' ? `${res.winningTeamCode} · ${formatPrice(res.finalPrice)}` : 'UNSOLD'}
@@ -708,23 +727,22 @@ const AuctionPage = () => {
         );
     }
 
-    // Completed / No Active Set
     if (!currentPlayer) {
         return (
-            <div className="flex flex-col items-center justify-center min-h-[75vh] text-center px-4">
-                <div className="p-8 sm:p-10 bg-white rounded-3xl shadow-sm border border-slate-200 max-w-lg w-full flex flex-col items-center">
-                    <div className="w-20 h-20 bg-emerald-50 rounded-full flex items-center justify-center mb-5 text-emerald-600">
-                        <Trophy size={36} strokeWidth={1.6} />
+            <div className="flex flex-col items-center justify-center min-h-[65vh] text-center px-2">
+                <div className="p-6 sm:p-8 bg-white rounded-2xl shadow-sm border border-slate-200 max-w-md w-full flex flex-col items-center">
+                    <div className="w-16 h-16 bg-emerald-50 rounded-full flex items-center justify-center mb-4 text-emerald-600">
+                        <Trophy size={30} />
                     </div>
-                    <h2 className="text-2xl sm:text-3xl font-black text-slate-900 mb-2">Auction Completed</h2>
-                    <p className="text-slate-500 text-sm sm:text-base mb-6">
-                        All scheduled auction sets have concluded. Review your squad or select your Playing XI.
+                    <h2 className="text-xl sm:text-2xl font-black text-slate-900 mb-1">Auction Completed</h2>
+                    <p className="text-slate-500 text-xs sm:text-sm mb-5">
+                        All scheduled sets have finished. Set up your Playing XI next!
                     </p>
                     <Link
                         to="/select-playing-xi"
-                        className="inline-flex items-center justify-center gap-2.5 px-6 py-3.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl transition-colors w-full sm:w-auto"
+                        className="inline-flex items-center justify-center gap-2 px-5 py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm rounded-xl w-full sm:w-auto"
                     >
-                        <Users size={20} />
+                        <Users size={18} />
                         <span>Make Playing XI</span>
                     </Link>
                 </div>
@@ -734,7 +752,7 @@ const AuctionPage = () => {
 
     const renderFeedPanel = () => (
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col">
-            <div className="p-2 bg-slate-50 border-b border-slate-200 grid grid-cols-3 gap-1">
+            <div className="p-1.5 bg-slate-50 border-b border-slate-200 grid grid-cols-3 gap-1">
                 {[
                     { id: 'BIDS', label: `Bids (${bidHistory.length})` },
                     { id: 'DEALS', label: `Sales (${soldRecentSales.length})` },
@@ -745,7 +763,7 @@ const AuctionPage = () => {
                         type="button"
                         onClick={() => setActiveFeedTab(tab.id)}
                         className={cn(
-                            'py-2 px-2 rounded-lg text-xs font-semibold transition-colors truncate',
+                            'py-1.5 px-1.5 rounded-lg text-[11px] font-semibold transition-colors truncate',
                             activeFeedTab === tab.id
                                 ? 'bg-white text-slate-900 shadow-sm border border-slate-200'
                                 : 'text-slate-500 hover:text-slate-800'
@@ -756,12 +774,12 @@ const AuctionPage = () => {
                 ))}
             </div>
 
-            <div className="max-h-[420px] lg:max-h-[540px] overflow-y-auto p-3 sm:p-4 space-y-2.5 custom-scrollbar">
+            <div className="max-h-[340px] lg:max-h-[calc(100vh-200px)] overflow-y-auto p-2.5 space-y-2">
                 {activeFeedTab === 'BIDS' &&
                     (bidHistory.length === 0 ? (
-                        <div className="py-12 text-center text-slate-400 space-y-2">
-                            <Gavel size={28} className="mx-auto opacity-40" />
-                            <p className="text-xs font-medium">No bids placed for this player yet.</p>
+                        <div className="py-8 text-center text-slate-400 space-y-1.5">
+                            <Gavel size={22} className="mx-auto opacity-40" />
+                            <p className="text-xs font-medium">No bids yet.</p>
                         </div>
                     ) : (
                         bidHistory.map((bid, i) => {
@@ -772,28 +790,26 @@ const AuctionPage = () => {
                                 <div
                                     key={`${bid.team}-${bid.amount}-${i}`}
                                     className={cn(
-                                        'flex items-center gap-3 p-3 rounded-xl border transition-all',
-                                        isTop ? 'bg-emerald-50/50 border-emerald-200' : 'bg-slate-50/70 border-slate-100'
+                                        'flex items-center gap-2.5 p-2 rounded-xl border',
+                                        isTop ? 'bg-emerald-50/60 border-emerald-200' : 'bg-slate-50/70 border-slate-100'
                                     )}
                                 >
-                                    <div className="w-9 h-9 rounded-full flex items-center justify-center shrink-0 bg-white border border-slate-200 p-1 overflow-hidden">
+                                    <div className="w-7 h-7 rounded-full flex items-center justify-center shrink-0 bg-white border border-slate-200 p-0.5 overflow-hidden">
                                         <TeamLogo
                                             code={bid.team}
                                             src={teamMeta?.logo}
                                             className="w-full h-full object-contain"
-                                            fallbackClassName="w-full h-full text-white text-[9px] font-bold rounded-full"
+                                            fallbackClassName="w-full h-full text-white text-[8px] font-bold rounded-full"
                                             fallbackStyle={{ backgroundColor: tColor }}
                                         />
                                     </div>
-                                    <div className="flex-1 min-w-0">
-                                        <div className="flex items-center justify-between gap-2">
-                                            <span className="font-bold text-xs truncate" style={{ color: tColor }}>
-                                                {bid.teamName || bid.team}
-                                                {teamMeta?.ownerUsername ? ` (@${teamMeta.ownerUsername})` : ''}
-                                            </span>
-                                            <span className="text-[10px] text-slate-400 shrink-0">{bid.time}</span>
-                                        </div>
-                                        <p className="text-sm font-black text-slate-900 tabular-nums">{formatPrice(bid.amount)}</p>
+                                    <div className="flex-1 min-w-0 flex items-center justify-between gap-2">
+                                        <span className="font-bold text-xs truncate" style={{ color: tColor }}>
+                                            {bid.teamName || bid.team}
+                                        </span>
+                                        <span className="text-xs font-black text-slate-900 tabular-nums shrink-0">
+                                            {formatPrice(bid.amount)}
+                                        </span>
                                     </div>
                                 </div>
                             );
@@ -802,8 +818,8 @@ const AuctionPage = () => {
 
                 {activeFeedTab === 'DEALS' &&
                     (soldRecentSales.length === 0 ? (
-                        <div className="py-12 text-center text-slate-400 space-y-2">
-                            <Users size={28} className="mx-auto opacity-40" />
+                        <div className="py-8 text-center text-slate-400 space-y-1.5">
+                            <Users size={22} className="mx-auto opacity-40" />
                             <p className="text-xs font-medium">No players sold yet.</p>
                         </div>
                     ) : (
@@ -811,21 +827,14 @@ const AuctionPage = () => {
                             const teamColor = TEAM_COLORS[player.soldToTeam?.toLowerCase()] || '#475569';
                             const teamName = teamsById.get(player.soldToTeam)?.name || player.soldToTeam;
                             return (
-                                <div key={player._id || `${player.name}-${i}`} className="flex items-center gap-3 p-3 rounded-xl bg-slate-50 border border-slate-100">
-                                    <div className="w-9 h-9 rounded-full bg-white border border-slate-200 overflow-hidden shrink-0 flex items-center justify-center">
-                                        {player.image ? (
-                                            <img src={player.image} alt={player.name} className="w-full h-full object-cover" />
-                                        ) : (
-                                            <User size={18} className="text-slate-300" />
-                                        )}
-                                    </div>
+                                <div key={player._id || `${player.name}-${i}`} className="flex items-center gap-2.5 p-2 rounded-xl bg-slate-50 border border-slate-100">
                                     <div className="flex-1 min-w-0">
                                         <p className="font-bold text-slate-900 text-xs truncate">{player.name}</p>
                                         <p className="text-[11px] text-slate-500 truncate">
-                                            Sold to <span style={{ color: teamColor, fontWeight: 700 }}>{teamName}</span>
+                                            <span style={{ color: teamColor, fontWeight: 700 }}>{teamName}</span>
                                         </p>
                                     </div>
-                                    <span className="bg-emerald-100 text-emerald-700 text-xs font-bold px-2 py-1 rounded-md tabular-nums shrink-0">
+                                    <span className="bg-emerald-100 text-emerald-700 text-[11px] font-bold px-2 py-0.5 rounded-md tabular-nums shrink-0">
                                         {formatPrice(player.soldPrice)}
                                     </span>
                                 </div>
@@ -841,7 +850,7 @@ const AuctionPage = () => {
                             <div
                                 key={code}
                                 className={cn(
-                                    'flex items-center justify-between gap-2 p-2.5 rounded-xl border text-xs',
+                                    'flex items-center justify-between gap-2 p-2 rounded-xl border text-xs',
                                     isMine ? 'bg-emerald-50/70 border-emerald-200' : 'bg-slate-50 border-slate-100'
                                 )}
                             >
@@ -849,14 +858,14 @@ const AuctionPage = () => {
                                     <TeamLogo
                                         code={code}
                                         src={t.logo}
-                                        className="w-6 h-6 object-contain shrink-0"
-                                        fallbackClassName="w-6 h-6 rounded-full text-[9px] text-white font-bold shrink-0"
+                                        className="w-5 h-5 object-contain shrink-0"
+                                        fallbackClassName="w-5 h-5 rounded-full text-[8px] text-white font-bold shrink-0"
                                         fallbackStyle={{ backgroundColor: TEAM_COLORS[String(code).toLowerCase()] || '#475569' }}
                                     />
                                     <div className="min-w-0">
-                                        <p className="font-bold text-slate-900 truncate">{t.name || code}</p>
-                                        <p className="text-[11px] text-slate-500 tabular-nums">
-                                            Squad {t.squadSize ?? 0}/{maxSquad} · OS {t.overseasCount ?? 0}/{maxOverseas}
+                                        <p className="font-bold text-slate-900 truncate">{t.code || t.name}</p>
+                                        <p className="text-[10px] text-slate-500 tabular-nums">
+                                            {t.squadSize ?? 0}/{maxSquad} · OS {t.overseasCount ?? 0}/{maxOverseas}
                                             {t.remainingRtmCards != null ? ` · RTM ${t.remainingRtmCards}` : ''}
                                         </p>
                                     </div>
@@ -872,156 +881,129 @@ const AuctionPage = () => {
     );
 
     return (
-        <div className="max-w-7xl mx-auto px-3 sm:px-6 pb-36 lg:pb-8 space-y-4 overflow-x-hidden">
-            {/* Sold Celebration Modal */}
+        <div className="max-w-7xl mx-auto pb-28 md:pb-6 space-y-3 overflow-x-hidden">
+            {/* Compact Sold Modal */}
             {showSoldPopup && soldPopupData && (
                 <div
-                    className="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+                    className="fixed inset-0 z-[100] flex items-center justify-center bg-black/70 backdrop-blur-sm p-4"
                     onClick={() => setShowSoldPopup(false)}
                 >
                     <div
                         className={cn(
-                            'bg-white rounded-3xl p-6 sm:p-8 flex flex-col items-center justify-center max-w-md w-full relative overflow-hidden animate-sold-popup',
+                            'bg-white rounded-2xl p-5 flex flex-col items-center max-w-sm w-full relative overflow-hidden animate-sold-popup',
                             soldPopupData.price >= 10 ? 'border-4 border-yellow-400 shadow-2xl' : 'shadow-2xl'
                         )}
                     >
-                        <div
-                            className="absolute inset-0 opacity-10"
-                            style={{ backgroundColor: TEAM_COLORS[soldPopupData.soldTo?.id?.toLowerCase()] || '#059669' }}
-                        />
-                        <div className="relative z-10 flex flex-col items-center text-center w-full">
-                            {soldPopupData.player.set === 0 ? (
-                                <div className="bg-gradient-to-r from-yellow-400 to-yellow-600 text-yellow-950 font-black text-[10px] px-4 py-1.5 rounded-full uppercase tracking-[0.2em] mb-3">
-                                    Marquee Signing
-                                </div>
-                            ) : (
-                                <Trophy className="w-14 h-14 mb-3 text-yellow-500" />
-                            )}
-                            <h2 className="text-4xl font-black text-slate-900 mb-2 uppercase tracking-wide">SOLD!</h2>
-                            <div className="w-28 h-28 rounded-2xl bg-slate-100 mt-2 mb-3 overflow-hidden border-4 border-white shadow-md">
-                                {soldPopupData.player.image ? (
-                                    <img src={soldPopupData.player.image} alt={soldPopupData.player.name} className="w-full h-full object-cover" />
-                                ) : (
-                                    <User className="w-full h-full text-slate-400 p-4" />
-                                )}
-                            </div>
-                            <h3 className="text-2xl font-black text-slate-900">{soldPopupData.player.name}</h3>
-                            <p className="text-slate-500 uppercase font-bold tracking-widest text-xs mt-1 mb-5">
-                                {soldPopupData.player.role}
-                            </p>
-                            <div
-                                className="w-full bg-white rounded-2xl p-4 border-2 flex flex-col items-center"
-                                style={{ borderColor: TEAM_COLORS[soldPopupData.soldTo?.id?.toLowerCase()] || '#059669' }}
+                        <div className="text-center space-y-2 w-full">
+                            <span className="inline-block px-3 py-0.5 rounded-full bg-red-600 text-white text-[10px] font-black uppercase tracking-widest">
+                                SOLD!
+                            </span>
+                            <h3 className="text-xl font-black text-slate-900 truncate">{soldPopupData.player.name}</h3>
+                            <p
+                                className="text-lg font-black"
+                                style={{ color: TEAM_COLORS[soldPopupData.soldTo?.id?.toLowerCase()] || '#059669' }}
                             >
-                                <p className="text-[11px] text-slate-400 font-bold uppercase tracking-wider">Sold To</p>
-                                <span
-                                    className="text-xl font-black mb-2"
-                                    style={{ color: TEAM_COLORS[soldPopupData.soldTo?.id?.toLowerCase()] || '#059669' }}
-                                >
-                                    {soldPopupData.soldTo.name || soldPopupData.soldTo.id}
-                                </span>
-                                <div className="bg-emerald-50 border border-emerald-200 text-emerald-700 font-black text-3xl px-6 py-2.5 rounded-xl w-full text-center tabular-nums">
-                                    {formatPrice(soldPopupData.price)}
-                                </div>
+                                {soldPopupData.soldTo.name || soldPopupData.soldTo.id}
+                            </p>
+                            <div className="bg-emerald-50 border border-emerald-200 text-emerald-700 font-black text-2xl py-2 rounded-xl tabular-nums">
+                                {formatPrice(soldPopupData.price)}
                             </div>
                         </div>
                     </div>
                 </div>
             )}
 
-            {/* Toast Notifications */}
-            <div className="fixed top-20 right-4 z-50 flex flex-col gap-2 pointer-events-none max-w-[90vw] sm:max-w-sm">
+            {/* Toasts */}
+            <div className="fixed top-16 right-3 z-50 flex flex-col gap-1.5 pointer-events-none max-w-[88vw] sm:max-w-xs">
                 {toasts.map((t) => (
                     <div
                         key={t.id}
                         className={cn(
-                            'pointer-events-auto px-4 py-2.5 rounded-xl shadow-lg text-white font-semibold text-xs sm:text-sm flex items-center gap-2',
+                            'pointer-events-auto px-3 py-2 rounded-xl shadow-lg text-white font-semibold text-xs flex items-center gap-1.5',
                             t.type === 'error' ? 'bg-red-600' : t.type === 'success' ? 'bg-emerald-600' : 'bg-slate-900'
                         )}
                     >
-                        {t.type === 'error' && <AlertCircle size={16} className="shrink-0" />}
+                        {t.type === 'error' && <AlertCircle size={14} className="shrink-0" />}
                         <span className="min-w-0 break-words">{t.msg}</span>
                     </div>
                 ))}
             </div>
 
-            {/* Franchise Summary & Live Status Strip */}
-            <div className="bg-white rounded-2xl border border-slate-200 px-4 py-3 shadow-sm flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-2 min-w-0">
+            {/* Compact Status + Franchise Summary Strip */}
+            <div className="bg-white rounded-2xl border border-slate-200 px-3 py-2 shadow-sm flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                     {!isConnected ? (
-                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 text-xs font-bold">
-                            <WifiOff size={13} /> Reconnecting...
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[11px] font-bold">
+                            <WifiOff size={12} /> Reconnecting
                         </span>
                     ) : (
-                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-700 text-xs font-bold">
-                            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                        <span
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 text-[11px] font-bold"
+                            title={clockCalibrated ? 'Clock calibrated with server' : 'Calibrating clock'}
+                        >
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
                             Live
                         </span>
                     )}
                     {setState?.currentSetNumber != null && (
-                        <span className="px-2.5 py-1 rounded-full bg-slate-900 text-white text-xs font-bold">
+                        <span className="px-2 py-0.5 rounded-full bg-slate-900 text-white text-[11px] font-bold truncate max-w-[160px]">
                             Set {setState.currentSetNumber}: {setState.currentSetName}
                         </span>
                     )}
                     {auctionState?.isReadOnly && (
-                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-red-50 text-red-700 text-xs font-bold">
-                            <ShieldAlert size={13} /> Historical Read-Only
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-red-50 text-red-700 text-[11px] font-bold">
+                            <ShieldAlert size={12} /> Read-Only
                         </span>
                     )}
                     {isPaused && (
-                        <span className="px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 text-xs font-bold">
-                            AUCTION PAUSED
+                        <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[11px] font-bold">
+                            PAUSED
                         </span>
                     )}
                 </div>
 
                 {!isSpectator && myTeam && (
-                    <div className="flex flex-wrap items-center gap-3 text-xs">
-                        <div className="flex items-center gap-1.5 font-bold text-slate-900">
+                    <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                        <div className="flex items-center gap-1 font-bold text-slate-900">
                             <TeamLogo
                                 team={myTeam}
-                                className="w-5 h-5 object-contain"
-                                fallbackClassName="w-5 h-5 rounded-full text-[9px] text-white"
+                                className="w-4 h-4 object-contain"
+                                fallbackClassName="w-4 h-4 rounded-full text-[8px] text-white"
                                 fallbackStyle={{ backgroundColor: myColor }}
                             />
                             <span>{myTeam.code || myTeam.id}</span>
                         </div>
                         <span className="text-slate-600 tabular-nums">
-                            Purse <strong className={myBudget < 5 ? 'text-red-600' : 'text-emerald-700'}>{formatPrice(myBudget)}</strong>
+                            <strong className={myBudget < 5 ? 'text-red-600' : 'text-emerald-700'}>{formatPrice(myBudget)}</strong>
                         </span>
-                        <span className="text-slate-600 tabular-nums">
-                            Squad <strong>{myTeam.squadSize ?? 0}/{maxSquad}</strong>
-                        </span>
-                        <span className="text-slate-600 tabular-nums">
-                            OS <strong>{myTeam.overseasCount ?? 0}/{maxOverseas}</strong>
+                        <span className="text-slate-500 tabular-nums">
+                            {myTeam.squadSize ?? 0}/{maxSquad} · OS {myTeam.overseasCount ?? 0}/{maxOverseas}
                         </span>
                         {myTeam.remainingRtmCards != null && (
-                            <span className="px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 font-bold tabular-nums">
-                                RTM: {myTeam.remainingRtmCards}
+                            <span className="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 font-bold tabular-nums">
+                                RTM {myTeam.remainingRtmCards}
                             </span>
                         )}
                         <button
                             type="button"
                             onClick={handleRefresh}
-                            className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 transition-colors"
-                            title="Sync live auction state"
+                            className="p-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600"
+                            title="Sync live auction & clock"
+                            aria-label="Sync live auction and clock"
                         >
-                            <RefreshCw size={14} />
+                            <RefreshCw size={13} />
                         </button>
                     </div>
                 )}
             </div>
 
-            {/* Transition Banner */}
-            {(isTransition || (setState?.totalPlayersInSet > 0 && isTransition)) && (
-                <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-2">
-                    <div className="text-xs sm:text-sm font-bold text-emerald-900">
+            {isTransition && (
+                <div className="bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs font-bold text-emerald-900 truncate">
                         {setState?.lastResult?.playerName
                             ? `${setState.lastResult.playerName} — ${
                                   setState.lastResult.outcome === 'SOLD'
-                                      ? `SOLD to ${setState.lastResult.winningTeamName || setState.lastResult.winningTeamCode} (${formatPrice(
-                                            setState.lastResult.finalPrice
-                                        )})`
+                                      ? `SOLD → ${setState.lastResult.winningTeamCode} (${formatPrice(setState.lastResult.finalPrice)})`
                                       : 'UNSOLD'
                               }`
                             : 'Preparing next player...'}
@@ -1034,81 +1016,73 @@ const AuctionPage = () => {
                 </div>
             )}
 
-            {/* Main Responsive Grid */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-                {/* Left Column: Current Player + Active RTM + Bidding Deck */}
-                <div className="lg:col-span-8 space-y-5 min-w-0">
-                    {/* Hero Player Showcase Card */}
-                    <div className="bg-white rounded-3xl p-5 sm:p-7 shadow-sm border border-slate-200 relative overflow-hidden">
-                        <div className="flex flex-col sm:flex-row gap-5 sm:gap-7 items-center sm:items-start relative z-10">
-                            <div className="w-32 h-32 sm:w-40 sm:h-40 rounded-2xl bg-slate-100 border-4 border-white shadow-md flex items-center justify-center relative shrink-0 overflow-hidden">
+            {/* Compact Decision-Focused Grid (Fits 1366x768 & Mobile Above the Fold) */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-start">
+                <div className="lg:col-span-8 space-y-3 min-w-0">
+                    {/* Hero Player Card */}
+                    <div className="bg-white rounded-2xl p-3.5 sm:p-5 shadow-sm border border-slate-200 relative overflow-hidden">
+                        <div className="flex flex-col sm:flex-row gap-3 sm:gap-5 items-center sm:items-start relative z-10">
+                            <div className="w-20 h-20 sm:w-28 sm:h-28 rounded-2xl bg-slate-100 border-2 border-white shadow flex items-center justify-center relative shrink-0 overflow-hidden">
                                 {currentPlayer.image ? (
                                     <img src={currentPlayer.image} alt={currentPlayer.name} className="w-full h-full object-cover" />
                                 ) : (
-                                    <User size={60} className="text-slate-400" />
+                                    <User size={40} className="text-slate-400" />
                                 )}
-                                <div className="absolute bottom-2 px-2.5 py-0.5 bg-slate-900/90 text-white text-[10px] font-bold rounded-full uppercase tracking-wider">
+                                <div className="absolute bottom-1 px-2 py-0.5 bg-slate-900/90 text-white text-[9px] font-bold rounded-full uppercase">
                                     {currentPlayer.role}
                                 </div>
                             </div>
 
-                            <div className="flex-1 min-w-0 w-full text-center sm:text-left space-y-4">
+                            <div className="flex-1 min-w-0 w-full text-center sm:text-left space-y-2.5">
                                 <div>
-                                    <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 mb-1.5">
+                                    <div className="flex flex-wrap items-center justify-center sm:justify-start gap-1.5 mb-0.5">
                                         {currentPlayer.srNo != null && (
-                                            <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">
-                                                #{currentPlayer.srNo}
-                                            </span>
+                                            <span className="text-[11px] font-bold text-slate-400">#{currentPlayer.srNo}</span>
                                         )}
-                                        <span className="px-2.5 py-0.5 rounded-full bg-purple-100 text-purple-700 text-[11px] font-bold uppercase">
+                                        <span className="px-2 py-0.5 rounded-full bg-purple-100 text-purple-700 text-[10px] font-bold uppercase">
                                             {PLAYER_SETS[currentPlayer.set] || `Set ${currentPlayer.set}`}
                                         </span>
                                         {battingLabel && (
-                                            <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[11px] font-bold uppercase">
+                                            <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold uppercase">
                                                 {battingLabel}
                                             </span>
                                         )}
                                     </div>
-                                    <h1 className="text-2xl sm:text-4xl font-black text-slate-900 tracking-tight break-words">
+                                    <h1 className="text-xl sm:text-3xl font-black text-slate-900 tracking-tight truncate">
                                         {currentPlayer.name}
                                     </h1>
-                                    <div className="mt-1.5 flex flex-wrap items-center justify-center sm:justify-start gap-2 text-xs sm:text-sm font-semibold text-slate-500">
+                                    <div className="mt-0.5 flex flex-wrap items-center justify-center sm:justify-start gap-1.5 text-xs font-semibold text-slate-500">
                                         <span className="inline-flex items-center gap-1">
                                             {currentPlayer.country || 'Unknown'}
-                                            {isPlayerOverseas && <Plane size={15} className="text-blue-500" />}
+                                            {isPlayerOverseas && <Plane size={13} className="text-blue-500" />}
                                         </span>
                                         <span className="text-slate-300">·</span>
                                         <span>Base {formatPrice(currentPlayer.basePrice)}</span>
                                     </div>
                                 </div>
 
-                                {/* Current Bid & Highest Bidder */}
-                                <div className="p-4 sm:p-5 bg-slate-50 rounded-2xl border border-slate-200 flex flex-wrap items-center justify-between gap-3">
-                                    <div>
-                                        <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-                                            Current Highest Bid
-                                        </p>
-                                        <p className="text-3xl sm:text-4xl font-black text-slate-900 tabular-nums tracking-tight">
+                                <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 flex items-center justify-between gap-2">
+                                    <div className="text-left">
+                                        <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Current Bid</p>
+                                        <p className="text-2xl sm:text-3xl font-black text-slate-900 tabular-nums leading-tight">
                                             {formatPrice(currentBid)}
                                         </p>
                                     </div>
-                                    <div className="text-right ml-auto">
+                                    <div className="text-right min-w-0">
                                         {highestBidder ? (
                                             <>
-                                                <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider mb-0.5">
-                                                    Held By
-                                                </p>
-                                                <div className="flex items-center justify-end gap-2">
+                                                <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Held By</p>
+                                                <div className="flex items-center justify-end gap-1.5">
                                                     <TeamLogo
                                                         team={highestBidder}
-                                                        className="w-7 h-7 object-contain"
-                                                        fallbackClassName="w-7 h-7 rounded-full text-[9px] text-white font-bold"
+                                                        className="w-6 h-6 object-contain shrink-0"
+                                                        fallbackClassName="w-6 h-6 rounded-full text-[8px] text-white font-bold shrink-0"
                                                         fallbackStyle={{
                                                             backgroundColor: TEAM_COLORS[highestBidder.id?.toLowerCase()] || '#475569'
                                                         }}
                                                     />
                                                     <span
-                                                        className="text-lg sm:text-xl font-black"
+                                                        className="text-sm sm:text-lg font-black truncate"
                                                         style={{ color: TEAM_COLORS[highestBidder.id?.toLowerCase()] || '#0f172a' }}
                                                     >
                                                         {highestBidder.name || highestBidder.id}
@@ -1116,134 +1090,125 @@ const AuctionPage = () => {
                                                 </div>
                                             </>
                                         ) : (
-                                            <span className="text-slate-400 font-bold text-sm px-3 py-1.5 bg-slate-200/70 rounded-lg">
-                                                No Bids Yet
+                                            <span className="text-slate-400 font-bold text-xs px-2.5 py-1 bg-slate-200/70 rounded-lg">
+                                                No Bids
                                             </span>
                                         )}
                                     </div>
                                 </div>
 
-                                {/* Season 2+ Previous Fantasy Franchise Card */}
-                                <PreviousFantasyTeamCard player={currentPlayer} />
+                                <PreviousFantasyTeamCard player={currentPlayer} compact />
                             </div>
                         </div>
 
                         {isSold && (
-                            <div className="pointer-events-none absolute inset-0 z-20 bg-white/60 backdrop-blur-[2px] flex items-center justify-center">
-                                <div className="transform -rotate-12 border-[6px] sm:border-[8px] border-red-600 text-red-600 text-5xl sm:text-7xl font-black px-10 py-3 rounded-2xl shadow-xl bg-white/80">
+                            <div className="pointer-events-none absolute inset-0 z-20 bg-white/60 backdrop-blur-[1px] flex items-center justify-center">
+                                <div className="transform -rotate-12 border-[6px] border-red-600 text-red-600 text-5xl font-black px-8 py-2 rounded-2xl shadow-xl bg-white/90">
                                     SOLD
                                 </div>
                             </div>
                         )}
                         {isUnsold && (
-                            <div className="pointer-events-none absolute inset-0 z-20 bg-slate-900/10 backdrop-blur-[2px] flex items-center justify-center">
-                                <div className="transform rotate-12 border-[6px] sm:border-[8px] border-slate-600 text-slate-700 text-5xl sm:text-7xl font-black px-10 py-3 rounded-2xl shadow-xl bg-white/85">
+                            <div className="pointer-events-none absolute inset-0 z-20 bg-slate-900/10 backdrop-blur-[1px] flex items-center justify-center">
+                                <div className="transform rotate-12 border-[6px] border-slate-600 text-slate-700 text-5xl font-black px-8 py-2 rounded-2xl shadow-xl bg-white/90">
                                     UNSOLD
                                 </div>
                             </div>
                         )}
                     </div>
 
-                    {/* Active RTM Decision Panel (Rendered strictly while active) */}
-                    {tournamentId && hasActiveRtm && (
-                        <RtmAuctionPanel
-                            tournamentId={tournamentId}
-                            rtmState={rtmState}
-                            currentPlayer={currentPlayer}
-                            teams={auctionState.teams}
-                            myTeamCode={myTeam?.code || myTeam?.id}
-                            onCompletedRefresh={() => {
-                                refreshRtmState();
-                                if (socket) socket.emit('auction:request_sync');
-                            }}
-                        />
-                    )}
-
-                    {/* Desktop Bidding & Countdown Deck */}
-                    <div className="hidden lg:grid grid-cols-1 md:grid-cols-2 gap-5">
-                        <div className="bg-white rounded-2xl p-6 shadow-sm border border-slate-200 flex flex-col justify-between">
+                    {/* Desktop Bidding & Calibrated Timer Row */}
+                    <div className="hidden lg:grid grid-cols-12 gap-3.5 items-stretch">
+                        <div className="col-span-8 bg-white rounded-2xl p-4 shadow-sm border border-slate-200 flex flex-col justify-center gap-2.5">
                             {isSpectator ? (
-                                <div className="flex-1 flex flex-col items-center justify-center text-center p-4">
-                                    <div className="w-12 h-12 bg-slate-100 rounded-full flex items-center justify-center mb-3 text-slate-400">
-                                        <User size={24} />
-                                    </div>
-                                    <h3 className="text-base font-bold text-slate-900 mb-1">Spectator Mode</h3>
-                                    <p className="text-xs text-slate-500 max-w-xs">
-                                        Watching live auction. Bidding is disabled for spectators.
-                                    </p>
+                                <div className="text-center py-2 text-xs font-semibold text-slate-500">
+                                    Spectator Mode — Live bidding is disabled.
                                 </div>
                             ) : (
                                 <>
-                                    <div className="flex justify-between items-center mb-4">
-                                        <h3 className="font-bold text-slate-900">Place Your Bid</h3>
-                                        <span className="text-xs font-semibold text-slate-500 tabular-nums">
-                                            Budget: <strong className={myBudget < 5 ? 'text-red-600' : 'text-emerald-700'}>{formatPrice(myBudget)}</strong>
+                                    <div className="flex items-center justify-between text-xs">
+                                        <span className="font-bold text-slate-900">Quick Bid</span>
+                                        <span className="text-slate-500 tabular-nums">
+                                            Purse: <strong className={myBudget < 5 ? 'text-red-600' : 'text-emerald-700'}>{formatPrice(myBudget)}</strong>
                                         </span>
                                     </div>
-
                                     <button
                                         type="button"
                                         onClick={() => handleBid(nextBidValue)}
                                         disabled={!canBid || isBidding}
                                         className={cn(
-                                            'w-full rounded-2xl flex flex-col items-center justify-center py-5 border-2 transition-all active:scale-[0.98]',
+                                            'w-full rounded-xl flex items-center justify-between px-5 py-3.5 border-2 transition-all active:scale-[0.99]',
                                             !canBid || isBidding
                                                 ? 'bg-slate-50 border-slate-200 text-slate-400 cursor-not-allowed'
-                                                : 'bg-emerald-50/60 border-emerald-500 hover:bg-emerald-600 hover:text-white text-slate-900 shadow-sm'
+                                                : 'bg-emerald-600 hover:bg-emerald-700 border-emerald-600 text-white shadow-sm'
                                         )}
                                     >
-                                        <span className="text-xs font-bold uppercase tracking-wider opacity-80 mb-1">
+                                        <span className="text-sm font-bold uppercase tracking-wider">
                                             {isBidding ? 'Placing Bid...' : bidBlockReason || 'Place Bid'}
                                         </span>
-                                        <div className="flex items-baseline gap-1.5 tabular-nums">
-                                            <span className="text-4xl font-black">₹{nextBidDetails.value}</span>
-                                            <span className="text-base font-bold opacity-75">{nextBidDetails.unit}</span>
-                                        </div>
+                                        <span className="text-2xl font-black tabular-nums">
+                                            ₹{nextBidDetails.value} {nextBidDetails.unit}
+                                        </span>
                                     </button>
-
                                     {bidFeedback && (
-                                        <div
+                                        <p
                                             role="status"
                                             aria-live="polite"
                                             className={cn(
-                                                'mt-3 px-3 py-2 rounded-xl text-center font-semibold text-xs border',
-                                                bidFeedback.type === 'pending' && 'bg-blue-50 text-blue-700 border-blue-200',
-                                                bidFeedback.type === 'success' && 'bg-emerald-50 text-emerald-700 border-emerald-200',
-                                                bidFeedback.type === 'warning' && 'bg-amber-50 text-amber-700 border-amber-200',
-                                                bidFeedback.type === 'error' && 'bg-red-50 text-red-700 border-red-200'
+                                                'text-xs font-semibold text-center',
+                                                bidFeedback.type === 'pending' && 'text-blue-700',
+                                                bidFeedback.type === 'success' && 'text-emerald-700',
+                                                bidFeedback.type === 'warning' && 'text-amber-700',
+                                                bidFeedback.type === 'error' && 'text-red-600'
                                             )}
                                         >
                                             {bidFeedback.message}
-                                        </div>
+                                        </p>
                                     )}
                                 </>
                             )}
                         </div>
 
-                        <AuctionTimerCard
-                            timerEndsAt={timerEndsAt}
-                            status={status}
-                            remainingTime={auctionState?.remainingTime}
-                            bidDuration={auctionState?.bidDuration}
-                            timer={timer}
-                            isSold={isSold}
-                        />
+                        <div className="col-span-4 flex">
+                            <div className="w-full">
+                                <AuctionTimerCard
+                                    timerEndsAt={timerEndsAt}
+                                    status={status}
+                                    remainingTime={auctionState?.remainingTime}
+                                    bidDuration={auctionState?.bidDuration}
+                                    timer={timer}
+                                    isSold={isSold}
+                                />
+                            </div>
+                        </div>
                     </div>
 
-                    {/* Mobile/Tablet Feed Panel */}
+                    {/* Tablet/Mobile Feed Tabs */}
                     <div className="lg:hidden">{renderFeedPanel()}</div>
                 </div>
 
                 {/* Desktop Right Column Feed */}
-                <div className="hidden lg:block lg:col-span-4 sticky top-4">{renderFeedPanel()}</div>
+                <div className="hidden lg:block lg:col-span-4">{renderFeedPanel()}</div>
             </div>
 
-            {/* Mobile & Tablet Sticky Bid & Timer Bar */}
-            <div
-                className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 px-3 py-2.5 shadow-lg"
-                style={{ paddingBottom: 'max(0.625rem, env(safe-area-inset-bottom))' }}
-            >
-                <div className="max-w-2xl mx-auto flex items-center gap-2.5">
+            {/* Compact RTM Modal / Bottom Sheet */}
+            {tournamentId && hasActiveRtm && (
+                <RtmAuctionPanel
+                    tournamentId={tournamentId}
+                    rtmState={rtmState}
+                    currentPlayer={currentPlayer}
+                    teams={auctionState.teams}
+                    myTeamCode={myTeam?.code || myTeam?.id}
+                    onCompletedRefresh={() => {
+                        refreshRtmState();
+                        if (socket) socket.emit('auction:request_sync');
+                    }}
+                />
+            )}
+
+            {/* Mobile & Tablet Sticky Bid Bar (Positioned Above Phase-Aware Bottom Nav on < md) */}
+            <div className="lg:hidden fixed left-0 right-0 z-30 bottom-[calc(58px+env(safe-area-inset-bottom))] md:bottom-0 bg-white/95 backdrop-blur-md border-t border-slate-200 px-3 py-2 shadow-lg">
+                <div className="max-w-2xl mx-auto flex items-center gap-2">
                     <AuctionTimerCard
                         compact
                         timerEndsAt={timerEndsAt}
@@ -1253,10 +1218,9 @@ const AuctionPage = () => {
                         timer={timer}
                         isSold={isSold}
                     />
-
                     {isSpectator ? (
-                        <div className="flex-1 py-2.5 px-3 rounded-xl bg-slate-100 text-slate-600 text-xs font-bold text-center">
-                            Spectator View · Current {formatPrice(currentBid)}
+                        <div className="flex-1 py-2 px-3 rounded-xl bg-slate-100 text-slate-600 text-xs font-bold text-center truncate">
+                            Spectator · {formatPrice(currentBid)}
                         </div>
                     ) : (
                         <button
@@ -1264,14 +1228,14 @@ const AuctionPage = () => {
                             onClick={() => handleBid(nextBidValue)}
                             disabled={!canBid || isBidding}
                             className={cn(
-                                'flex-1 py-2.5 px-4 rounded-xl font-bold text-sm flex items-center justify-between gap-2 transition-colors',
+                                'flex-1 min-h-[44px] px-3.5 rounded-xl font-bold text-xs sm:text-sm flex items-center justify-between gap-2 transition-colors',
                                 !canBid || isBidding
                                     ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
                                     : 'bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white shadow-sm'
                             )}
                         >
-                            <span className="truncate text-left">
-                                {isBidding ? 'Placing Bid...' : bidBlockReason || 'Place Bid'}
+                            <span className="truncate">
+                                {isBidding ? 'Bidding...' : bidBlockReason || 'Place Bid'}
                             </span>
                             <span className="font-black tabular-nums shrink-0">
                                 ₹{nextBidDetails.value} {nextBidDetails.unit}

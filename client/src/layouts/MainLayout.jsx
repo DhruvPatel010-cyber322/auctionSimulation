@@ -10,6 +10,7 @@ import RouteFallback from '../components/RouteFallback';
 import ErrorBoundary from '../components/ErrorBoundary';
 import TeamLogo from '../components/TeamLogo';
 import { getTeamLogo, normalizeTeamCode, IPL_TEAM_LOGOS } from '../utils/teamLogos';
+import { resolveParticipantMobileNav, isRouteInList } from '../utils/mobileNavigation';
 
 const MainLayout = () => {
     const navigate = useNavigate();
@@ -20,9 +21,14 @@ const MainLayout = () => {
     const [teamDetails, setTeamDetails] = useState(team);
     const [activeUsers, setActiveUsers] = useState([]);
     const [seasonEntryStatus, setSeasonEntryStatus] = useState(null);
+    const [tradingStatus, setTradingStatus] = useState({ seasonId: null, isOpen: false });
     const [showEndedModal, setShowEndedModal] = useState(false);
 
     const activeSeasonId = team?.seasonId || team?.tournamentId || null;
+    const isTradingOpen =
+        tradingStatus.seasonId && activeSeasonId && String(tradingStatus.seasonId) === String(activeSeasonId)
+            ? Boolean(tradingStatus.isOpen)
+            : false;
     const activeTeamCode = normalizeTeamCode(
         teamDetails?.seasonId === activeSeasonId
             ? (teamDetails?.code || teamDetails?.teamCode || teamDetails?.id || team?.code || team?.teamCode || team?.id)
@@ -60,6 +66,11 @@ const MainLayout = () => {
             .then((res) => {
                 if (cancelled) return;
                 setSeasonEntryStatus(res);
+                if (typeof res?.isTradingOpen === 'boolean') {
+                    setTradingStatus({ seasonId: activeSeasonId, isOpen: res.isTradingOpen });
+                } else if (typeof res?.season?.isTradingOpen === 'boolean') {
+                    setTradingStatus({ seasonId: activeSeasonId, isOpen: res.season.isTradingOpen });
+                }
                 if (res?.shouldShowEndedPopup) {
                     setShowEndedModal(true);
                 }
@@ -123,6 +134,10 @@ const MainLayout = () => {
         if (socket && team) {
             const targetCode = normalizeTeamCode(team.code || team.teamCode || team.id);
             const handleUpdate = (data) => {
+                if (data?.seasonId && activeSeasonId && String(data.seasonId) !== String(activeSeasonId)) return;
+                if (typeof data?.isTradingOpen === 'boolean' && activeSeasonId) {
+                    setTradingStatus({ seasonId: activeSeasonId, isOpen: data.isTradingOpen });
+                }
                 if (Array.isArray(data?.teams) && targetCode) {
                     const myData = data.teams.find(
                         t => normalizeTeamCode(t.code || t.teamCode || t.id) === targetCode
@@ -161,16 +176,21 @@ const MainLayout = () => {
                 }
             };
 
+            const handleTradingStatus = (payload) => {
+                const incomingSeasonId = payload?.seasonId || payload?.tournamentId;
+                if (incomingSeasonId && activeSeasonId && String(incomingSeasonId) !== String(activeSeasonId)) return;
+                if (typeof payload?.isTradingOpen === 'boolean' && activeSeasonId) {
+                    setTradingStatus({ seasonId: activeSeasonId, isOpen: payload.isTradingOpen });
+                }
+            };
+
             socket.on('auction:state', handleUpdate);
             socket.on('auction:sync', handleUpdate);
             socket.on('team:update', handleTeamUpdate);
             socket.on('users:active_list', handleUserList);
             socket.on('season:phase_changed', handleSeasonEvent);
             socket.on('season:ended', handleSeasonEvent);
-            // Server already pushes auction:sync on initial connection; request sync here only if reusing an existing socket
-            if (socket.connected) {
-                socket.emit('auction:request_sync');
-            }
+            socket.on('trading:status', handleTradingStatus);
 
             return () => {
                 socket.off('auction:state', handleUpdate);
@@ -179,6 +199,7 @@ const MainLayout = () => {
                 socket.off('users:active_list', handleUserList);
                 socket.off('season:phase_changed', handleSeasonEvent);
                 socket.off('season:ended', handleSeasonEvent);
+                socket.off('trading:status', handleTradingStatus);
             };
         }
     }, [socket, team, activeSeasonId, checkCurrentSeasonStatus]);
@@ -263,7 +284,7 @@ const MainLayout = () => {
             {/* Main Content Area */}
             <main className="flex-1 md:ml-64 flex flex-col h-screen overflow-hidden">
                 {/* Top Header */}
-                <header className="bg-white/80 backdrop-blur-md border-b border-gray-200 px-6 py-4 flex items-center justify-between sticky top-0 z-20">
+                <header className="bg-white/80 backdrop-blur-md border-b border-gray-200 px-3 sm:px-6 py-3 sm:py-4 flex items-center justify-between sticky top-0 z-20 pt-safe">
                     <div className="md:hidden">
                         <h1 className="text-xl font-black text-auction-primary">Auction <span className="text-auction-secondary">Arena</span></h1>
                     </div>
@@ -328,7 +349,7 @@ const MainLayout = () => {
                     </div>
                 </header>
 
-                <div className="flex-1 overflow-y-auto p-4 md:p-8 pb-24">
+                <div className="flex-1 overflow-y-auto overflow-x-hidden p-3 sm:p-4 md:p-8 pb-[calc(5.25rem+env(safe-area-inset-bottom))] md:pb-8">
                     {isReadOnlySeason && (
                         <div className="mb-4 px-4 py-3 rounded-2xl bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-3 text-amber-900 text-xs">
                             <div className="flex items-center gap-2 font-bold">
@@ -383,22 +404,38 @@ const MainLayout = () => {
                 />
             )}
 
-            {/* Mobile Bottom Navigation */}
+            {/* Phase-Aware Mobile Bottom Navigation */}
             {(() => {
-                const primaryPaths = ['/dashboard', '/select-playing-xi', '/match-centre', '/points-table', '/player-points'];
-                const primaryItems = navItems.filter(item => !item.hidden && primaryPaths.includes(item.path)).sort((a,b) => primaryPaths.indexOf(a.path) - primaryPaths.indexOf(b.path));
-                const moreItems = navItems.filter(item => !item.hidden && !primaryPaths.includes(item.path));
+                const { primaryItems, moreItems } = resolveParticipantMobileNav({
+                    navItems,
+                    seasonPhase:
+                        seasonEntryStatus?.season?.seasonPhase ||
+                        seasonEntryStatus?.tournament?.seasonPhase ||
+                        null,
+                    seasonStatus:
+                        seasonEntryStatus?.season?.status ||
+                        seasonEntryStatus?.tournament?.status ||
+                        null,
+                    isTradingOpen,
+                    isReadOnly: isReadOnlySeason
+                });
+                const isMoreActive = isMobileMenuOpen || isRouteInList(location.pathname, moreItems);
+
                 return (
                     <>
-                        <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-white shadow-[0_-4px_6px_-1px_rgba(0,0,0,0.07)] z-30 border-t border-gray-100 flex items-stretch"
-                            style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}>
+                        <nav
+                            aria-label="Mobile Navigation"
+                            className="md:hidden fixed bottom-0 left-0 right-0 bg-white/95 backdrop-blur-md shadow-[0_-4px_12px_-2px_rgba(0,0,0,0.08)] z-30 border-t border-gray-100 flex items-stretch"
+                            style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
+                        >
                             {primaryItems.map((item) => (
                                 <NavLink
                                     key={item.path}
                                     to={item.path}
+                                    onClick={() => setIsMobileMenuOpen(false)}
                                     className={({ isActive }) =>
                                         cn(
-                                            "flex-1 flex flex-col items-center justify-center gap-0.5 py-2.5 transition-colors relative",
+                                            "flex-1 min-w-0 min-h-[56px] flex flex-col items-center justify-center gap-0.5 px-1 py-2 transition-colors relative",
                                             isActive ? "text-auction-primary" : "text-gray-400"
                                         )
                                     }
@@ -408,10 +445,12 @@ const MainLayout = () => {
                                             {isActive && (
                                                 <span className="absolute top-0 left-1/2 -translate-x-1/2 w-8 h-0.5 rounded-full bg-auction-primary" />
                                             )}
-                                            <item.icon size={22} strokeWidth={isActive ? 2.5 : 1.8} />
-                                            <span className="text-[10px] font-semibold tracking-tight">{item.name}</span>
+                                            <item.icon size={20} strokeWidth={isActive ? 2.4 : 1.8} className="shrink-0" />
+                                            <span className="text-[10px] font-semibold tracking-tight leading-tight truncate max-w-full">
+                                                {item.shortLabel || item.name}
+                                            </span>
                                             {checkIsNew(item.name) && (
-                                                <span className="absolute top-1.5 right-1/4 bg-red-500 text-white text-[7px] font-black px-1 py-0.5 rounded-full shadow-sm animate-pulse uppercase">New</span>
+                                                <span className="absolute top-1 right-1/4 bg-red-500 text-white text-[7px] font-black px-1 py-0.5 rounded-full shadow-sm animate-pulse uppercase">New</span>
                                             )}
                                         </>
                                     )}
@@ -420,21 +459,20 @@ const MainLayout = () => {
 
                             {/* More Button */}
                             <button
+                                type="button"
                                 onClick={() => setIsMobileMenuOpen(prev => !prev)}
+                                aria-expanded={isMobileMenuOpen}
+                                aria-label="More navigation options"
                                 className={cn(
-                                    "flex-1 flex flex-col items-center justify-center gap-0.5 py-2.5 transition-colors relative",
-                                    isMobileMenuOpen ? "text-auction-primary" : "text-gray-400"
+                                    "flex-1 min-w-0 min-h-[56px] flex flex-col items-center justify-center gap-0.5 px-1 py-2 transition-colors relative",
+                                    isMoreActive ? "text-auction-primary" : "text-gray-400"
                                 )}
                             >
-                                {isMobileMenuOpen && (
+                                {isMoreActive && (
                                     <span className="absolute top-0 left-1/2 -translate-x-1/2 w-8 h-0.5 rounded-full bg-auction-primary" />
                                 )}
-                                <div className="flex flex-col gap-[3px] items-center">
-                                    <span className={cn("block w-4 h-0.5 rounded-full transition-all", isMobileMenuOpen ? "bg-auction-primary" : "bg-gray-400")} />
-                                    <span className={cn("block w-4 h-0.5 rounded-full transition-all", isMobileMenuOpen ? "bg-auction-primary" : "bg-gray-400")} />
-                                    <span className={cn("block w-4 h-0.5 rounded-full transition-all", isMobileMenuOpen ? "bg-auction-primary" : "bg-gray-400")} />
-                                </div>
-                                <span className="text-[10px] font-semibold tracking-tight">More</span>
+                                <Menu size={20} strokeWidth={isMoreActive ? 2.4 : 1.8} className="shrink-0" />
+                                <span className="text-[10px] font-semibold tracking-tight leading-tight truncate max-w-full">More</span>
                             </button>
                         </nav>
 
@@ -448,13 +486,13 @@ const MainLayout = () => {
 
                         {/* More Drawer */}
                         <div className={cn(
-                            "md:hidden fixed left-0 right-0 bottom-[57px] bg-white z-50 rounded-t-3xl shadow-2xl border-t border-gray-100 transition-all duration-300",
+                            "md:hidden fixed left-0 right-0 bottom-[calc(57px+env(safe-area-inset-bottom))] max-h-[75dvh] overflow-y-auto bg-white z-50 rounded-t-3xl shadow-2xl border-t border-gray-100 transition-all duration-300",
                             isMobileMenuOpen ? "translate-y-0 opacity-100" : "translate-y-full opacity-0 pointer-events-none"
                         )}>
-                            <div className="flex justify-center pt-3 pb-1">
+                            <div className="flex justify-center pt-3 pb-1 sticky top-0 bg-white z-10">
                                 <div className="w-10 h-1 rounded-full bg-gray-200" />
                             </div>
-                            <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest px-5 pb-2">Navigation</p>
+                            <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest px-5 pb-2">More Navigation</p>
                             <div className="px-4 pb-4 grid grid-cols-2 gap-2">
                                 {moreItems.map((item) => (
                                     <NavLink
@@ -463,20 +501,21 @@ const MainLayout = () => {
                                         onClick={() => setIsMobileMenuOpen(false)}
                                         className={({ isActive }) =>
                                             cn(
-                                                "flex items-center gap-3 px-4 py-3.5 rounded-2xl font-bold text-sm transition-all",
+                                                "flex items-center gap-2.5 px-3.5 py-3 rounded-2xl font-bold text-xs sm:text-sm transition-all min-w-0",
                                                 isActive
                                                     ? "bg-auction-primary text-white shadow-md"
                                                     : "bg-gray-50 text-gray-600 hover:bg-gray-100"
                                             )
                                         }
                                     >
-                                        <item.icon size={18} strokeWidth={2} />
-                                        <span>{item.name}</span>
+                                        <item.icon size={18} strokeWidth={2} className="shrink-0" />
+                                        <span className="truncate">{item.name}</span>
                                     </NavLink>
                                 ))}
                             </div>
                             <div className="px-4 pb-5 border-t border-gray-50 pt-3">
                                 <button
+                                    type="button"
                                     onClick={() => { logout(); setIsMobileMenuOpen(false); }}
                                     className="w-full py-3 px-4 rounded-xl border border-red-100 text-sm font-bold text-red-600 hover:bg-red-50 transition-colors flex items-center justify-center gap-2"
                                 >

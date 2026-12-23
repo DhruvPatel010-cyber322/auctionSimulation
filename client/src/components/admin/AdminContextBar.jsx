@@ -68,7 +68,7 @@ const AdminContextBar = ({ compactMobile = false }) => {
         <div
             className={cn(
                 compactMobile
-                    ? 'bg-white border-b border-[#E2E8F0] px-4 py-2.5 flex flex-wrap items-center gap-2'
+                    ? 'bg-white border-b border-[#E2E8F0] px-3 py-2 flex items-center gap-1.5 w-full min-w-0'
                     : 'flex items-center gap-2'
             )}
         >
@@ -77,7 +77,10 @@ const AdminContextBar = ({ compactMobile = false }) => {
                 value={selectedParentId}
                 onChange={(e) => handleParentChange(e.target.value)}
                 disabled={loading || parentTournaments.length === 0}
-                className="h-8 px-2.5 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] text-xs font-medium text-[#111827] focus:outline-none focus:border-[#059669] max-w-[165px] truncate cursor-pointer"
+                className={cn(
+                    'h-8 px-2 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] text-xs font-medium text-[#111827] focus:outline-none focus:border-[#059669] truncate cursor-pointer',
+                    compactMobile ? 'flex-1 min-w-0' : 'max-w-[165px]'
+                )}
             >
                 {parentTournaments.length === 0 ? (
                     <option value="">No tournaments</option>
@@ -90,14 +93,17 @@ const AdminContextBar = ({ compactMobile = false }) => {
                 )}
             </select>
 
-            <span className="text-[#CBD5E1] text-xs select-none">/</span>
+            <span className="text-[#CBD5E1] text-xs select-none shrink-0">/</span>
 
             <select
                 aria-label="Selected Child Season"
                 value={selectedSeasonId}
                 onChange={(e) => handleSeasonChange(e.target.value)}
                 disabled={loading || !selectedParent || seasonsForParent.length === 0}
-                className="h-8 px-2.5 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] text-xs font-medium text-[#111827] focus:outline-none focus:border-[#059669] max-w-[165px] truncate cursor-pointer"
+                className={cn(
+                    'h-8 px-2 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] text-xs font-medium text-[#111827] focus:outline-none focus:border-[#059669] truncate cursor-pointer',
+                    compactMobile ? 'flex-1 min-w-0' : 'max-w-[165px]'
+                )}
             >
                 {seasonsForParent.length === 0 ? (
                     <option value="">No seasons</option>
@@ -136,7 +142,7 @@ const AdminContextBar = ({ compactMobile = false }) => {
                 type="button"
                 onClick={() => refreshContext(true)}
                 disabled={loading}
-                className="h-8 w-8 inline-flex items-center justify-center rounded-lg border border-[#E2E8F0] bg-white hover:bg-[#F8FAFC] text-[#64748B] hover:text-[#111827] transition-colors disabled:opacity-50"
+                className="h-8 w-8 shrink-0 inline-flex items-center justify-center rounded-lg border border-[#E2E8F0] bg-white hover:bg-[#F8FAFC] text-[#64748B] hover:text-[#111827] transition-colors disabled:opacity-50"
                 title="Refresh tournament and season context"
                 aria-label="Refresh tournament and season context"
             >

@@ -550,7 +550,7 @@ const TournamentSelectPage = () => {
 
             {showCreateModal && (
                 <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-                    <div className="bg-white rounded-3xl p-8 max-w-md w-full shadow-2xl animate-in zoom-in-95">
+                    <div className="bg-white rounded-3xl p-5 sm:p-8 max-w-md w-full max-h-[90dvh] overflow-y-auto shadow-2xl animate-in zoom-in-95">
                         <h2 className="text-2xl font-black text-gray-900 mb-2">New IPL Parent Tournament</h2>
                         <p className="text-gray-500 mb-6">Create an IPL competition container, then add Season 1, 2, 3+ inside it.</p>
 
