@@ -265,6 +265,16 @@ export async function getTeamRetentionState(seasonId, teamCode, deps = {}) {
     }));
 
     const rtmSummary = computeAvailableRtmCards(team, config);
+    const initialPurse = Number(team.totalPurse || 120);
+    const retentionSpend = Number(team.retentionCost || 0);
+    const postRetentionPurse = Number((initialPurse - retentionSpend).toFixed(2));
+    const lockSummary = (ctx.seasonDoc.rtmLockSummaries || []).find(
+        (s) => String(s.teamCode || '').toUpperCase() === String(team.code || '').toUpperCase()
+    ) || null;
+    const allocatedRtmAtRetention = lockSummary
+        ? Number(lockSummary.totalAllocatedRtmCards ?? 0)
+        : Math.max(0, rtmSummary.baseRtm + rtmSummary.unusedSlots + rtmSummary.bonusRtm);
+    const liveRemainingPurse = Number(team.remainingPurse);
 
     return {
         seasonId: ctx.seasonId,
@@ -288,11 +298,28 @@ export async function getTeamRetentionState(seasonId, teamCode, deps = {}) {
         retentionConfig: config,
         maxRetentions,
         remainingSlots: Math.max(0, maxRetentions - retainedCount),
-        retentionCost: Number(team.retentionCost || 0),
-        totalPurse: Number(team.totalPurse || 120),
-        remainingPurse: Number(team.remainingPurse),
+        retentionCost: retentionSpend,
+        totalPurse: initialPurse,
+        postRetentionPurse,
+        remainingPurse: liveRemainingPurse,
         expectedRtmCards: rtmSummary.availableRtm,
         rtmBreakdown: rtmSummary,
+        retentionSummary: {
+            retainedCount,
+            unusedSlots: Math.max(0, maxRetentions - retainedCount),
+            initialPurse,
+            retentionCost: retentionSpend,
+            postRetentionPurse,
+            allocatedRtmCards: allocatedRtmAtRetention,
+            rtmSnapshotSource: lockSummary ? 'LOCK_SNAPSHOT' : 'DERIVED_FROM_RETENTION_COUNTS'
+        },
+        currentBalances: {
+            remainingPurse: liveRemainingPurse,
+            totalSpent: Number(team.totalSpent || 0),
+            squadSize: Number(team.squadSize || 0),
+            usedRtmCards: Number(team.usedRtmCards || 0),
+            remainingRtmCards: rtmSummary.availableRtm
+        },
         selectedRetentions,
         eligiblePlayers
     };

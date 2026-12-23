@@ -1,51 +1,77 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useSocket } from '../context/SocketContext';
 import { useAuth } from '../context/AuthContext';
-import { Users, Wallet, Trophy, Gavel, ArrowRight, Clock, AlertCircle, LogOut, Plane, Check } from 'lucide-react';
+import {
+    Users,
+    Wallet,
+    Trophy,
+    Gavel,
+    ArrowRight,
+    Plane,
+    Check,
+    ArrowLeftRight,
+    Shield,
+    TrendingDown,
+    ChevronDown
+} from 'lucide-react';
 import { Link } from 'react-router-dom';
-import { TEAM_COLORS } from '../constants/teamColors';
 import { getTeams } from '../services/api';
-import { toCr } from '../utils/formatCurrency';
+import { toCr, formatAuctionPrice } from '../utils/formatCurrency';
 import { PageErrorState } from '../components/FormFeedback';
 import { extractApiError, retryReadOperation } from '../utils/errorHandling';
 
 const DashboardPage = () => {
     const { socket } = useSocket();
-    const { user, logout } = useAuth();
+    const { user } = useAuth();
     const [stats, setStats] = useState({
-        budget: 120, // 120 Cr
+        budget: 120,
+        totalPurse: 120,
         squadCount: 0,
         overseasCount: 0,
         totalSpent: 0
     });
-    const [auctionStatus, setAuctionStatus] = useState({
+    const [auctionMeta, setAuctionMeta] = useState({
         currentPlayer: null,
         currentBid: 0,
         highestBidder: null,
-        timer: 20,
-        isSold: false
+        isSold: false,
+        status: 'WAITING',
+        seasonPhase: 'NOT_STARTED',
+        isReadOnly: false,
+        nextEligibleSet: null,
+        setState: null,
+        auctionConfig: {
+            defaultPurse: 120,
+            maxSquadSize: 25,
+            maxOverseas: 8,
+            minSquadSize: null
+        }
     });
     const [loadError, setLoadError] = useState('');
     const [retrying, setRetrying] = useState(false);
 
-    // Get static team info for ID/Name
-    const teamId = user?.id || user?.code || user?.teamCode;
+    const teamId = user?.code || user?.teamCode || user?.id;
     const activeSeasonId = user?.seasonId || user?.tournamentId || null;
-    const teamColor = TEAM_COLORS[teamId?.toLowerCase()] || '#2563eb';
 
-    const fetchTeamData = React.useCallback(async () => {
+    const fetchTeamData = useCallback(async () => {
         if (!teamId || user?.role === 'spectator') return;
         setRetrying(true);
         setLoadError('');
         try {
             const teams = await retryReadOperation(() => getTeams(activeSeasonId));
-            const myData = teams.find(t => (t.code || t.id)?.toLowerCase() === teamId?.toLowerCase());
+            const myData = (Array.isArray(teams) ? teams : []).find(
+                t => String(t.code || t.id || '').toLowerCase() === String(teamId).toLowerCase()
+            );
             if (myData) {
+                const initialPurse = Number(myData.totalPurse ?? 120);
+                const remaining = Number(myData.remainingPurse ?? initialPurse);
+                const spent = myData.totalSpent != null ? Number(myData.totalSpent) : Math.max(0, initialPurse - remaining);
                 setStats({
-                    budget: myData.remainingPurse,
-                    squadCount: myData.squadSize,
-                    overseasCount: myData.overseasCount,
-                    totalSpent: 120 - myData.remainingPurse
+                    budget: remaining,
+                    totalPurse: initialPurse,
+                    squadCount: Number(myData.squadSize ?? 0),
+                    overseasCount: Number(myData.overseasCount ?? 0),
+                    totalSpent: spent
                 });
             }
         } catch (err) {
@@ -58,12 +84,8 @@ const DashboardPage = () => {
 
     useEffect(() => {
         if (!socket) return;
-        let cancelled = false;
-        if (!cancelled) {
-            fetchTeamData();
-        }
+        fetchTeamData();
 
-        // Server pushes auction:sync on initial connect; request sync here when navigating with an existing socket
         if (socket.connected) {
             socket.emit('auction:request_sync');
         }
@@ -72,105 +94,206 @@ const DashboardPage = () => {
             if (state?.seasonId && activeSeasonId && String(state.seasonId) !== String(activeSeasonId)) {
                 return;
             }
-            // 1. Update Global Auction Status
-            setAuctionStatus({
-                currentPlayer: state.currentPlayer,
-                currentBid: state.currentBid,
-                highestBidder: state.highestBidder,
-                timer: state.timer,
-                isSold: state.isSold
-            });
+            setAuctionMeta(prev => ({
+                ...prev,
+                currentPlayer: state.currentPlayer ?? null,
+                currentBid: Number(state.currentBid ?? 0),
+                highestBidder: state.highestBidder ?? null,
+                isSold: Boolean(state.isSold),
+                status: state.status || prev.status,
+                seasonPhase: state.seasonPhase || prev.seasonPhase,
+                isReadOnly: Boolean(state.isReadOnly),
+                nextEligibleSet: state.nextEligibleSet !== undefined ? state.nextEligibleSet : prev.nextEligibleSet,
+                setState: state.setState || prev.setState,
+                auctionConfig: state.auctionConfig ? { ...prev.auctionConfig, ...state.auctionConfig } : prev.auctionConfig
+            }));
 
-            // 2. Find MY updated team stats from the array
-            // Socket sync is still real-time source of truth
-            if (state.teams && teamId) {
-                const myData = state.teams.find(t => (t.code || t.id)?.toLowerCase() === teamId?.toLowerCase());
+            if (Array.isArray(state.teams) && teamId) {
+                const myData = state.teams.find(
+                    t => String(t.code || t.id || '').toLowerCase() === String(teamId).toLowerCase()
+                );
                 if (myData) {
+                    const initialPurse = Number(myData.totalPurse ?? state.auctionConfig?.defaultPurse ?? 120);
+                    const remaining = Number(myData.remainingPurse ?? myData.budget ?? initialPurse);
+                    const spent = myData.totalSpent != null ? Number(myData.totalSpent) : Math.max(0, initialPurse - remaining);
                     setStats({
-                        budget: myData.budget || myData.remainingPurse, // Handle both structures if mixed
-                        squadCount: myData.squadCount || myData.squadSize || 0,
-                        overseasCount: myData.overseasCount || 0,
-                        totalSpent: 120 - (myData.budget || myData.remainingPurse)
+                        budget: remaining,
+                        totalPurse: initialPurse,
+                        squadCount: Number(myData.squadSize ?? myData.squadCount ?? 0),
+                        overseasCount: Number(myData.overseasCount ?? 0),
+                        totalSpent: spent
                     });
                 }
             }
         };
 
-        // Listen for sync, full state, and lightweight incremental bid updates
         const handleBidUpdate = (bidUpdate) => {
             if (bidUpdate?.seasonId && activeSeasonId && String(bidUpdate.seasonId) !== String(activeSeasonId)) {
                 return;
             }
-            setAuctionStatus(prev => ({
+            setAuctionMeta(prev => ({
                 ...prev,
                 currentBid: bidUpdate?.currentBid ?? prev.currentBid,
-                highestBidder: bidUpdate?.highestBidder !== undefined ? bidUpdate.highestBidder : prev.highestBidder,
-                timer: bidUpdate?.timer ?? prev.timer
+                highestBidder: bidUpdate?.highestBidder !== undefined ? bidUpdate.highestBidder : prev.highestBidder
             }));
         };
-        socket.on('auction:sync', handleUpdate);
-        socket.on('auction:state', handleUpdate);
-        socket.on('auction:bid_update', handleBidUpdate);
 
-        // Listen for team-specific updates (e.g., after player sold)
         const handleTeamUpdate = (update) => {
             if (update?.seasonId && activeSeasonId && String(update.seasonId) !== String(activeSeasonId)) {
                 return;
             }
-            if (update.teamCode?.toLowerCase() === teamId?.toLowerCase()) {
-                setStats(prev => ({
-                    ...prev,
-                    budget: update.remainingPurse,
-                    squadCount: update.squadSize,
-                    overseasCount: update.overseasCount
-                }));
+            if (update.teamCode?.toLowerCase() === String(teamId || '').toLowerCase()) {
+                setStats(prev => {
+                    const remaining = Number(update.remainingPurse ?? prev.budget);
+                    const spent = update.totalSpent != null ? Number(update.totalSpent) : Math.max(0, prev.totalPurse - remaining);
+                    return {
+                        ...prev,
+                        budget: remaining,
+                        totalSpent: spent,
+                        squadCount: Number(update.squadSize ?? prev.squadCount),
+                        overseasCount: Number(update.overseasCount ?? prev.overseasCount)
+                    };
+                });
             }
         };
-        socket.on('team:update', handleTeamUpdate);
 
-        // Also listen for detailed events for immediate feedback
         const handleAuctionStart = (data) => {
             if (data?.seasonId && activeSeasonId && String(data.seasonId) !== String(activeSeasonId)) {
                 return;
             }
-            setAuctionStatus(prev => ({ ...prev, currentPlayer: data.currentPlayer, currentBid: data.currentBid, isSold: false }));
+            setAuctionMeta(prev => ({
+                ...prev,
+                currentPlayer: data.currentPlayer ?? null,
+                currentBid: Number(data.currentBid ?? 0),
+                isSold: false,
+                status: 'ACTIVE'
+            }));
         };
+
+        socket.on('auction:sync', handleUpdate);
+        socket.on('auction:state', handleUpdate);
+        socket.on('auction:bid_update', handleBidUpdate);
+        socket.on('team:update', handleTeamUpdate);
         socket.on('auctionStart', handleAuctionStart);
 
-        const handleBidPlaced = ({ amount, team }) => {
-            // Optional: visual flair
-        };
-        socket.on('bidPlaced', handleBidPlaced);
-
         return () => {
-            cancelled = true;
             socket.off('auction:sync', handleUpdate);
             socket.off('auction:state', handleUpdate);
             socket.off('auction:bid_update', handleBidUpdate);
             socket.off('team:update', handleTeamUpdate);
             socket.off('auctionStart', handleAuctionStart);
-            socket.off('bidPlaced', handleBidPlaced);
         };
-    }, [socket, teamId, activeSeasonId, user?.role, fetchTeamData]);
+    }, [socket, teamId, activeSeasonId, fetchTeamData]);
 
-    // Calculate progress
-    const pursePercentage = (stats.budget / 120) * 100;
-    const squadPercentage = (stats.squadCount / 25) * 100;
+    const maxSquadSize = Number(auctionMeta.auctionConfig?.maxSquadSize || 25);
+    const maxOverseas = Number(auctionMeta.auctionConfig?.maxOverseas || 8);
+    const minSquadSize =
+        auctionMeta.auctionConfig?.minSquadSize != null && auctionMeta.auctionConfig.minSquadSize > 0
+            ? Number(auctionMeta.auctionConfig.minSquadSize)
+            : null;
+    const totalPurse = Number(stats.totalPurse || auctionMeta.auctionConfig?.defaultPurse || 120);
+    const pursePercentage = totalPurse > 0 ? Math.max(0, Math.min(100, (stats.budget / totalPurse) * 100)) : 0;
 
-    return (
-        <div className="space-y-6 animate-in fade-in duration-500">
-            {/* Header */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div>
-                    <h1 className="text-2xl md:text-3xl font-black text-gray-900 tracking-tight">Team Dashboard</h1>
-                    <p className="text-sm text-gray-500">Real-time overview of your auction status.</p>
+    const isAuctionPhase =
+        !auctionMeta.isReadOnly &&
+        (auctionMeta.seasonPhase === 'AUCTION_STARTED' ||
+            Boolean(auctionMeta.currentPlayer && ['ACTIVE', 'PAUSED'].includes(auctionMeta.status)));
+    const isRetentionPhase = !auctionMeta.isReadOnly && auctionMeta.seasonPhase === 'RETENTION_STARTED';
+
+    const shortcuts = isRetentionPhase
+        ? [
+              { to: '/retention', label: 'Retention', icon: Shield, tone: 'bg-blue-50 text-blue-600' },
+              { to: '/teams', label: 'Teams', icon: Users, tone: 'bg-emerald-50 text-emerald-600' },
+              { to: '/players', label: 'Players', icon: Gavel, tone: 'bg-indigo-50 text-indigo-600' },
+              { to: '/points-table', label: 'Points', icon: Trophy, tone: 'bg-amber-50 text-amber-600' }
+          ]
+        : isAuctionPhase
+        ? [
+              { to: '/players', label: 'Players', icon: Users, tone: 'bg-indigo-50 text-indigo-600' },
+              { to: '/teams', label: 'Teams', icon: Shield, tone: 'bg-emerald-50 text-emerald-600' },
+              { to: '/trade', label: 'Trade', icon: ArrowLeftRight, tone: 'bg-blue-50 text-blue-600' },
+              { to: '/select-playing-xi', label: 'Playing XI', icon: Check, tone: 'bg-amber-50 text-amber-600' }
+          ]
+        : [
+              { to: '/select-playing-xi', label: 'Playing XI', icon: Check, tone: 'bg-blue-50 text-blue-600' },
+              { to: '/points-table', label: 'Points Table', icon: Trophy, tone: 'bg-amber-50 text-amber-600' },
+              { to: '/trade', label: 'Trade', icon: ArrowLeftRight, tone: 'bg-emerald-50 text-emerald-600' },
+              { to: '/teams', label: 'Teams', icon: Users, tone: 'bg-indigo-50 text-indigo-600' }
+          ];
+
+    const liveAuctionCard = (
+        <div className="bg-gray-900 text-white p-4 sm:p-6 rounded-2xl sm:rounded-3xl shadow-lg relative overflow-hidden">
+            <div className="absolute top-0 right-0 w-48 h-48 bg-white/5 rounded-full blur-3xl -translate-y-1/2 translate-x-1/2 pointer-events-none" />
+            <div className="relative z-10 flex items-start justify-between gap-3">
+                <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 mb-1">
+                        <span className={`w-2 h-2 rounded-full ${isAuctionPhase ? 'bg-red-500 animate-pulse' : 'bg-gray-500'}`} />
+                        <span className="text-[10px] font-bold uppercase tracking-widest text-gray-400">
+                            {auctionMeta.isReadOnly ? 'Season Ended' : isAuctionPhase ? 'Live Auction' : 'Auction Room'}
+                        </span>
+                    </div>
+                    <h3 className="text-base sm:text-xl font-black leading-snug break-words">
+                        {auctionMeta.currentPlayer ? (
+                            <span className="inline-flex items-center gap-1.5 flex-wrap">
+                                <span className="text-blue-400">{auctionMeta.currentPlayer.name}</span>
+                                {auctionMeta.currentPlayer.isOverseas && <Plane size={15} className="text-blue-300 shrink-0" />}
+                            </span>
+                        ) : auctionMeta.nextEligibleSet ? (
+                            <span className="text-gray-200">Next Set: {auctionMeta.nextEligibleSet.setName}</span>
+                        ) : (
+                            <span className="text-gray-300">Waiting for next player...</span>
+                        )}
+                    </h3>
+                    {auctionMeta.highestBidder?.name && (
+                        <p className="text-xs text-emerald-300 font-semibold mt-1 truncate">
+                            Leading: {auctionMeta.highestBidder.id || auctionMeta.highestBidder.name}
+                        </p>
+                    )}
                 </div>
 
-                {/* Admin Quick Link */}
+                {auctionMeta.currentPlayer && (
+                    <div className="text-right shrink-0">
+                        <p className="text-[10px] font-bold text-gray-400 uppercase">Current Bid</p>
+                        <p className="text-lg sm:text-2xl font-black tabular-nums whitespace-nowrap">
+                            {formatAuctionPrice(auctionMeta.currentBid)}
+                        </p>
+                    </div>
+                )}
+            </div>
+
+            <div className="relative z-10 mt-3.5 flex items-center justify-between gap-2 flex-wrap">
+                {auctionMeta.nextEligibleSet && auctionMeta.currentPlayer && (
+                    <span className="text-[11px] text-gray-400 font-medium truncate">
+                        {auctionMeta.nextEligibleSet.setName} · {auctionMeta.nextEligibleSet.availableCount} left
+                    </span>
+                )}
+                <Link
+                    to="/auction"
+                    className="ml-auto px-4 py-2 bg-white text-gray-900 rounded-xl font-bold text-xs sm:text-sm hover:bg-gray-100 transition-colors inline-flex items-center gap-1.5 shadow"
+                >
+                    {isAuctionPhase ? 'Join Auction' : 'Open Auction'} <ArrowRight size={15} />
+                </Link>
+            </div>
+        </div>
+    );
+
+    return (
+        <div className="space-y-4 sm:space-y-5 animate-in fade-in duration-300">
+            {/* Compact Header */}
+            <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                    <h1 className="text-xl sm:text-3xl font-black text-gray-900 tracking-tight leading-tight">Dashboard</h1>
+                    <p className="text-xs sm:text-sm text-gray-500 truncate">
+                        {auctionMeta.isReadOnly ? 'Historical read-only season summary.' : 'Live overview of your franchise.'}
+                    </p>
+                </div>
                 {user?.role === 'admin' && (
-                    <Link to="/admin" className="self-start sm:self-auto px-4 py-2 bg-red-600 text-white rounded-xl font-bold text-sm shadow-lg shadow-red-500/30 hover:bg-red-700 transition flex items-center gap-2">
-                        <Gavel size={16} />
-                        Admin Controls
+                    <Link
+                        to="/admin"
+                        className="shrink-0 px-3 py-1.5 sm:px-4 sm:py-2 bg-red-600 text-white rounded-xl font-bold text-xs sm:text-sm shadow hover:bg-red-700 transition inline-flex items-center gap-1.5"
+                    >
+                        <Gavel size={14} />
+                        Admin
                     </Link>
                 )}
             </div>
@@ -184,192 +307,139 @@ const DashboardPage = () => {
                 />
             )}
 
-            {/* Stats Grid */}
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+            {/* Prioritize Live Auction card during auction phase */}
+            {isAuctionPhase && liveAuctionCard}
 
-                {/* STATS CARDS ROW OR SPECTATOR WELCOME */}
-                {user?.role === 'spectator' ? (
-                    <div className="col-span-1 md:col-span-2 lg:col-span-4 bg-gradient-to-r from-blue-600 to-indigo-700 rounded-3xl p-5 sm:p-8 text-white shadow-xl flex flex-col md:flex-row items-center justify-between gap-4 sm:gap-6">
-                        <div>
-                            <h2 className="text-3xl font-black mb-2 flex items-center gap-3">
-                                Welcome to the Arena <Trophy className="text-yellow-400" />
-                            </h2>
-                            <p className="text-blue-100 max-w-lg leading-relaxed">
-                                You are currently in <strong>Spectator Mode</strong>. Watch the drama unfold live, track highest bids, and see which players go to which teams.
-                            </p>
+            {/* Stats Grid: compact 2x2 on mobile */}
+            {user?.role === 'spectator' ? (
+                <div className="bg-gradient-to-r from-blue-600 to-indigo-700 rounded-2xl sm:rounded-3xl p-5 sm:p-7 text-white shadow-lg flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div>
+                        <h2 className="text-xl sm:text-2xl font-black mb-1 flex items-center gap-2">
+                            Spectator Mode <Trophy className="text-yellow-400" size={22} />
+                        </h2>
+                        <p className="text-xs sm:text-sm text-blue-100 max-w-lg">
+                            Follow live bidding, franchise squads, and season standings in real time.
+                        </p>
+                    </div>
+                    <Link
+                        to="/auction"
+                        className="shrink-0 px-5 py-2.5 bg-white text-blue-700 font-bold text-sm rounded-xl shadow inline-flex items-center justify-center gap-2"
+                    >
+                        Live Auction <ArrowRight size={16} />
+                    </Link>
+                </div>
+            ) : (
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
+                    {/* Remaining Purse */}
+                    <div className="bg-white p-3.5 sm:p-5 rounded-2xl shadow-sm border border-gray-100 flex flex-col justify-between">
+                        <div className="flex items-center justify-between gap-1 mb-1">
+                            <p className="text-[10px] sm:text-xs font-bold text-gray-400 uppercase tracking-wider truncate">Purse Left</p>
+                            <Wallet size={15} className="text-emerald-600 shrink-0" />
                         </div>
-                        <Link to="/auction" className="shrink-0 px-5 sm:px-8 py-3 sm:py-4 bg-white text-blue-700 font-bold rounded-xl shadow-lg hover:shadow-xl hover:scale-105 transition-all flex items-center gap-2">
-                            Enter Live Auction <ArrowRight size={20} />
+                        <p className="text-lg sm:text-2xl lg:text-3xl font-black text-gray-900 tabular-nums whitespace-nowrap">
+                            ₹{toCr(stats.budget)} <span className="text-xs sm:text-sm text-gray-400 font-bold">Cr</span>
+                        </p>
+                        <div className="mt-2">
+                            <div className="w-full h-1.5 bg-gray-100 rounded-full overflow-hidden">
+                                <div
+                                    className="h-full bg-gradient-to-r from-green-500 to-emerald-400 transition-all duration-700"
+                                    style={{ width: `${pursePercentage}%` }}
+                                />
+                            </div>
+                        </div>
+                    </div>
+
+                    {/* Total Spent */}
+                    <div className="bg-white p-3.5 sm:p-5 rounded-2xl shadow-sm border border-gray-100 flex flex-col justify-between">
+                        <div className="flex items-center justify-between gap-1 mb-1">
+                            <p className="text-[10px] sm:text-xs font-bold text-gray-400 uppercase tracking-wider truncate">Total Spent</p>
+                            <TrendingDown size={15} className="text-rose-500 shrink-0" />
+                        </div>
+                        <p className="text-lg sm:text-2xl lg:text-3xl font-black text-gray-900 tabular-nums whitespace-nowrap">
+                            ₹{toCr(stats.totalSpent)} <span className="text-xs sm:text-sm text-gray-400 font-bold">Cr</span>
+                        </p>
+                        <p className="text-[10px] sm:text-xs font-semibold text-gray-400 mt-1 tabular-nums">
+                            of ₹{toCr(totalPurse)} Cr
+                        </p>
+                    </div>
+
+                    {/* Squad Size */}
+                    <div className="bg-white p-3.5 sm:p-5 rounded-2xl shadow-sm border border-gray-100 flex flex-col justify-between">
+                        <div className="flex items-center justify-between gap-1 mb-1">
+                            <p className="text-[10px] sm:text-xs font-bold text-gray-400 uppercase tracking-wider truncate">Squad Size</p>
+                            <Users size={15} className="text-blue-600 shrink-0" />
+                        </div>
+                        <p className="text-lg sm:text-2xl lg:text-3xl font-black text-gray-900 tabular-nums">
+                            {stats.squadCount}<span className="text-xs sm:text-sm text-gray-400 font-bold">/{maxSquadSize}</span>
+                        </p>
+                        <p className="text-[10px] sm:text-xs font-semibold text-gray-400 mt-1">
+                            {minSquadSize ? `Min ${minSquadSize} required` : `${Math.max(0, maxSquadSize - stats.squadCount)} slots open`}
+                        </p>
+                    </div>
+
+                    {/* Overseas Slots */}
+                    <div className="bg-white p-3.5 sm:p-5 rounded-2xl shadow-sm border border-gray-100 flex flex-col justify-between">
+                        <div className="flex items-center justify-between gap-1 mb-1">
+                            <p className="text-[10px] sm:text-xs font-bold text-gray-400 uppercase tracking-wider truncate">Overseas</p>
+                            <Plane size={15} className="text-purple-600 shrink-0" />
+                        </div>
+                        <p className="text-lg sm:text-2xl lg:text-3xl font-black text-gray-900 tabular-nums">
+                            {stats.overseasCount}<span className="text-xs sm:text-sm text-gray-400 font-bold">/{maxOverseas}</span>
+                        </p>
+                        <p className="text-[10px] sm:text-xs font-semibold text-gray-400 mt-1">
+                            {Math.max(0, maxOverseas - stats.overseasCount)} slots left
+                        </p>
+                    </div>
+                </div>
+            )}
+
+            {/* Auction card below stats when not currently in active auction phase */}
+            {!isAuctionPhase && liveAuctionCard}
+
+            {/* Phase-Relevant Quick Shortcuts */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-4">
+                {shortcuts.map((item) => {
+                    const Icon = item.icon;
+                    return (
+                        <Link
+                            key={item.to}
+                            to={item.to}
+                            className="bg-white p-3.5 sm:p-4 rounded-2xl border border-gray-100 shadow-sm hover:shadow-md transition flex items-center sm:flex-col justify-start sm:justify-center gap-2.5 sm:gap-2 group"
+                        >
+                            <div className={`w-9 h-9 sm:w-11 sm:h-11 rounded-xl flex items-center justify-center shrink-0 ${item.tone}`}>
+                                <Icon size={18} />
+                            </div>
+                            <span className="font-bold text-xs sm:text-sm text-gray-900 truncate">{item.label}</span>
                         </Link>
-                    </div>
-                ) : (
-                    <div className="col-span-1 md:col-span-2 lg:col-span-4 grid grid-cols-1 md:grid-cols-3 gap-6">
-                        {/* PURSE CARD (Requested "Proper Card") */}
-                        <div className="bg-white p-6 rounded-3xl shadow-sm border border-gray-100 flex flex-col justify-between relative overflow-hidden group hover:shadow-md transition-all">
-                            <div className="absolute top-0 right-0 p-4 opacity-10 group-hover:opacity-20 transition-opacity">
-                                <Wallet size={80} className="text-green-600" />
-                            </div>
-                            <div>
-                                <p className="text-sm font-bold text-gray-400 uppercase tracking-wider mb-2">Remaining Purse</p>
-                                <h3 className="text-4xl font-black text-gray-900 tracking-tight">
-                                    ₹{toCr(stats.budget)} <span className="text-lg text-gray-400 font-bold">Cr</span>
-                                </h3>
-                            </div>
-                            <div className="mt-4">
-                                <div className="w-full h-2 bg-gray-100 rounded-full overflow-hidden">
-                                    <div
-                                        className="h-full bg-gradient-to-r from-green-500 to-emerald-400 transition-all duration-1000 ease-out"
-                                        style={{ width: `${pursePercentage}%` }}
-                                    ></div>
-                                </div>
-                                <p className="text-xs font-bold text-gray-400 mt-2 text-right">
-                                    {pursePercentage.toFixed(0)}% Budget Left
-                                </p>
-                            </div>
-                        </div>
-
-                        {/* SQUAD CARD */}
-                        <div className="bg-white p-6 rounded-3xl shadow-sm border border-gray-100 flex flex-col justify-between relative overflow-hidden group hover:shadow-md transition-all">
-                            <div className="absolute top-0 right-0 p-4 opacity-10 group-hover:opacity-20 transition-opacity">
-                                <Users size={80} className="text-blue-600" />
-                            </div>
-                            <div>
-                                <p className="text-sm font-bold text-gray-400 uppercase tracking-wider mb-2">Squad Size</p>
-                                <h3 className="text-4xl font-black text-gray-900 tracking-tight">
-                                    {stats.squadCount}<span className="text-lg text-gray-400 font-bold">/25</span>
-                                </h3>
-                            </div>
-                            <div className="mt-4">
-                                <div className="w-full h-2 bg-gray-100 rounded-full overflow-hidden">
-                                    <div
-                                        className="h-full bg-gradient-to-r from-blue-500 to-indigo-400 transition-all duration-1000 ease-out"
-                                        style={{ width: `${(stats.squadCount / 25) * 100}%` }}
-                                    ></div>
-                                </div>
-                                <p className="text-xs font-bold text-gray-400 mt-2 text-right">
-                                    Min 18 to Qualify
-                                </p>
-                            </div>
-                        </div>
-
-                        {/* OVERSEAS CARD */}
-                        <div className="bg-white p-6 rounded-3xl shadow-sm border border-gray-100 flex flex-col justify-between relative overflow-hidden group hover:shadow-md transition-all">
-                            <div className="absolute top-0 right-0 p-4 opacity-10 group-hover:opacity-20 transition-opacity">
-                                <Trophy size={80} className="text-purple-600" />
-                            </div>
-                            <div>
-                                <p className="text-sm font-bold text-gray-400 uppercase tracking-wider mb-2">Overseas Slots</p>
-                                <h3 className="text-4xl font-black text-gray-900 tracking-tight">
-                                    {stats.overseasCount}<span className="text-lg text-gray-400 font-bold">/8</span>
-                                </h3>
-                            </div>
-                            <div className="mt-4">
-                                <div className="flex gap-1">
-                                    {[...Array(8)].map((_, i) => (
-                                        <div
-                                            key={i}
-                                            className={`h-2 flex-1 rounded-full ${i < stats.overseasCount ? 'bg-purple-500' : 'bg-gray-100'}`}
-                                        ></div>
-                                    ))}
-                                </div>
-                                <p className="text-xs font-bold text-gray-400 mt-2 text-right">
-                                    {8 - stats.overseasCount} Slots Left
-                                </p>
-                            </div>
-                        </div>
-                    </div>
-                )}
-
-                {/* LIVE STATUS CARD */}
-                <div className="col-span-1 md:col-span-2 bg-gray-900 text-white p-5 md:p-8 rounded-3xl shadow-xl relative overflow-hidden flex flex-col justify-between">
-                    <div className="absolute top-0 right-0 w-64 h-64 bg-white/5 rounded-full blur-3xl -translate-y-1/2 translate-x-1/2"></div>
-
-                    <div className="relative z-10 flex flex-col sm:flex-row sm:justify-between sm:items-start gap-3">
-                        <div className="flex-1 min-w-0">
-                            <div className="flex items-center gap-2 mb-2">
-                                <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse"></span>
-                                <span className="text-xs font-bold uppercase tracking-widest text-gray-400">Live Auction</span>
-                            </div>
-                            <h3 className="text-xl md:text-2xl font-bold break-words">
-                                {auctionStatus.currentPlayer ? (
-                                    <>
-                                        Current: <span className="text-blue-400 flex items-center gap-2 flex-wrap">
-                                            {auctionStatus.currentPlayer.name}
-                                            {auctionStatus.currentPlayer.isOverseas && <Plane size={18} className="text-blue-300" />}
-                                        </span>
-                                    </>
-                                ) : (
-                                    "Waiting for next player..."
-                                )}
-                            </h3>
-                        </div>
-                        {auctionStatus.currentPlayer && (
-                            <div className="sm:text-right shrink-0">
-                                <p className="text-xs font-bold text-gray-400 uppercase mb-1">Current Bid</p>
-                                <p className="text-2xl md:text-3xl font-black">₹{auctionStatus.currentBid.toFixed(2)} Cr</p>
-                            </div>
-                        )}
-                    </div>
-
-                    <div className="relative z-10 mt-5 flex items-center justify-between flex-wrap gap-3">
-                        <div className="flex items-center gap-3">
-                            {auctionStatus.highestBidder && (
-                                <div className="flex items-center gap-2 bg-white/10 px-3 py-1.5 rounded-lg border border-white/10">
-                                    <div className="w-2 h-2 rounded-full bg-green-400"></div>
-                                    <span className="text-xs font-bold">Bid: {auctionStatus.highestBidder.name}</span>
-                                </div>
-                            )}
-                        </div>
-
-                        <Link to="/auction" className="px-5 py-2.5 bg-white text-gray-900 rounded-xl font-bold text-sm hover:bg-gray-100 transition-colors flex items-center gap-2 shadow-lg hover:shadow-xl hover:-translate-y-0.5 transform duration-200">
-                            Join Auction <ArrowRight size={16} />
-                        </Link>
-                    </div>
-                </div>
+                    );
+                })}
             </div>
 
-            {/* Quick Navigation Links */}
-            <div className="grid grid-cols-2 gap-4">
-                <Link to="/select-playing-xi" className="bg-white p-5 rounded-3xl border border-gray-100 shadow-sm hover:shadow-md transition flex flex-col items-center justify-center text-center gap-3 group">
-                    <div className="w-14 h-14 bg-blue-50 text-blue-600 rounded-2xl flex items-center justify-center group-hover:scale-110 transition-transform">
-                        <Check size={28} />
+            {/* Compact Expandable Rules Section (config-driven) */}
+            <details className="bg-white border border-gray-200 rounded-2xl overflow-hidden group">
+                <summary className="px-4 py-3 cursor-pointer flex items-center justify-between text-xs sm:text-sm font-bold text-gray-800 select-none hover:bg-gray-50">
+                    <span>Season Squad &amp; Purse Rules</span>
+                    <ChevronDown size={16} className="text-gray-400 transition-transform group-open:rotate-180" />
+                </summary>
+                <div className="px-4 pb-3.5 pt-1 text-xs text-gray-600 grid grid-cols-2 sm:grid-cols-4 gap-2 border-t border-gray-100">
+                    <div>
+                        <span className="text-gray-400 block font-semibold">Purse</span>
+                        <strong className="text-gray-900 tabular-nums">₹{toCr(totalPurse)} Cr</strong>
                     </div>
-                    <span className="font-bold text-gray-900">Playing XI</span>
-                </Link>
-                <Link to="/points-table" className="bg-white p-5 rounded-3xl border border-gray-100 shadow-sm hover:shadow-md transition flex flex-col items-center justify-center text-center gap-3 group">
-                    <div className="w-14 h-14 bg-yellow-50 text-yellow-600 rounded-2xl flex items-center justify-center group-hover:scale-110 transition-transform">
-                        <Trophy size={28} />
+                    <div>
+                        <span className="text-gray-400 block font-semibold">Max Squad</span>
+                        <strong className="text-gray-900 tabular-nums">{maxSquadSize}</strong>
                     </div>
-                    <span className="font-bold text-gray-900">Points Table</span>
-                </Link>
-            </div>
-
-            {/* Quick Actions / Tips */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div className="bg-gradient-to-br from-indigo-50 to-purple-50 p-5 rounded-3xl border border-indigo-100/50">
-                    <h3 className="font-bold text-indigo-900 mb-2">Auction Strategy</h3>
-                    <p className="text-sm text-indigo-700/80">Keep at least ₹20 Cr for the final round of accelerated bidding.</p>
+                    <div>
+                        <span className="text-gray-400 block font-semibold">Max Overseas</span>
+                        <strong className="text-gray-900 tabular-nums">{maxOverseas}</strong>
+                    </div>
+                    <div>
+                        <span className="text-gray-400 block font-semibold">Min Squad</span>
+                        <strong className="text-gray-900 tabular-nums">{minSquadSize ?? 'Not set'}</strong>
+                    </div>
                 </div>
-                <div className="bg-gradient-to-br from-orange-50 to-amber-50 p-5 rounded-3xl border border-orange-100/50">
-                    <h3 className="font-bold text-orange-900 mb-2">Squad Balance</h3>
-                    <p className="text-sm text-orange-700/80">Don't forget to fill your minimum 18 player quota early.</p>
-                </div>
-                <div className="bg-gradient-to-br from-cyan-50 to-blue-50 p-5 rounded-3xl border border-cyan-100/50">
-                    <h3 className="font-bold text-cyan-900 mb-2">Upcoming</h3>
-                    <p className="text-sm text-cyan-700/80">Next set: Marquee All-Rounders. Be prepared.</p>
-                </div>
-            </div>
-
-            {/* Rules / Extra Section */}
-            <div className="bg-orange-50 border border-orange-100 rounded-2xl p-6 flex items-start gap-4">
-                <AlertCircle className="text-orange-500 shrink-0" size={24} />
-                <div>
-                    <h3 className="font-bold text-orange-900 mb-1">Remember the Rules</h3>
-                    <p className="text-orange-700 text-sm leading-relaxed">
-                        Minimum scheduled squad size is 18. Maximum overseas players allowed is 8. Ensure you maintain the minimum purse spend.
-                    </p>
-                </div>
-            </div>
+            </details>
         </div>
     );
 };

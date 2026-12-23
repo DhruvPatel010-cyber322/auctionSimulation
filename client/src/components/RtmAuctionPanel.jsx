@@ -300,12 +300,14 @@ const RtmAuctionPanel = ({
                     >
                         <span>
                             {isMyTurn
-                                ? `Your turn (${decisionTeamCode}) — Decide before timer ends`
+                                ? `Your turn (${decisionTeamCode}) — decide before timer ends`
                                 : `Pending decision: ${decisionTeamCode}`}
                         </span>
-                        <span className="text-[10px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded bg-white border border-current/20 shrink-0">
-                            {isMyTurn ? 'Action Required' : 'Waiting'}
-                        </span>
+                        {!isMyTurn && (
+                            <span className="text-[10px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded bg-white border border-slate-200 shrink-0">
+                                Waiting
+                            </span>
+                        )}
                     </div>
 
                     {/* Clear Bid vs Final Counteroffer Summary */}
@@ -507,6 +509,19 @@ const RtmAuctionPanel = ({
                             )}
                         </div>
                     )}
+
+                    {/* Authoritative Stage Timeout Rule */}
+                    <p className="text-[11px] leading-snug text-slate-500 text-center px-1 pt-0.5">
+                        {phase === 'AWAITING_FORMER_DECISION_1' && (
+                            <>Timeout: <strong>{formerCode}</strong> declines RTM; <strong>{highestCode}</strong> wins at {formatAuctionPrice(originalBid)} (0 RTM used).</>
+                        )}
+                        {phase === 'AWAITING_HIGHEST_BIDDER_COUNTER' && (
+                            <>Timeout: <strong>{highestCode}</strong> yields; <strong>{formerCode}</strong> wins via RTM at {formatAuctionPrice(originalBid)} (1 RTM used).</>
+                        )}
+                        {phase === 'AWAITING_FORMER_FINAL_DECISION' && (
+                            <>Timeout: <strong>{formerCode}</strong> declines counter; <strong>{highestCode}</strong> wins at {formatAuctionPrice(counterBidAmount)} (0 RTM used).</>
+                        )}
+                    </p>
                 </div>
             </div>
         </div>

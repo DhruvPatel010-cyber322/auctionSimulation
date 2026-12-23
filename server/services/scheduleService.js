@@ -13,6 +13,7 @@ import {
 
 const TEAM_SHORT_CODE_MAP = {
     'Royal Challengers Bengaluru': 'RCB',
+    'Royal Challengers Bangalore': 'RCB',
     'Chennai Super Kings': 'CSK',
     'Mumbai Indians': 'MI',
     'Kolkata Knight Riders': 'KKR',

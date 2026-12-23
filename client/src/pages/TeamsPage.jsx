@@ -1,19 +1,40 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useSocket } from '../context/SocketContext';
-import { getTeams } from '../services/api'; // Legacy fallback
-import { TEAM_COLORS } from '../constants/teamColors';
-import { toCr, formatCurrency } from '../utils/formatCurrency';
-import { Users, Trophy, Wallet, Plane, X, ChevronRight, User } from 'lucide-react';
+import { getTeams } from '../services/api';
+import { formatCurrency } from '../utils/formatCurrency';
+import { Trophy, Plane, User, ChevronDown } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { useAuth } from '../context/AuthContext';
-import { PLAYER_SETS } from '../constants/playerSets'; // Optional if needed for categories
-
 import { API_BASE_URL as API_URL } from '../config';
 import TeamLogo from '../components/TeamLogo';
 import { PageErrorState } from '../components/FormFeedback';
 import EmptyState from '../components/admin/EmptyState';
 import { extractApiError, retryReadOperation } from '../utils/errorHandling';
 
+const ROLE_ORDER = ['Batsman', 'Wicket Keeper', 'All Rounder', 'Bowler'];
+
+function getGroupedPlayers(players) {
+    const groups = {
+        Batsman: [],
+        'Wicket Keeper': [],
+        'All Rounder': [],
+        Bowler: []
+    };
+    if (!Array.isArray(players)) return groups;
+
+    players.forEach(p => {
+        let role = p.role;
+        if (role === 'Wicketkeeper') role = 'Wicket Keeper';
+        if (role === 'All-Rounder') role = 'All Rounder';
+        if (groups[role]) {
+            groups[role].push(p);
+        } else {
+            if (!groups.Others) groups.Others = [];
+            groups.Others.push(p);
+        }
+    });
+    return groups;
+}
 
 const TeamsPage = () => {
     const { socket } = useSocket();
@@ -23,22 +44,23 @@ const TeamsPage = () => {
     const [loadError, setLoadError] = useState('');
     const [squadError, setSquadError] = useState('');
     const [selectedTeam, setSelectedTeam] = useState(null);
-    const scrollRef = useRef(null);
+    const [collapsedRoles, setCollapsedRoles] = useState({});
+    const [squadReloadTick, setSquadReloadTick] = useState(0);
 
-    const fetchTeams = React.useCallback(async () => {
+    const activeSeasonId = user?.seasonId || user?.tournamentId || (
+        user?.role === 'admin' ? sessionStorage.getItem('admin_selected_season_id') : null
+    );
+
+    const fetchTeams = useCallback(async () => {
         setLoading(true);
         setLoadError('');
         try {
             let data = [];
-            // V2: Check if user is in a season session (or admin inspecting a selected season)
-            const seasonId = user?.seasonId || user?.tournamentId || (
-                user?.role === 'admin' ? sessionStorage.getItem('admin_selected_season_id') : null
-            );
             const token = localStorage.getItem('token');
 
-            if (seasonId && token) {
+            if (activeSeasonId && token) {
                 data = await retryReadOperation(async () => {
-                    const res = await fetch(`${API_URL}/api/v2/auth/seasons/${seasonId}/teams`, {
+                    const res = await fetch(`${API_URL}/api/v2/auth/seasons/${activeSeasonId}/teams`, {
                         headers: { 'Authorization': `Bearer ${token}` }
                     });
                     const resData = await res.json().catch(() => ({}));
@@ -50,13 +72,11 @@ const TeamsPage = () => {
                     return resData.teams || [];
                 });
             } else {
-                // Legacy Fallback
                 data = await retryReadOperation(() => getTeams());
             }
 
             setTeams(data);
 
-            // Default Selection: Logged In User's Team
             const myCode = user?.code || user?.teamCode;
             if (myCode) {
                 const targetCode = String(myCode).toUpperCase();
@@ -72,383 +92,341 @@ const TeamsPage = () => {
         } finally {
             setLoading(false);
         }
-    }, [user?.seasonId, user?.tournamentId, user?.role, user?.code, user?.teamCode]);
+    }, [activeSeasonId, user?.code, user?.teamCode]);
 
-    // Fetch Logic
     useEffect(() => {
         fetchTeams();
 
-        // Socket Logic (Keep consistent with previous implementation)
-        if (socket) {
-            const handleUpdate = (state) => {
-                if (state.teams) {
-                    setTeams(prev => {
-                        return state.teams.map(t => {
-                            const incomingCode = String(t.code || t.id || '').toUpperCase();
-                            const existing = prev.find(
-                                p => String(p.code || p.id || '').toUpperCase() === incomingCode
-                            ) || {};
-                            const resolvedOwner = t.ownerUsername || existing.ownerUsername || null;
-                            return {
-                                ...existing,
-                                ...t,
-                                // Preserve squad & ownership from initial fetch when socket omits them
-                                playersBought: existing.playersBought || t.playersBought,
-                                playing11: existing.playing11 || t.playing11,
-                                budget: t.remainingPurse || t.budget,
-                                logo: t.logo || existing.logo,
-                                ownerUsername: resolvedOwner,
-                                isTaken: Boolean(t.isTaken || existing.isTaken || resolvedOwner)
-                            };
-                        });
-                    });
-
-                    // Also update selectedTeam if it exists to reflect changes live
-                    setSelectedTeam(prev => {
-                        if (!prev) return null;
-                        const prevCode = String(prev.code || prev.id || '').toUpperCase();
-                        const updated = state.teams.find(
-                            t => String(t.code || t.id || '').toUpperCase() === prevCode
-                        );
-                        if (updated) {
-                            const resolvedOwner = updated.ownerUsername || prev.ownerUsername || null;
-                            return {
-                                ...prev,
-                                ...updated,
-                                budget: updated.remainingPurse || updated.budget,
-                                logo: updated.logo || prev.logo,
-                                ownerUsername: resolvedOwner,
-                                isTaken: Boolean(updated.isTaken || prev.isTaken || resolvedOwner)
-                            };
-                        }
-                        return prev;
-                    });
-                }
-            };
-
-            const handleTeamUpdate = (update) => {
-                setTeams(prev => prev.map(t => {
-                    if (t.id === update.teamCode || t.code === update.teamCode) {
+        if (!socket) return;
+        const handleUpdate = (state) => {
+            if (state?.seasonId && activeSeasonId && String(state.seasonId) !== String(activeSeasonId)) {
+                return;
+            }
+            if (Array.isArray(state.teams)) {
+                setTeams(prev =>
+                    state.teams.map(t => {
+                        const incomingCode = String(t.code || t.id || '').toUpperCase();
+                        const existing = prev.find(
+                            p => String(p.code || p.id || '').toUpperCase() === incomingCode
+                        ) || {};
+                        const resolvedOwner = t.ownerUsername || existing.ownerUsername || null;
                         return {
+                            ...existing,
                             ...t,
-                            budget: update.remainingPurse,
-                            squadSize: update.squadSize,
-                            overseasCount: update.overseasCount,
-                            totalSpent: update.totalSpent,
-                            // playersBought needs to be updated too? 
-                            // Ideally socket sends full updated team or we trigger refetch. 
-                            // For complex detailed view, refetching players might be safer or ensuring update payload has them.
-                            // Assuming update has minimal info, we might need to rely on 'auction:state' for players list.
+                            playersBought: existing.playersBought || t.playersBought,
+                            playing11: existing.playing11 || t.playing11,
+                            budget: t.remainingPurse ?? t.budget,
+                            logo: t.logo || existing.logo,
+                            ownerUsername: resolvedOwner,
+                            isTaken: Boolean(t.isTaken || existing.isTaken || resolvedOwner)
                         };
-                    }
-                    return t;
-                }));
-            };
+                    })
+                );
 
-            socket.on('auction:state', handleUpdate);
-            socket.on('auction:sync', handleUpdate);
-
-            // New Listener for Real-time Ownership
-            const handleTeamTaken = (data) => {
-                const targetCode = String(data?.teamCode || '').toUpperCase();
-                if (!targetCode) return;
-                setTeams(prev => prev.map(t => {
-                    if (String(t.code || t.id || '').toUpperCase() === targetCode) {
-                        return { ...t, isTaken: true, ownerUsername: data.ownerUsername };
-                    }
-                    return t;
-                }));
-                // Also update selected if needed
                 setSelectedTeam(prev => {
-                    if (prev && String(prev.code || prev.id || '').toUpperCase() === targetCode) {
-                        return { ...prev, isTaken: true, ownerUsername: data.ownerUsername };
-                    }
-                    return prev;
+                    if (!prev) return null;
+                    const prevCode = String(prev.code || prev.id || '').toUpperCase();
+                    const updated = state.teams.find(
+                        t => String(t.code || t.id || '').toUpperCase() === prevCode
+                    );
+                    if (!updated) return prev;
+                    const resolvedOwner = updated.ownerUsername || prev.ownerUsername || null;
+                    return {
+                        ...prev,
+                        ...updated,
+                        budget: updated.remainingPurse ?? updated.budget,
+                        logo: updated.logo || prev.logo,
+                        ownerUsername: resolvedOwner,
+                        isTaken: Boolean(updated.isTaken || prev.isTaken || resolvedOwner)
+                    };
                 });
-            };
-            socket.on('tournament:team_taken', handleTeamTaken);
+            }
+        };
 
-            // socket.on('team:update', handleTeamUpdate); // 'auction:state' is often more complete for players
+        const handleTeamTaken = (data) => {
+            const targetCode = String(data?.teamCode || '').toUpperCase();
+            if (!targetCode) return;
+            setTeams(prev => prev.map(t => {
+                if (String(t.code || t.id || '').toUpperCase() === targetCode) {
+                    return { ...t, isTaken: true, ownerUsername: data.ownerUsername };
+                }
+                return t;
+            }));
+            setSelectedTeam(prev => {
+                if (prev && String(prev.code || prev.id || '').toUpperCase() === targetCode) {
+                    return { ...prev, isTaken: true, ownerUsername: data.ownerUsername };
+                }
+                return prev;
+            });
+        };
 
-            socket.emit('auction:request_sync');
+        socket.on('auction:state', handleUpdate);
+        socket.on('auction:sync', handleUpdate);
+        socket.on('tournament:team_taken', handleTeamTaken);
+        socket.emit('auction:request_sync');
 
-            return () => {
-                socket.off('auction:state', handleUpdate);
-                socket.off('auction:sync', handleUpdate);
-                socket.off('tournament:team_taken', handleTeamTaken);
-                // socket.off('team:update', handleTeamUpdate);
-            };
-        }
-    }, [socket, user]);
+        return () => {
+            socket.off('auction:state', handleUpdate);
+            socket.off('auction:sync', handleUpdate);
+            socket.off('tournament:team_taken', handleTeamTaken);
+        };
+    }, [socket, activeSeasonId, fetchTeams]);
 
-    // Fetch squad (playersBought) whenever selected team changes
-    // The /teams endpoint deliberately omits populated players for speed;
-    // this separate fetch loads them on demand per selected team.
+    // Fetch populated squad on demand per selected team
+    const selectedTeamCode = selectedTeam?.id || selectedTeam?.code || null;
     useEffect(() => {
-        if (!selectedTeam) return;
-        const seasonId = user?.seasonId || user?.tournamentId || (
-            user?.role === 'admin' ? sessionStorage.getItem('admin_selected_season_id') : null
-        );
+        if (!selectedTeam || !selectedTeamCode) return;
         const token = localStorage.getItem('token');
-        if (!seasonId || !token) return;
+        if (!activeSeasonId || !token) return;
 
-        const teamCode = selectedTeam.id || selectedTeam.code;
-        if (!teamCode) return;
+        if (
+            Array.isArray(selectedTeam.playersBought) &&
+            selectedTeam.playersBought.length > 0 &&
+            typeof selectedTeam.playersBought[0] === 'object' &&
+            squadReloadTick === 0
+        ) {
+            return;
+        }
 
-        // Only fetch if playersBought is not yet populated (avoid double-fetching)
-        if (selectedTeam.playersBought && selectedTeam.playersBought.length > 0 && typeof selectedTeam.playersBought[0] === 'object') return;
-
+        let cancelled = false;
         const fetchSquad = async () => {
             setSquadError('');
             try {
                 const res = await fetch(
-                    `${API_URL}/api/v2/auth/seasons/${seasonId}/teams/${teamCode}/squad`,
+                    `${API_URL}/api/v2/auth/seasons/${activeSeasonId}/teams/${selectedTeamCode}/squad`,
                     { headers: { 'Authorization': `Bearer ${token}` } }
                 );
                 const data = await res.json().catch(() => ({}));
+                if (cancelled) return;
                 if (!res.ok) {
                     setSquadError(data?.message || 'Unable to load squad details for this team.');
                     return;
                 }
-                // Merge populated players into selectedTeam
                 setSelectedTeam(prev => {
                     if (!prev) return prev;
                     const id = prev.id || prev.code;
-                    if (id?.toLowerCase() !== teamCode?.toLowerCase()) return prev; // stale
+                    if (String(id).toLowerCase() !== String(selectedTeamCode).toLowerCase()) return prev;
                     return { ...prev, playersBought: data.players || [] };
                 });
             } catch (e) {
-                console.error('Failed to fetch squad for team:', teamCode, e);
-                setSquadError('Network error while loading squad details.');
+                if (!cancelled) {
+                    console.error('Failed to fetch squad for team:', selectedTeamCode, e);
+                    setSquadError('Network error while loading squad details.');
+                }
             }
         };
         fetchSquad();
-    }, [selectedTeam?.id, selectedTeam?.code, user?.seasonId, user?.tournamentId]);
-
-    // Group Players Logic
-    const getGroupedPlayers = (players) => {
-        if (!players) return { Batsman: [], Bowler: [], 'All Rounder': [], 'Wicket Keeper': [] };
-
-        const groups = {
-            Batsman: [],
-            Bowler: [],
-            'All Rounder': [],
-            'Wicket Keeper': []
+        return () => {
+            cancelled = true;
         };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [selectedTeamCode, activeSeasonId, squadReloadTick]);
 
-        players.forEach(p => {
-            // Normalize role
-            let role = p.role;
-            if (role === 'Wicketkeeper') role = 'Wicket Keeper';
-            if (role === 'All-Rounder') role = 'All Rounder';
+    const groupedPlayers = useMemo(
+        () => (selectedTeam ? getGroupedPlayers(selectedTeam.playersBought) : {}),
+        [selectedTeam]
+    );
 
-            if (groups[role]) {
-                groups[role].push(p);
-            } else {
-                // Fallback
-                if (!groups['Others']) groups['Others'] = [];
-                groups['Others'].push(p);
-            }
-        });
-        return groups;
-    };
+    const roleCategories = useMemo(() => {
+        const keys = [...ROLE_ORDER];
+        if (groupedPlayers.Others?.length > 0) keys.push('Others');
+        return keys;
+    }, [groupedPlayers]);
 
-    if (loading) return <div className="p-10 text-center text-gray-400 font-bold animate-pulse">Loading Teams...</div>;
+    // Reset collapse preferences cleanly when switching team: populated expanded, empty collapsed
+    useEffect(() => {
+        if (!selectedTeamCode) return;
+        setCollapsedRoles({});
+    }, [selectedTeamCode]);
 
-    const groupedPlayers = selectedTeam ? getGroupedPlayers(selectedTeam.playersBought) : {};
+    if (loading) {
+        return <div className="p-10 text-center text-gray-400 text-sm font-bold animate-pulse">Loading Teams...</div>;
+    }
 
-    // Horizontal Scroll Helper
-    const scroll = (direction) => {
-        if (scrollRef.current) {
-            const { current } = scrollRef;
-            const scrollAmount = 200;
-            if (direction === 'left') {
-                current.scrollLeft -= scrollAmount;
-            } else {
-                current.scrollLeft += scrollAmount;
-            }
+    const isRoleExpanded = (category, count) => {
+        if (Object.prototype.hasOwnProperty.call(collapsedRoles, category)) {
+            return Boolean(collapsedRoles[category]);
         }
+        return count > 0;
     };
+
+    const toggleRoleSection = (category, currentExpanded) => {
+        setCollapsedRoles(prev => ({ ...prev, [category]: !currentExpanded }));
+    };
+
+    const maxSquad = Number(selectedTeam?.maxSquadSize || 25);
+    const maxOS = Number(selectedTeam?.maxOverseas || 8);
 
     return (
-        <div className="flex flex-col h-full bg-gray-50/50 pb-10 overflow-hidden">
-            {/* Top: Horizontal Team List */}
-            <div className="flex-none p-3 md:p-6 bg-white border-b border-gray-200 shadow-sm z-10 relative">
-                <div className="flex items-center justify-between mb-3 px-2">
-                    <h2 className="text-lg md:text-xl font-black text-gray-900">All Teams</h2>
-                </div>
-
-                <div className="relative group/nav">
-                    {/* Arrows */}
-                    <button onClick={() => scroll('left')} className="absolute left-0 top-1/2 -translate-y-1/2 -translate-x-4 z-10 w-8 h-8 rounded-full bg-white shadow-lg border border-gray-100 flex items-center justify-center text-gray-500 hover:text-blue-600 opacity-0 group-hover/nav:opacity-100 transition-opacity">
-                        <ChevronRight size={18} className="rotate-180" />
-                    </button>
-                    <button onClick={() => scroll('right')} className="absolute right-0 top-1/2 -translate-y-1/2 translate-x-4 z-10 w-8 h-8 rounded-full bg-white shadow-lg border border-gray-100 flex items-center justify-center text-gray-500 hover:text-blue-600 opacity-0 group-hover/nav:opacity-100 transition-opacity">
-                        <ChevronRight size={18} />
-                    </button>
-
-                    <div ref={scrollRef} className="flex gap-4 overflow-x-auto scrollbar-hide snap-x p-2">
-                        {teams.map(team => {
-                            const isSelected = selectedTeam?.id === team.id;
-                            return (
-                                <button
-                                    key={team.id}
-                                    onClick={() => setSelectedTeam(team)}
-                                    className={cn(
-                                        "flex-shrink-0 flex flex-col items-center gap-3 w-28 p-3 rounded-2xl transition-all duration-300 snap-start border",
-                                        isSelected
-                                            ? "bg-blue-50 border-blue-200 scale-105 shadow-md"
-                                            : "bg-gray-50 border-transparent hover:bg-gray-100 hover:scale-105"
-                                    )}
-                                >
-                                    <div className="w-14 h-14 rounded-full bg-white shadow-sm border border-gray-200 p-1 overflow-hidden">
-                                        <TeamLogo
-                                            team={team}
-                                            className="w-full h-full object-cover rounded-full"
-                                            fallbackClassName="w-full h-full font-bold text-gray-400 bg-gray-100 rounded-full"
-                                        />
-                                    </div>
-                                    <div className="text-center">
-                                        <div className="font-bold text-xs text-gray-800 line-clamp-1">{team.name}</div>
-                                        {team.ownerUsername && (
-                                            <div className="text-[10px] text-gray-500 font-medium truncate w-full px-1">@{team.ownerUsername}</div>
-                                        )}
-                                    </div>
-                                </button>
-                            )
-                        })}
-                    </div>
+        <div className="flex flex-col space-y-3 sm:space-y-5 pb-10">
+            {/* Compact Franchise Selector Bar (pills on mobile, clean cards on desktop) */}
+            <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-2 sm:p-3">
+                <div className="flex gap-1.5 sm:gap-2.5 overflow-x-auto scrollbar-hide snap-x py-0.5">
+                    {teams.map(team => {
+                        const code = String(team.code || team.id || '').toUpperCase();
+                        const isSelected = String(selectedTeam?.code || selectedTeam?.id || '').toUpperCase() === code;
+                        return (
+                            <button
+                                key={team.id || code}
+                                type="button"
+                                onClick={() => setSelectedTeam(team)}
+                                className={cn(
+                                    'flex-shrink-0 snap-start border transition-all flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl md:flex-col md:w-24 md:p-2.5 md:rounded-2xl md:gap-1.5',
+                                    isSelected
+                                        ? 'bg-emerald-50 border-emerald-500 ring-1 ring-emerald-500 text-emerald-900 shadow-sm'
+                                        : 'bg-gray-50 border-gray-200/80 text-gray-700 hover:bg-gray-100'
+                                )}
+                            >
+                                <div className="w-6 h-6 md:w-10 md:h-10 rounded-full bg-white border border-gray-200 p-0.5 overflow-hidden shrink-0">
+                                    <TeamLogo
+                                        team={team}
+                                        code={code}
+                                        className="w-full h-full object-contain rounded-full"
+                                        fallbackClassName="w-full h-full text-[9px] font-black text-gray-500"
+                                    />
+                                </div>
+                                <span className="text-xs font-black tracking-wide whitespace-nowrap">{code}</span>
+                            </button>
+                        );
+                    })}
                 </div>
             </div>
 
-            {/* Selected Team Detail */}
             {selectedTeam ? (
-                <div className="flex-1 overflow-y-auto custom-scrollbar p-6">
-                    <div className="max-w-5xl mx-auto">
-                        {/* Premium Wide Card */}
-                        <div className="bg-white rounded-3xl p-5 md:p-8 shadow-xl border border-gray-100 relative overflow-hidden flex flex-col md:flex-row items-center gap-5 md:gap-10">
-
-                            {/* Decorative Ambience */}
-                            <div className="absolute top-0 right-0 w-96 h-96 bg-gradient-to-br from-blue-50 to-indigo-50 rounded-full translate-x-1/3 -translate-y-1/3 opacity-50 pointer-events-none"></div>
-
-                            {/* Left: Logo */}
-                            <div className="w-32 h-32 md:w-40 md:h-40 flex-shrink-0 bg-white rounded-2xl shadow-lg border border-gray-100 p-4 flex items-center justify-center relative z-10">
+                <div className="space-y-3 sm:space-y-5">
+                    {/* Compact Profile + 2x2 Stats */}
+                    <div className="bg-white rounded-2xl sm:rounded-3xl p-3.5 sm:p-6 shadow-sm border border-gray-100 flex flex-col md:flex-row md:items-center gap-3.5 sm:gap-6">
+                        <div className="flex items-center gap-3 sm:gap-4 min-w-0 flex-1">
+                            <div className="w-12 h-12 sm:w-20 sm:h-20 flex-shrink-0 bg-gray-50 rounded-2xl border border-gray-200 p-1.5 flex items-center justify-center">
                                 <TeamLogo
                                     team={selectedTeam}
                                     className="w-full h-full object-contain"
-                                    fallbackClassName="w-full h-full text-4xl font-black text-gray-300"
+                                    fallbackClassName="w-full h-full text-lg font-black text-gray-400"
                                 />
                             </div>
-
-                            {/* Center: Info */}
-                            <div className="flex-1 text-center md:text-left relative z-10">
-                                <h1 className="text-2xl md:text-4xl font-black text-gray-900 tracking-tight leading-tight mb-3">
+                            <div className="min-w-0 flex-1">
+                                <h1 className="text-lg sm:text-3xl font-black text-gray-900 tracking-tight leading-tight truncate">
                                     {selectedTeam.name}
                                 </h1>
-
-                                <div className="flex items-center justify-center md:justify-start gap-4 mb-6">
+                                <div className="mt-1 flex items-center gap-2">
                                     {selectedTeam.ownerUsername ? (
-                                        <div className="flex items-center gap-2 px-4 py-2 bg-gray-900 text-white rounded-full font-bold text-sm shadow-lg">
-                                            <User size={16} className="text-blue-400" />
-                                            <span>@{selectedTeam.ownerUsername}</span>
-                                        </div>
+                                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-gray-900 text-white rounded-full font-bold text-[11px] sm:text-xs">
+                                            <User size={11} className="text-blue-400" />
+                                            @{selectedTeam.ownerUsername}
+                                        </span>
                                     ) : (
-                                        <div className="px-4 py-2 bg-gray-100 text-gray-500 rounded-full font-bold text-xs uppercase tracking-wider">
+                                        <span className="inline-flex px-2.5 py-0.5 bg-gray-100 text-gray-500 rounded-full font-bold text-[10px] uppercase tracking-wider">
                                             No Owner
-                                        </div>
+                                        </span>
                                     )}
                                 </div>
                             </div>
+                        </div>
 
-                            {/* Right: Stats Grid */}
-                            <div className="grid grid-cols-2 gap-3 w-full md:w-auto relative z-10">
-                                {/* Purse */}
-                                <div className="bg-gray-50 rounded-2xl p-3 border border-gray-100">
-                                    <div className="text-[10px] uppercase font-bold text-gray-400 tracking-wider mb-1">Purse Left</div>
-                                    <div className="text-xl font-black text-gray-900">
-                                        {formatCurrency(selectedTeam.budget)}
-                                    </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-2 gap-2 sm:gap-2.5 md:w-[300px] shrink-0">
+                            <div className="bg-gray-50 rounded-xl p-2.5 border border-gray-100">
+                                <div className="text-[10px] uppercase font-bold text-gray-400">Purse Left</div>
+                                <div className="text-sm sm:text-lg font-black text-emerald-700 tabular-nums whitespace-nowrap">
+                                    {formatCurrency(selectedTeam.budget ?? selectedTeam.remainingPurse)}
                                 </div>
-
-                                {/* Squad */}
-                                <div className="bg-gray-50 rounded-2xl p-3 border border-gray-100">
-                                    <div className="text-[10px] uppercase font-bold text-gray-400 tracking-wider mb-1">Squad Size</div>
-                                    <div className="text-xl font-black text-gray-900">
-                                        {selectedTeam.squadSize}<span className="text-sm font-bold text-gray-300">/25</span>
-                                    </div>
+                            </div>
+                            <div className="bg-gray-50 rounded-xl p-2.5 border border-gray-100">
+                                <div className="text-[10px] uppercase font-bold text-gray-400">Spent</div>
+                                <div className="text-sm sm:text-lg font-black text-gray-900 tabular-nums whitespace-nowrap">
+                                    {formatCurrency(selectedTeam.totalSpent)}
                                 </div>
-
-                                {/* Overseas */}
-                                <div className="bg-gray-50 rounded-2xl p-3 border border-gray-100">
-                                    <div className="text-[10px] uppercase font-bold text-gray-400 tracking-wider mb-1">Overseas</div>
-                                    <div className="text-xl font-black text-gray-900">
-                                        {selectedTeam.overseasCount}<span className="text-sm font-bold text-gray-300">/8</span>
-                                    </div>
+                            </div>
+                            <div className="bg-gray-50 rounded-xl p-2.5 border border-gray-100">
+                                <div className="text-[10px] uppercase font-bold text-gray-400">Squad</div>
+                                <div className="text-sm sm:text-lg font-black text-gray-900 tabular-nums">
+                                    {selectedTeam.squadSize ?? 0}<span className="text-xs font-bold text-gray-400">/{maxSquad}</span>
                                 </div>
-
-                                {/* Spent */}
-                                <div className="bg-gray-50 rounded-2xl p-3 border border-gray-100">
-                                    <div className="text-[10px] uppercase font-bold text-gray-400 tracking-wider mb-1">Spent</div>
-                                    <div className="text-xl font-black text-gray-900">
-                                        {formatCurrency(selectedTeam.totalSpent)}
-                                    </div>
+                            </div>
+                            <div className="bg-gray-50 rounded-xl p-2.5 border border-gray-100">
+                                <div className="text-[10px] uppercase font-bold text-gray-400">Overseas</div>
+                                <div className="text-sm sm:text-lg font-black text-gray-900 tabular-nums">
+                                    {selectedTeam.overseasCount ?? 0}<span className="text-xs font-bold text-gray-400">/{maxOS}</span>
                                 </div>
                             </div>
                         </div>
+                    </div>
 
-                        {/* Player Categories Below */}
-                        {squadError && (
-                            <PageErrorState
-                                className="mt-6"
-                                title="Could not load full squad"
-                                message={squadError}
-                                onRetry={() => setSelectedTeam((prev) => (prev ? { ...prev } : prev))}
-                            />
-                        )}
-                        <div className="mt-8 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-6">
-                            {['Batsman', 'Wicket Keeper', 'All Rounder', 'Bowler'].map(category => {
-                                const players = groupedPlayers[category] || [];
-                                return (
-                                    <div key={category} className="bg-white rounded-3xl p-5 shadow-sm border border-gray-100 flex flex-col h-full">
-                                        <div className="flex items-center justify-between mb-4 pb-4 border-b border-gray-50">
-                                            <h3 className="font-bold text-gray-800">{category}</h3>
-                                            <span className="bg-gray-100 text-gray-500 text-xs font-bold px-2 py-1 rounded-full">{players.length}</span>
-                                        </div>
+                    {squadError && (
+                        <PageErrorState
+                            title="Could not load full squad"
+                            message={squadError}
+                            onRetry={() => setSquadReloadTick((n) => n + 1)}
+                        />
+                    )}
 
-                                        {players.length === 0 ? (
-                                            <div className="flex-1 flex items-center justify-center p-6 text-gray-300 text-sm font-medium italic border-2 border-dashed border-gray-100 rounded-2xl">
-                                                Empty Slot
-                                            </div>
-                                        ) : (
-                                            <div className="space-y-3">
-                                                {players.map(p => (
-                                                    <div key={p._id || p.id || p.name} className="flex items-center gap-3 group">
-                                                        <div className="w-10 h-10 rounded-full bg-gray-50 border border-gray-100 overflow-hidden flex-shrink-0">
-                                                            {p.image ? (
-                                                                <img src={p.image} alt={p.name} className="w-full h-full object-cover" />
-                                                            ) : (
-                                                                <div className="w-full h-full flex items-center justify-center text-gray-300"><User size={16} /></div>
-                                                            )}
-                                                        </div>
-                                                        <div className="min-w-0">
-                                                            <div className="font-bold text-sm text-gray-900 truncate flex items-center gap-1">
-                                                                {p.name}
-                                                                {p.isOverseas && <Plane size={10} className="text-blue-500 fill-current" />}
+                    {/* Collapsible Role Sections (empty collapsed, populated expanded) */}
+                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3 sm:gap-4 items-start">
+                        {roleCategories.map(category => {
+                            const players = groupedPlayers[category] || [];
+                            const expanded = isRoleExpanded(category, players.length);
+                            return (
+                                <div key={category} className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
+                                    <button
+                                        type="button"
+                                        onClick={() => toggleRoleSection(category, expanded)}
+                                        className="w-full px-4 py-3 flex items-center justify-between gap-2 hover:bg-gray-50 transition-colors"
+                                    >
+                                        <span className="font-bold text-sm text-gray-800">{category}</span>
+                                        <span className="flex items-center gap-2">
+                                            <span className="bg-gray-100 text-gray-600 text-xs font-bold px-2 py-0.5 rounded-full tabular-nums">
+                                                {players.length}
+                                            </span>
+                                            <ChevronDown
+                                                size={16}
+                                                className={cn('text-gray-400 transition-transform', expanded && 'rotate-180')}
+                                            />
+                                        </span>
+                                    </button>
+
+                                    {expanded && (
+                                        <div className="px-3 pb-3 pt-1 border-t border-gray-100">
+                                            {players.length === 0 ? (
+                                                <div className="py-4 text-center text-gray-400 text-xs italic">
+                                                    No players in this role yet.
+                                                </div>
+                                            ) : (
+                                                <div className="divide-y divide-gray-50">
+                                                    {players.map(p => (
+                                                        <div key={p._id || p.id || p.name} className="py-2 flex items-center justify-between gap-2.5">
+                                                            <div className="flex items-center gap-2.5 min-w-0">
+                                                                <div className="w-9 h-9 rounded-full bg-gray-100 border border-gray-200 overflow-hidden shrink-0">
+                                                                    {p.image ? (
+                                                                        <img src={p.image} alt={p.name} className="w-full h-full object-cover" />
+                                                                    ) : (
+                                                                        <div className="w-full h-full flex items-center justify-center text-gray-300">
+                                                                            <User size={15} />
+                                                                        </div>
+                                                                    )}
+                                                                </div>
+                                                                <div className="min-w-0">
+                                                                    <p className="font-bold text-xs sm:text-sm text-gray-900 truncate flex items-center gap-1">
+                                                                        <span className="truncate">{p.name}</span>
+                                                                        {p.isOverseas && <Plane size={11} className="text-blue-500 shrink-0" />}
+                                                                    </p>
+                                                                    <p className="text-[10px] font-semibold text-gray-400 uppercase">{p.role}</p>
+                                                                </div>
                                                             </div>
-                                                            <div className="text-xs font-mono font-medium text-gray-400">₹{toCr(p.soldPrice)} Cr</div>
+                                                            <span className="text-xs font-bold text-gray-700 tabular-nums whitespace-nowrap shrink-0">
+                                                                {Number(p.soldPrice) === -1 ? 'Traded' : formatCurrency(p.soldPrice)}
+                                                            </span>
                                                         </div>
-                                                    </div>
-                                                ))}
-                                            </div>
-                                        )}
-                                    </div>
-                                )
-                            })}
-                        </div>
+                                                    ))}
+                                                </div>
+                                            )}
+                                        </div>
+                                    )}
+                                </div>
+                            );
+                        })}
                     </div>
                 </div>
             ) : loadError ? (
-                <div className="max-w-2xl mx-auto w-full my-8">
+                <div className="max-w-2xl mx-auto w-full my-6">
                     <PageErrorState
                         title="Could not load teams"
                         message={loadError}
@@ -463,9 +441,9 @@ const TeamsPage = () => {
                     description="No franchises are registered for this season yet."
                 />
             ) : (
-                <div className="flex-1 flex flex-col items-center justify-center text-gray-400">
-                    <Trophy size={48} className="mb-4 opacity-20" />
-                    <p className="font-bold text-lg">Select a team to view details</p>
+                <div className="flex-1 flex flex-col items-center justify-center text-gray-400 py-12">
+                    <Trophy size={40} className="mb-3 opacity-25" />
+                    <p className="font-bold text-base">Select a team to view details</p>
                 </div>
             )}
         </div>

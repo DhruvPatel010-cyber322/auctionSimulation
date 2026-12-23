@@ -24,6 +24,15 @@ import {
     resolveIsPlayerOverseas
 } from '../utils/tradeProjection';
 import {
+    TRADE_STEPS,
+    getVisibleTradeSteps,
+    getStepLabel,
+    getNextTradeStep,
+    getPrevTradeStep,
+    canAdvanceTradeStep,
+    buildTradeStepSummary
+} from '../utils/tradeStepper';
+import {
     ArrowLeftRight,
     Check,
     X,
@@ -106,7 +115,29 @@ const RosterPickerPanel = ({ title, roster = [], selected = [], onToggle, accent
                         className="w-full h-9 pl-8 pr-3 rounded-lg border border-slate-200 text-xs text-slate-900 placeholder-slate-400 focus:outline-none focus:border-emerald-500"
                     />
                 </div>
-                <div className="flex flex-wrap gap-1.5">
+                <div className="grid grid-cols-2 gap-2 sm:hidden">
+                    <select
+                        aria-label="Filter by role"
+                        value={roleFilter}
+                        onChange={(e) => setRoleFilter(e.target.value)}
+                        className="h-9 px-2.5 rounded-lg border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700"
+                    >
+                        {ROLE_FILTERS.map((rf) => (
+                            <option key={rf.id} value={rf.id}>{rf.label}</option>
+                        ))}
+                    </select>
+                    <select
+                        aria-label="Filter by nationality"
+                        value={nationality}
+                        onChange={(e) => setNationality(e.target.value)}
+                        className="h-9 px-2.5 rounded-lg border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700"
+                    >
+                        {NATIONALITY_FILTERS.map((nf) => (
+                            <option key={nf.id} value={nf.id}>{nf.label === 'All' ? 'All Origins' : nf.label}</option>
+                        ))}
+                    </select>
+                </div>
+                <div className="hidden sm:flex flex-wrap gap-1.5">
                     {ROLE_FILTERS.map((rf) => (
                         <button
                             key={rf.id}
@@ -296,6 +327,9 @@ const TradePage = () => {
     const [purseAmount, setPurseAmount] = useState('');
     const [tradeNote, setTradeNote] = useState('');
     const [submitting, setSubmitting] = useState(false);
+    const [mobileStep, setMobileStep] = useState(TRADE_STEPS.PARTNER_AND_MODE);
+    const [stepError, setStepError] = useState('');
+    const [createConfirmOpen, setCreateConfirmOpen] = useState(false);
 
     // Proposals, Confirmations & Completed History State
     const [activeTab, setActiveTab] = useState('CREATE');
@@ -469,6 +503,7 @@ const TradePage = () => {
 
     const handleModeChange = (nextMode) => {
         setTradeMode(nextMode);
+        setStepError('');
         if (nextMode === TRADE_MODES.BUY) {
             setOfferPlayers([]);
             setPayerSide('SENDER');
@@ -478,6 +513,9 @@ const TradePage = () => {
         } else if (nextMode === TRADE_MODES.EXCHANGE) {
             setPayerSide('NONE');
             setPurseAmount('');
+            if (mobileStep === TRADE_STEPS.PURSE) {
+                setMobileStep(TRADE_STEPS.REVIEW);
+            }
         } else if (nextMode === TRADE_MODES.EXCHANGE_WITH_PURSE && payerSide === 'NONE') {
             setPayerSide('SENDER');
         }
@@ -587,6 +625,9 @@ const TradePage = () => {
                 note: tradeNote
             });
             toast.success('Trade proposal sent successfully!');
+            setCreateConfirmOpen(false);
+            setMobileStep(TRADE_STEPS.PARTNER_AND_MODE);
+            setStepError('');
             setTargetTeam(null);
             setOfferPlayers([]);
             setRequestPlayers([]);
@@ -824,6 +865,35 @@ const TradePage = () => {
         (t) => String(t.code || t.id || '').toUpperCase() !== String(myTeam.code || myTeam.id || '').toUpperCase()
     );
     const hasPlayingXIStarterOut = offerPlayers.some((p) => p.isInPlaying11);
+    const visibleSteps = getVisibleTradeSteps(tradeMode);
+    const stepDraftState = {
+        selectedTargetTeam,
+        tradeMode,
+        myTeamCode: myTeam.code,
+        offerPlayers,
+        requestPlayers,
+        payerSide,
+        purseAmount
+    };
+    const activeStepIdx = visibleSteps.indexOf(mobileStep);
+    const effectiveMobileStep = activeStepIdx === -1 ? visibleSteps[0] : mobileStep;
+    const isLastMobileStep = effectiveMobileStep === TRADE_STEPS.REVIEW;
+    const isFirstMobileStep = effectiveMobileStep === TRADE_STEPS.PARTNER_AND_MODE;
+
+    const handleAdvanceStep = () => {
+        const check = canAdvanceTradeStep(effectiveMobileStep, stepDraftState);
+        if (!check.ok) {
+            setStepError(check.message);
+            return;
+        }
+        setStepError('');
+        setMobileStep(getNextTradeStep(effectiveMobileStep, tradeMode));
+    };
+
+    const handleBackStep = () => {
+        setStepError('');
+        setMobileStep(getPrevTradeStep(effectiveMobileStep, tradeMode));
+    };
 
     return (
         <div className="max-w-7xl mx-auto px-3 sm:px-6 pb-16 space-y-6">
@@ -931,80 +1001,181 @@ const TradePage = () => {
 
             {/* PROPOSE TRADE GUIDED FLOW */}
             {activeTab === 'CREATE' && (
-                <div className="space-y-6">
+                <div className="space-y-4 sm:space-y-6">
                     {!isTradingOpen && !isReadOnly && (
-                        <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-800 text-xs sm:text-sm flex items-center gap-2">
-                            <Lock size={16} className="shrink-0" />
-                            <span>Trading window is currently closed by the administrator. You can preview trade impacts, but sending requires an open window.</span>
+                        <div className="p-3 sm:p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-800 text-xs sm:text-sm flex items-center gap-2">
+                            <Lock size={15} className="shrink-0" />
+                            <span>Trading window is closed. You can preview trade impacts, but sending requires an open window.</span>
                         </div>
                     )}
 
-                    {/* Step 1: Select Franchise Partner */}
-                    <section className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 space-y-3 shadow-sm">
-                        <div className="flex items-center justify-between">
-                            <h2 className="text-sm font-bold text-slate-900">1. Choose Franchise Partner</h2>
-                            {selectedTargetTeam && (
-                                <button
-                                    type="button"
-                                    onClick={() => {
-                                        setTargetTeam(null);
-                                        setRequestPlayers([]);
-                                    }}
-                                    className="text-xs font-semibold text-slate-500 hover:text-slate-900"
-                                >
-                                    Change Team
-                                </button>
-                            )}
-                        </div>
-                        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
-                            {otherTeams.map((team) => {
-                                const isSel =
-                                    selectedTargetTeam &&
-                                    String(selectedTargetTeam.code || selectedTargetTeam.id).toUpperCase() ===
-                                        String(team.code || team.id).toUpperCase();
-                                const teamRoster = getTeamTradeRoster(team);
-                                const tradeableCount = teamRoster.filter((p) => !p.hasBeenTraded).length;
+                    {/* Mobile Stepper Progress Bar */}
+                    <div className="md:hidden bg-white rounded-2xl border border-slate-200 p-2 shadow-sm">
+                        <div className="flex items-center gap-1">
+                            {visibleSteps.map((stepNum, idx) => {
+                                const isCurrent = stepNum === effectiveMobileStep;
+                                const isCompleted = idx < visibleSteps.indexOf(effectiveMobileStep);
                                 return (
                                     <button
-                                        key={team.id}
+                                        key={stepNum}
                                         type="button"
                                         onClick={() => {
-                                            setTargetTeam(team);
-                                            setRequestPlayers([]);
+                                            if (isCompleted || isCurrent) {
+                                                setStepError('');
+                                                setMobileStep(stepNum);
+                                            }
                                         }}
+                                        disabled={!isCompleted && !isCurrent}
                                         className={cn(
-                                            'p-3 rounded-xl border text-left transition-all flex items-center gap-2.5',
-                                            isSel
-                                                ? 'border-emerald-500 bg-emerald-50/70 ring-1 ring-emerald-500'
-                                                : 'border-slate-200 hover:border-slate-300 bg-white'
+                                            'flex-1 min-w-0 py-1.5 px-1 rounded-xl text-[10px] font-bold transition-colors flex flex-col items-center gap-0.5',
+                                            isCurrent
+                                                ? 'bg-emerald-600 text-white'
+                                                : isCompleted
+                                                ? 'bg-emerald-50 text-emerald-800'
+                                                : 'bg-slate-50 text-slate-400'
                                         )}
                                     >
-                                        <TeamLogo
-                                            team={team}
-                                            className="w-8 h-8 object-contain shrink-0"
-                                            fallbackClassName="w-8 h-8 rounded-full bg-slate-800 text-white text-[10px] font-bold shrink-0"
-                                        />
-                                        <div className="min-w-0">
-                                            <p className="font-bold text-xs text-slate-900 truncate">{team.code}</p>
-                                            <p className="text-[11px] text-emerald-700 font-semibold tabular-nums">
-                                                ₹{toCr(team.remainingPurse)} Cr
-                                            </p>
-                                            <p className="text-[10px] text-slate-400">
-                                                {team.squadSize ?? 0}/{limits.maxSquadSize} · {tradeableCount} avail
-                                            </p>
-                                        </div>
+                                        <span className="tabular-nums leading-none">
+                                            {isCompleted ? '✓' : idx + 1}
+                                        </span>
+                                        <span className="truncate leading-none">{getStepLabel(stepNum)}</span>
                                     </button>
                                 );
                             })}
                         </div>
-                    </section>
+                    </div>
 
-                    {selectedTargetTeam && (
-                        <>
-                            {/* Step 2: Select Trade Type */}
-                            <section className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 space-y-3 shadow-sm">
-                                <h2 className="text-sm font-bold text-slate-900">2. Select Trade Structure</h2>
-                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                    {/* Collapsed Completed Step Summaries (Mobile Only) */}
+                    {visibleSteps.filter((s) => visibleSteps.indexOf(s) < visibleSteps.indexOf(effectiveMobileStep)).length > 0 && (
+                        <div className="md:hidden space-y-1.5">
+                            {visibleSteps
+                                .filter((s) => visibleSteps.indexOf(s) < visibleSteps.indexOf(effectiveMobileStep))
+                                .map((s) => (
+                                    <button
+                                        key={s}
+                                        type="button"
+                                        onClick={() => {
+                                            setStepError('');
+                                            setMobileStep(s);
+                                        }}
+                                        className="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2 text-left"
+                                    >
+                                        <span className="text-[11px] font-semibold text-slate-700 truncate">
+                                            <span className="text-emerald-700 font-bold mr-1.5">{getStepLabel(s)}:</span>
+                                            {buildTradeStepSummary(s, stepDraftState)}
+                                        </span>
+                                        <span className="text-[10px] font-bold text-emerald-700 shrink-0">Edit</span>
+                                    </button>
+                                ))}
+                        </div>
+                    )}
+
+                    {/* Step 1: Select Franchise Partner & Trade Type (Mobile combined; Desktop stacked) */}
+                    <div className={cn('space-y-4 sm:space-y-6', effectiveMobileStep === TRADE_STEPS.PARTNER_AND_MODE ? 'block' : 'hidden md:block')}>
+                        <section className="bg-white rounded-2xl border border-slate-200 p-3.5 sm:p-5 space-y-3 shadow-sm">
+                            <div className="flex items-center justify-between">
+                                <h2 className="text-sm font-bold text-slate-900">1. Choose Franchise Partner</h2>
+                                {selectedTargetTeam && (
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setTargetTeam(null);
+                                            setRequestPlayers([]);
+                                            setMobileStep(TRADE_STEPS.PARTNER_AND_MODE);
+                                        }}
+                                        className="text-xs font-semibold text-slate-500 hover:text-slate-900"
+                                    >
+                                        Change Team
+                                    </button>
+                                )}
+                            </div>
+                            {/* Mobile compact logo+code grid */}
+                            <div className="grid grid-cols-5 gap-1.5 sm:hidden">
+                                {otherTeams.map((team) => {
+                                    const isSel =
+                                        selectedTargetTeam &&
+                                        String(selectedTargetTeam.code || selectedTargetTeam.id).toUpperCase() ===
+                                            String(team.code || team.id).toUpperCase();
+                                    return (
+                                        <button
+                                            key={team.id}
+                                            type="button"
+                                            onClick={() => {
+                                                setTargetTeam(team);
+                                                setRequestPlayers([]);
+                                                setStepError('');
+                                            }}
+                                            className={cn(
+                                                'p-2 rounded-xl border flex flex-col items-center gap-1 transition-all',
+                                                isSel
+                                                    ? 'border-emerald-500 bg-emerald-50 ring-1 ring-emerald-500'
+                                                    : 'border-slate-200 bg-white'
+                                            )}
+                                        >
+                                            <TeamLogo
+                                                team={team}
+                                                className="w-7 h-7 object-contain"
+                                                fallbackClassName="w-7 h-7 rounded-full bg-slate-800 text-white text-[9px] font-bold"
+                                            />
+                                            <span className="text-[10px] font-black text-slate-900 leading-none">{team.code}</span>
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                            {/* Tablet/Desktop rich cards */}
+                            <div className="hidden sm:grid sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+                                {otherTeams.map((team) => {
+                                    const isSel =
+                                        selectedTargetTeam &&
+                                        String(selectedTargetTeam.code || selectedTargetTeam.id).toUpperCase() ===
+                                            String(team.code || team.id).toUpperCase();
+                                    const teamRoster = getTeamTradeRoster(team);
+                                    const tradeableCount = teamRoster.filter((p) => !p.hasBeenTraded).length;
+                                    return (
+                                        <button
+                                            key={team.id}
+                                            type="button"
+                                            onClick={() => {
+                                                setTargetTeam(team);
+                                                setRequestPlayers([]);
+                                                setStepError('');
+                                            }}
+                                            className={cn(
+                                                'p-3 rounded-xl border text-left transition-all flex items-center gap-2.5',
+                                                isSel
+                                                    ? 'border-emerald-500 bg-emerald-50/70 ring-1 ring-emerald-500'
+                                                    : 'border-slate-200 hover:border-slate-300 bg-white'
+                                            )}
+                                        >
+                                            <TeamLogo
+                                                team={team}
+                                                className="w-8 h-8 object-contain shrink-0"
+                                                fallbackClassName="w-8 h-8 rounded-full bg-slate-800 text-white text-[10px] font-bold shrink-0"
+                                            />
+                                            <div className="min-w-0">
+                                                <p className="font-bold text-xs text-slate-900 truncate">{team.code}</p>
+                                                <p className="text-[11px] text-emerald-700 font-semibold tabular-nums">
+                                                    ₹{toCr(team.remainingPurse)} Cr
+                                                </p>
+                                                <p className="text-[10px] text-slate-400">
+                                                    {team.squadSize ?? 0}/{limits.maxSquadSize} · {tradeableCount} avail
+                                                </p>
+                                            </div>
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        </section>
+
+                        {selectedTargetTeam && (
+                            <section className="bg-white rounded-2xl border border-slate-200 p-3.5 sm:p-5 space-y-2.5 shadow-sm">
+                                <div className="flex items-center justify-between gap-2">
+                                    <h2 className="text-sm font-bold text-slate-900">2. Select Trade Structure</h2>
+                                    <span className="sm:hidden text-[11px] font-bold text-emerald-700 tabular-nums">
+                                        {selectedTargetTeam.code}: ₹{toCr(selectedTargetTeam.remainingPurse)} Cr
+                                    </span>
+                                </div>
+                                <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-2.5">
                                     {TRADE_MODE_META.map((m) => {
                                         const active = tradeMode === m.id;
                                         return (
@@ -1013,28 +1184,32 @@ const TradePage = () => {
                                                 type="button"
                                                 onClick={() => handleModeChange(m.id)}
                                                 className={cn(
-                                                    'p-3.5 rounded-xl border text-left transition-all',
+                                                    'p-2.5 sm:p-3.5 rounded-xl border text-left transition-all',
                                                     active
                                                         ? 'border-emerald-600 bg-emerald-50/70 ring-1 ring-emerald-600'
                                                         : 'border-slate-200 hover:border-slate-300 bg-white'
                                                 )}
                                             >
-                                                <div className="flex items-center justify-between gap-2 mb-1">
-                                                    <span className="font-bold text-xs sm:text-sm text-slate-900">{m.title}</span>
-                                                    {active && <CheckCircle2 size={15} className="text-emerald-600 shrink-0" />}
+                                                <div className="flex items-center justify-between gap-1 mb-0.5 sm:mb-1">
+                                                    <span className="font-bold text-xs sm:text-sm text-slate-900 truncate">{m.title}</span>
+                                                    {active && <CheckCircle2 size={14} className="text-emerald-600 shrink-0" />}
                                                 </div>
-                                                <p className="text-[11px] text-slate-500">{m.subtitle}</p>
+                                                <p className="text-[10px] sm:text-[11px] text-slate-500 line-clamp-2">{m.subtitle}</p>
                                             </button>
                                         );
                                     })}
                                 </div>
                             </section>
+                        )}
+                    </div>
 
-                            {/* Step 3: Pick Players */}
-                            <section className="space-y-3">
+                    {selectedTargetTeam && (
+                        <>
+                            {/* Step 2 (Mobile) / Step 3 (Desktop): Pick Players */}
+                            <section className={cn('space-y-3', effectiveMobileStep === TRADE_STEPS.PLAYERS ? 'block' : 'hidden md:block')}>
                                 <div
                                     className={cn(
-                                        'grid gap-4',
+                                        'grid gap-3 sm:gap-4',
                                         tradeMode === TRADE_MODES.BUY || tradeMode === TRADE_MODES.SELL
                                             ? 'grid-cols-1'
                                             : 'grid-cols-1 lg:grid-cols-2'
@@ -1043,10 +1218,13 @@ const TradePage = () => {
                                     {tradeMode !== TRADE_MODES.BUY && (
                                         <RosterPickerPanel
                                             key={`my-roster-${myTeam.code || myTeam.id}`}
-                                            title={`3a. Select from ${myTeam.code} (${tradeMode === TRADE_MODES.SELL ? 'Players You Are Selling' : 'Players You Offer'})`}
+                                            title={`Select from ${myTeam.code} (${tradeMode === TRADE_MODES.SELL ? 'Selling' : 'Offering'})`}
                                             roster={myRoster}
                                             selected={offerPlayers}
-                                            onToggle={(p) => togglePlayerSelection(p, offerPlayers, setOfferPlayers)}
+                                            onToggle={(p) => {
+                                                setStepError('');
+                                                togglePlayerSelection(p, offerPlayers, setOfferPlayers);
+                                            }}
                                             accent="emerald"
                                             emptyHint="No players in your squad for this season yet."
                                         />
@@ -1055,10 +1233,13 @@ const TradePage = () => {
                                     {tradeMode !== TRADE_MODES.SELL && (
                                         <RosterPickerPanel
                                             key={`partner-roster-${selectedTargetTeam.code || selectedTargetTeam.id}`}
-                                            title={`3b. Select from ${selectedTargetTeam.code} (${tradeMode === TRADE_MODES.BUY ? 'Players You Want to Buy' : 'Players You Request'})`}
+                                            title={`Select from ${selectedTargetTeam.code} (${tradeMode === TRADE_MODES.BUY ? 'Buying' : 'Requesting'})`}
                                             roster={targetRoster}
                                             selected={requestPlayers}
-                                            onToggle={(p) => togglePlayerSelection(p, requestPlayers, setRequestPlayers)}
+                                            onToggle={(p) => {
+                                                setStepError('');
+                                                togglePlayerSelection(p, requestPlayers, setRequestPlayers);
+                                            }}
                                             accent="blue"
                                             emptyHint={`No players in ${selectedTargetTeam.code}'s squad for this season yet.`}
                                         />
@@ -1066,20 +1247,25 @@ const TradePage = () => {
                                 </div>
                             </section>
 
-                            {/* Step 4: Purse Compensation */}
+                            {/* Step 3 (Mobile) / Step 4 (Desktop): Purse Compensation (auto-skipped for EXCHANGE) */}
                             {tradeMode !== TRADE_MODES.EXCHANGE && (
-                                <section className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 space-y-3 shadow-sm">
+                                <section
+                                    className={cn(
+                                        'bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 space-y-3 shadow-sm',
+                                        effectiveMobileStep === TRADE_STEPS.PURSE ? 'block' : 'hidden md:block'
+                                    )}
+                                >
                                     <div className="flex flex-wrap items-center justify-between gap-2">
                                         <h2 className="text-sm font-bold text-slate-900 flex items-center gap-2">
                                             <Coins size={16} className="text-amber-600" />
-                                            4. Purse Compensation (in Crores)
+                                            Purse Compensation (in Crores)
                                         </h2>
                                         <span className="text-xs font-semibold text-slate-500">
                                             {tradeMode === TRADE_MODES.BUY
-                                                ? `Your franchise (${myTeam.code}) pays ${selectedTargetTeam.code}`
+                                                ? `${myTeam.code} pays ${selectedTargetTeam.code}`
                                                 : tradeMode === TRADE_MODES.SELL
-                                                ? `${selectedTargetTeam.code} pays your franchise (${myTeam.code})`
-                                                : 'Choose who adds purse funds to balance the deal'}
+                                                ? `${selectedTargetTeam.code} pays ${myTeam.code}`
+                                                : 'Choose who adds purse funds'}
                                         </span>
                                     </div>
 
@@ -1110,16 +1296,22 @@ const TradePage = () => {
                                                     step="0.25"
                                                     min="0.25"
                                                     value={purseAmount}
-                                                    onChange={(e) => setPurseAmount(e.target.value)}
+                                                    onChange={(e) => {
+                                                        setStepError('');
+                                                        setPurseAmount(e.target.value);
+                                                    }}
                                                     placeholder="e.g. 2.50"
-                                                    className="w-36 h-10 px-3 rounded-xl border border-slate-200 text-sm font-bold text-slate-900 tabular-nums focus:outline-none focus:border-emerald-500"
+                                                    className="w-32 sm:w-36 h-10 px-3 rounded-xl border border-slate-200 text-sm font-bold text-slate-900 tabular-nums focus:outline-none focus:border-emerald-500"
                                                 />
                                                 {[0.5, 1, 2, 5].map((preset) => (
                                                     <button
                                                         key={preset}
                                                         type="button"
-                                                        onClick={() => setPurseAmount(String(preset))}
-                                                        className="px-3 h-10 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-700 tabular-nums"
+                                                        onClick={() => {
+                                                            setStepError('');
+                                                            setPurseAmount(String(preset));
+                                                        }}
+                                                        className="px-2.5 sm:px-3 h-10 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-700 tabular-nums"
                                                     >
                                                         ₹{preset} Cr
                                                     </button>
@@ -1130,9 +1322,34 @@ const TradePage = () => {
                                 </section>
                             )}
 
-                            {/* Step 5: Impact Review & Submit */}
-                            <section className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 space-y-4 shadow-sm">
-                                <h2 className="text-sm font-bold text-slate-900">5. Review Before Sending</h2>
+                            {/* Step 4 (Mobile) / Step 5 (Desktop): Impact Review & Confirm */}
+                            <section
+                                className={cn(
+                                    'bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 space-y-4 shadow-sm',
+                                    effectiveMobileStep === TRADE_STEPS.REVIEW ? 'block' : 'hidden md:block'
+                                )}
+                            >
+                                <div className="flex items-center justify-between gap-2">
+                                    <h2 className="text-sm font-bold text-slate-900">Review Before Sending</h2>
+                                    <span className="text-xs font-semibold text-slate-500">
+                                        {myTeam.code} ↔ {selectedTargetTeam.code}
+                                    </span>
+                                </div>
+
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 md:hidden">
+                                    <div>
+                                        <p className="text-[11px] font-bold text-red-600 uppercase mb-1">
+                                            You Send ({offerPlayers.length})
+                                        </p>
+                                        {renderPlayerSideList(offerPlayers, 'No outgoing players')}
+                                    </div>
+                                    <div>
+                                        <p className="text-[11px] font-bold text-emerald-700 uppercase mb-1">
+                                            You Receive ({requestPlayers.length})
+                                        </p>
+                                        {renderPlayerSideList(requestPlayers, 'No incoming players')}
+                                    </div>
+                                </div>
 
                                 <ProjectionSummaryCard projection={createProjection} />
 
@@ -1167,16 +1384,55 @@ const TradePage = () => {
                                     <button
                                         type="button"
                                         disabled={!isTradingOpen || isReadOnly || submitting || !createProjection?.isValid}
-                                        onClick={handleCreateTrade}
+                                        onClick={() => setCreateConfirmOpen(true)}
                                         className="h-11 px-6 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-400 text-white font-bold text-sm inline-flex items-center justify-center gap-2 shrink-0 transition-colors"
                                     >
                                         <Send size={15} />
-                                        <span>{submitting ? 'Sending...' : 'Send Trade Proposal'}</span>
+                                        <span>{submitting ? 'Sending...' : 'Review & Send'}</span>
                                     </button>
                                 </div>
                             </section>
                         </>
                     )}
+
+                    {/* Mobile Inline Step Error & Back/Continue Footer */}
+                    <div className="md:hidden space-y-2 pt-1">
+                        {stepError && (
+                            <p className="text-xs font-semibold text-red-700 bg-red-50 border border-red-200 rounded-xl px-3 py-2 flex items-center gap-1.5">
+                                <AlertTriangle size={13} className="shrink-0" /> {stepError}
+                            </p>
+                        )}
+                        {!isLastMobileStep ? (
+                            <div className="flex items-center gap-2">
+                                {!isFirstMobileStep && (
+                                    <button
+                                        type="button"
+                                        onClick={handleBackStep}
+                                        className="h-11 px-4 rounded-xl border border-slate-200 bg-white text-slate-700 font-bold text-xs"
+                                    >
+                                        Back
+                                    </button>
+                                )}
+                                <button
+                                    type="button"
+                                    onClick={handleAdvanceStep}
+                                    className="flex-1 h-11 px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow-sm"
+                                >
+                                    Continue to {getStepLabel(getNextTradeStep(effectiveMobileStep, tradeMode))}
+                                </button>
+                            </div>
+                        ) : (
+                            !isFirstMobileStep && (
+                                <button
+                                    type="button"
+                                    onClick={handleBackStep}
+                                    className="w-full h-10 rounded-xl border border-slate-200 bg-white text-slate-700 font-bold text-xs"
+                                >
+                                    Back to {getStepLabel(getPrevTradeStep(effectiveMobileStep, tradeMode))}
+                                </button>
+                            )
+                        )}
+                    </div>
                 </div>
             )}
 
@@ -1554,6 +1810,28 @@ const TradePage = () => {
                     </div>
                 </div>
             )}
+
+            {/* CREATE PROPOSAL CONFIRMATION DIALOG */}
+            <ConfirmDialog
+                open={createConfirmOpen}
+                title="Confirm Trade Proposal"
+                description={
+                    selectedTargetTeam
+                        ? `Send this proposal to ${selectedTargetTeam.code}? Sending ${offerPlayers.length} player(s) and requesting ${requestPlayers.length} player(s)${
+                              createProjection?.effectiveAmount > 0
+                                  ? ` with ₹${toCr(createProjection.effectiveAmount)} Cr purse adjustment (${
+                                        createProjection.effectivePayerSide === 'SENDER' ? myTeam.code : selectedTargetTeam.code
+                                    } pays)`
+                                  : ''
+                          }.`
+                        : ''
+                }
+                confirmLabel="Send Proposal"
+                variant="green"
+                loading={submitting}
+                onConfirm={handleCreateTrade}
+                onCancel={() => !submitting && setCreateConfirmOpen(false)}
+            />
 
             {/* ACCEPT TRADE CONFIRMATION DIALOG */}
             <ConfirmDialog

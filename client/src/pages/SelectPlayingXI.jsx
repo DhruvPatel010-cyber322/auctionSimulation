@@ -496,7 +496,7 @@ const SelectPlayingXI = () => {
                 setError(data.message || 'Save failed');
                 setTimeout(() => setError(''), 3000);
             }
-        } catch (e) {
+        } catch {
             setError('Network error');
             setTimeout(() => setError(''), 3000);
         }
@@ -554,7 +554,7 @@ const SelectPlayingXI = () => {
                 setError(data.message || 'Save failed');
                 setTimeout(() => setError(''), 3000);
             }
-        } catch (e) {
+        } catch {
             setError('Network error');
             setTimeout(() => setError(''), 3000);
         }
@@ -663,9 +663,9 @@ const SelectPlayingXI = () => {
                             {isMyTeam && !isEditMode && !isLocked && !isReadOnlySeason && (
                                 <button
                                     onClick={() => setIsEditMode(true)}
-                                    className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-xl font-bold transition-colors text-sm"
+                                    className="flex items-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white px-3.5 py-2 rounded-xl font-bold transition-colors text-xs sm:text-sm"
                                 >
-                                    <Edit2 size={16} /> Edit XI
+                                    <Edit2 size={15} /> {playing11.length === 0 ? 'Create XI' : 'Edit XI'}
                                 </button>
                             )}
                         </div>
@@ -676,7 +676,7 @@ const SelectPlayingXI = () => {
                                     setIsEditMode(false);
                                     setShowCaptainModal(false);
                                 }}
-                                className="flex items-center gap-2 bg-gray-100 hover:bg-gray-200 text-gray-600 px-4 py-2 rounded-xl font-bold transition-colors text-sm shrink-0"
+                                className="hidden md:flex items-center gap-2 bg-gray-100 hover:bg-gray-200 text-gray-600 px-4 py-2 rounded-xl font-bold transition-colors text-sm shrink-0"
                             >
                                 <X size={16} /> Cancel
                             </button>
@@ -684,47 +684,44 @@ const SelectPlayingXI = () => {
                     </div>
                 </header>
 
-                {error && <div className="fixed top-24 right-8 z-50 bg-red-100 border-l-4 border-red-500 text-red-700 p-4 rounded shadow-lg animate-in fade-in slide-in-from-right">{error}</div>}
-                {msg && <div className="fixed top-24 right-8 z-50 bg-green-100 border-l-4 border-green-500 text-green-700 p-4 rounded shadow-lg animate-in fade-in slide-in-from-right">{msg}</div>}
+                {error && <div className="fixed top-20 right-4 left-4 sm:left-auto sm:right-8 z-50 bg-red-100 border-l-4 border-red-500 text-red-700 p-3 sm:p-4 rounded-xl shadow-lg text-xs sm:text-sm font-semibold">{error}</div>}
+                {msg && <div className="fixed top-20 right-4 left-4 sm:left-auto sm:right-8 z-50 bg-green-100 border-l-4 border-green-500 text-green-700 p-3 sm:p-4 rounded-xl shadow-lg text-xs sm:text-sm font-semibold">{msg}</div>}
 
                 {/* --- VIEW MODE --- */}
                 {!isEditMode && (
-                    <div className="space-y-8 animate-in fade-in">
+                    <div className="space-y-5 sm:space-y-7 animate-in fade-in">
 
-                        {/* — Official Team Points Summary Bar — */}
+                        {/* — Official Team Points Summary Bar (compact 3-col on mobile) — */}
                         {scoring && (
-                            <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-5 flex flex-wrap gap-6 items-center animate-in fade-in slide-in-from-top-4">
-                                <div className="flex flex-col">
-                                    <span className="text-[10px] font-black uppercase tracking-widest text-gray-400">Total Score</span>
-                                    <div className="text-3xl font-black text-blue-600 tracking-tight leading-none mt-1">
-                                        {scoring.totalPoints}
+                            <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-3 sm:p-4 space-y-2.5 sm:space-y-0 sm:flex sm:flex-wrap sm:gap-6 sm:items-center">
+                                <div className="grid grid-cols-3 gap-2 sm:flex sm:gap-6 sm:items-center">
+                                    <div className="bg-blue-50/60 sm:bg-transparent rounded-xl p-2 sm:p-0 text-center sm:text-left">
+                                        <span className="text-[9px] sm:text-[10px] font-black uppercase tracking-wider text-gray-400 block">Total</span>
+                                        <div className="text-lg sm:text-2xl font-black text-blue-600 tabular-nums leading-tight">
+                                            {scoring.totalPoints}
+                                        </div>
+                                    </div>
+                                    <div className="bg-gray-50 sm:bg-transparent rounded-xl p-2 sm:p-0 text-center sm:text-left">
+                                        <span className="text-[9px] sm:text-[10px] font-black uppercase tracking-wider text-gray-400 block">Finalized</span>
+                                        <div className="text-base sm:text-lg font-bold text-gray-900 tabular-nums leading-tight">
+                                            {scoring.finalizedTotal}
+                                        </div>
+                                    </div>
+                                    <div className="bg-green-50/60 sm:bg-transparent rounded-xl p-2 sm:p-0 text-center sm:text-left">
+                                        <span className="text-[9px] sm:text-[10px] font-black uppercase tracking-wider text-gray-400 block">Live</span>
+                                        <div className="text-base sm:text-lg font-bold text-green-600 tabular-nums leading-tight">
+                                            +{scoring.livePoints}
+                                        </div>
                                     </div>
                                 </div>
 
-                                <div className="h-10 w-px bg-gray-100 hidden md:block" />
-
-                                <div className="flex flex-col">
-                                    <span className="text-[10px] font-black uppercase tracking-widest text-gray-400">Finalized (till last week)</span>
-                                    <div className="text-lg font-bold text-gray-900 mt-0.5">
-                                        {scoring.finalizedTotal}
-                                    </div>
-                                </div>
-
-                                <div className="flex flex-col">
-                                    <span className="text-[10px] font-black uppercase tracking-widest text-gray-400">Live (Current)</span>
-                                    <div className="text-lg font-bold text-green-600 mt-0.5">
-                                        +{scoring.livePoints}
-                                    </div>
-                                </div>
-
-                                {/* Optional: Simple filter buttons for scouting player raw stats */}
-                                <div className="ml-auto flex items-center gap-2 bg-gray-50 p-1.5 rounded-xl border border-gray-100">
+                                <div className="sm:ml-auto grid grid-cols-4 sm:flex items-center gap-1 bg-gray-50 p-1 rounded-xl border border-gray-100">
                                     {POINT_FILTERS.map(f => (
                                         <button
                                             key={f.key}
                                             onClick={() => setPointsFilter(f.key)}
                                             className={cn(
-                                                "px-3 py-1 rounded-lg text-xs font-bold transition-all",
+                                                "px-2 sm:px-3 py-1 rounded-lg text-[11px] sm:text-xs font-bold transition-all",
                                                 pointsFilter === f.key ? "bg-white text-blue-600 shadow-sm border border-blue-100" : "text-gray-400 hover:text-gray-600"
                                             )}
                                         >
@@ -737,20 +734,21 @@ const SelectPlayingXI = () => {
 
                         {playing11.length === 0 ? (
                             loading ? (
-                                <div className="text-center py-12 bg-gray-50 rounded-3xl border border-dashed border-gray-200 flex flex-col items-center justify-center animate-in fade-in">
-                                    <div className="animate-spin rounded-full h-12 w-12 border-t-2 border-b-2 border-blue-600 mb-6 shadow-sm"></div>
-                                    <h3 className="text-xl font-bold text-gray-500 tracking-tight">Fetching Lineup...</h3>
+                                <div className="text-center py-10 bg-gray-50 rounded-2xl border border-dashed border-gray-200 flex flex-col items-center justify-center">
+                                    <div className="animate-spin rounded-full h-10 w-10 border-t-2 border-b-2 border-blue-600 mb-4" />
+                                    <h3 className="text-base font-bold text-gray-500">Fetching Lineup...</h3>
                                 </div>
                             ) : (
-                                <div className="text-center py-12 bg-gray-50 rounded-3xl border border-dashed border-gray-300">
-                                    <Shield size={48} className="mx-auto text-gray-300 mb-4" />
-                                    <h3 className="text-xl font-bold text-gray-900">No Playing XI Selected</h3>
-                                    <p className="text-gray-500 mb-6">{isMyTeam ? "You haven't finalized your team yet." : "This team hasn't announced their Playing XI."}</p>
-                                    {isMyTeam && !isLocked && (
-                                        <button onClick={() => setIsEditMode(true)} className="bg-blue-600 text-white px-6 py-2 rounded-xl font-bold shadow-lg shadow-blue-600/20 hover:bg-blue-700 transition-colors">
-                                            Create Playing XI
-                                        </button>
-                                    )}
+                                <div className="text-center py-10 px-4 bg-gray-50 rounded-2xl border border-dashed border-gray-300">
+                                    <Shield size={40} className="mx-auto text-gray-300 mb-3" />
+                                    <h3 className="text-lg font-bold text-gray-900">No Playing XI Selected</h3>
+                                    <p className="text-xs sm:text-sm text-gray-500 mt-1">
+                                        {isMyTeam && !isLocked && !isReadOnlySeason
+                                            ? 'Tap Create XI above to select your 11 players, Captain, and Vice-Captain.'
+                                            : isMyTeam
+                                            ? "You haven't finalized a Playing XI."
+                                            : "This team hasn't announced their Playing XI."}
+                                    </p>
                                 </div>
                             )
                         ) : (
@@ -897,38 +895,50 @@ const SelectPlayingXI = () => {
 
                 {/* --- EDIT MODE --- */}
                 {isEditMode && (
-                    <div className="animate-in slide-in-from-bottom-4">
-                        {/* Stats Panel */}
-                        <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-4 mb-8 grid grid-cols-2 md:grid-cols-4 gap-4">
-                            <div className={cn("p-3 rounded-xl border flex items-center justify-between", stats.count === 11 ? "bg-green-50 border-green-200" : "bg-gray-50 border-gray-200")}>
-                                <div><span className="text-xs font-bold uppercase text-gray-400 block">Players</span><span className={cn("font-bold text-lg", stats.count === 11 ? "text-green-700" : "text-gray-900")}>{stats.count}/11</span></div>
-                                {stats.count === 11 ? <Check size={20} className="text-green-600" /> : <Shield size={20} className="text-gray-300" />}
+                    <div className="animate-in slide-in-from-bottom-4 space-y-3 sm:space-y-4 pb-16 md:pb-0">
+                        {/* Compact Requirement Counters */}
+                        <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-2.5 sm:p-4 grid grid-cols-4 gap-1.5 sm:gap-3">
+                            <div className={cn("p-2 sm:p-3 rounded-xl border text-center sm:text-left sm:flex sm:items-center sm:justify-between", stats.count === 11 ? "bg-green-50 border-green-200" : "bg-gray-50 border-gray-200")}>
+                                <div>
+                                    <span className="text-[9px] sm:text-xs font-bold uppercase text-gray-400 block">Players</span>
+                                    <span className={cn("font-black text-sm sm:text-lg tabular-nums", stats.count === 11 ? "text-green-700" : "text-gray-900")}>{stats.count}/11</span>
+                                </div>
+                                {stats.count === 11 ? <Check size={16} className="hidden sm:block text-green-600" /> : <Shield size={16} className="hidden sm:block text-gray-300" />}
                             </div>
-                            <div className={cn("p-3 rounded-xl border flex items-center justify-between", stats.overseas <= 4 ? "bg-green-50 border-green-200" : "bg-red-50 border-red-200")}>
-                                <div><span className="text-xs font-bold uppercase text-gray-400 block">Overseas</span><span className={cn("font-bold text-lg", stats.overseas > 4 ? "text-red-600" : "text-gray-900")}>{stats.overseas}/4</span></div>
-                                {stats.overseas <= 4 ? <Check size={20} className="text-green-600" /> : <AlertTriangle size={20} className="text-red-600" />}
+                            <div className={cn("p-2 sm:p-3 rounded-xl border text-center sm:text-left sm:flex sm:items-center sm:justify-between", stats.overseas <= 4 ? "bg-green-50 border-green-200" : "bg-red-50 border-red-200")}>
+                                <div>
+                                    <span className="text-[9px] sm:text-xs font-bold uppercase text-gray-400 block">OS</span>
+                                    <span className={cn("font-black text-sm sm:text-lg tabular-nums", stats.overseas > 4 ? "text-red-600" : "text-gray-900")}>{stats.overseas}/4</span>
+                                </div>
+                                {stats.overseas <= 4 ? <Check size={16} className="hidden sm:block text-green-600" /> : <AlertTriangle size={16} className="hidden sm:block text-red-600" />}
                             </div>
-                            <div className={cn("p-3 rounded-xl border flex items-center justify-between", stats.wks >= 1 ? "bg-green-50 border-green-200" : "bg-orange-50 border-orange-200")}>
-                                <div><span className="text-xs font-bold uppercase text-gray-400 block">Keepers</span><span className={cn("font-bold text-lg", stats.wks >= 1 ? "text-green-700" : "text-gray-900")}>{stats.wks}/1 (Min)</span></div>
-                                {stats.wks >= 1 ? <Check size={20} className="text-green-600" /> : <AlertCircle size={20} className="text-orange-500" />}
+                            <div className={cn("p-2 sm:p-3 rounded-xl border text-center sm:text-left sm:flex sm:items-center sm:justify-between", stats.wks >= 1 ? "bg-green-50 border-green-200" : "bg-orange-50 border-orange-200")}>
+                                <div>
+                                    <span className="text-[9px] sm:text-xs font-bold uppercase text-gray-400 block">WK</span>
+                                    <span className={cn("font-black text-sm sm:text-lg tabular-nums", stats.wks >= 1 ? "text-green-700" : "text-gray-900")}>{stats.wks}/1+</span>
+                                </div>
+                                {stats.wks >= 1 ? <Check size={16} className="hidden sm:block text-green-600" /> : <AlertCircle size={16} className="hidden sm:block text-orange-500" />}
                             </div>
-                            <div className={cn("p-3 rounded-xl border flex items-center justify-between", stats.bowlers >= 5 ? "bg-green-50 border-green-200" : "bg-orange-50 border-orange-200")}>
-                                <div><span className="text-xs font-bold uppercase text-gray-400 block">Bowling</span><span className={cn("font-bold text-lg", stats.bowlers >= 5 ? "text-green-700" : "text-gray-900")}>{stats.bowlers}/5 (Min)</span></div>
-                                {stats.bowlers >= 5 ? <Check size={20} className="text-green-600" /> : <AlertCircle size={20} className="text-orange-500" />}
+                            <div className={cn("p-2 sm:p-3 rounded-xl border text-center sm:text-left sm:flex sm:items-center sm:justify-between", stats.bowlers >= 5 ? "bg-green-50 border-green-200" : "bg-orange-50 border-orange-200")}>
+                                <div>
+                                    <span className="text-[9px] sm:text-xs font-bold uppercase text-gray-400 block">Bowl/AR</span>
+                                    <span className={cn("font-black text-sm sm:text-lg tabular-nums", stats.bowlers >= 5 ? "text-green-700" : "text-gray-900")}>{stats.bowlers}/5+</span>
+                                </div>
+                                {stats.bowlers >= 5 ? <Check size={16} className="hidden sm:block text-green-600" /> : <AlertCircle size={16} className="hidden sm:block text-orange-500" />}
                             </div>
                         </div>
 
-                        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-                            {/* Sidebar - shows below on mobile, left on desktop */}
+                        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-5">
+                            {/* Available Squad */}
                             <div className="lg:col-span-4 order-2 lg:order-1">
-                                <div className="bg-white p-4 rounded-2xl shadow-sm border border-gray-100 lg:sticky lg:top-24 max-h-64 lg:max-h-[calc(100vh-8rem)] overflow-y-auto">
-                                    <h2 className="font-bold text-gray-800 mb-4">Available Squad ({availableForEdit.length})</h2>
-                                    <div className="space-y-4">
+                                <div className="bg-white p-3 sm:p-4 rounded-2xl shadow-sm border border-gray-100 lg:sticky lg:top-24 max-h-64 lg:max-h-[calc(100vh-8rem)] overflow-y-auto">
+                                    <h2 className="font-bold text-sm sm:text-base text-gray-800 mb-3">Available Squad ({availableForEdit.length})</h2>
+                                    <div className="space-y-3">
                                         {Object.entries(groupedAvailable).map(([groupName, players]) => {
                                             if (players.length === 0) return null;
                                             return (
-                                                <div key={groupName} className="space-y-2">
-                                                    <h3 className="text-xs font-bold uppercase text-gray-500 bg-gray-50 px-3 py-1.5 rounded-lg border border-gray-100 shadow-sm">{groupName} ({players.length})</h3>
+                                                <div key={groupName} className="space-y-1.5">
+                                                    <h3 className="text-[11px] font-bold uppercase text-gray-500 bg-gray-50 px-2.5 py-1 rounded-lg border border-gray-100">{groupName} ({players.length})</h3>
                                                     {players.map(p => (
                                                         <div
                                                             key={p._id}
@@ -936,22 +946,22 @@ const SelectPlayingXI = () => {
                                                             draggable
                                                             onDragStart={(e) => handleDragStart(e, p, null)}
                                                             className={cn(
-                                                                "p-3 border rounded-xl flex items-center gap-3 transition-all",
-                                                                draggedPlayer?._id === p._id ? "opacity-50 ring-2 ring-blue-500 cursor-grabbing bg-blue-50" : "hover:bg-blue-50 bg-white border-gray-100 cursor-grab hover:shadow-md"
+                                                                "p-2.5 border rounded-xl flex items-center gap-2.5 transition-all",
+                                                                draggedPlayer?._id === p._id ? "opacity-50 ring-2 ring-blue-500 cursor-grabbing bg-blue-50" : "hover:bg-blue-50 bg-white border-gray-100 cursor-pointer hover:shadow-sm"
                                                             )}
                                                         >
                                                             <div className="w-8 h-8 rounded-full bg-gray-200 overflow-hidden shrink-0 pointer-events-none">
                                                                 {p.image ? <img src={p.image} className="w-full h-full object-cover" /> : <User className="w-full h-full p-2 text-gray-300" />}
                                                             </div>
-                                                            <div className="pointer-events-none">
-                                                                <div className="text-sm font-bold flex items-center gap-1">
-                                                                    {p.name} 
-                                                                    {p.isOverseas && <Plane size={13} className="text-blue-500 fill-blue-500" />}
+                                                            <div className="pointer-events-none min-w-0">
+                                                                <div className="text-xs sm:text-sm font-bold flex items-center gap-1 min-w-0">
+                                                                    <span className="truncate">{p.name}</span>
+                                                                    {p.isOverseas && <Plane size={12} className="text-blue-500 fill-blue-500 shrink-0" />}
                                                                     {activeLiveTeams.includes(p.orgIPLTeam26) && (
-                                                                        <span className="w-1.5 h-1.5 bg-red-500 rounded-full animate-pulse shadow-[0_0_5px_rgba(239,68,68,0.6)]" title="Playing Today" />
+                                                                        <span className="w-1.5 h-1.5 bg-red-500 rounded-full animate-pulse shrink-0" title="Playing Today" />
                                                                     )}
                                                                 </div>
-                                                                <div className="text-xs text-gray-500">{p.role}</div>
+                                                                <div className="text-[11px] text-gray-500">{p.role}</div>
                                                             </div>
                                                         </div>
                                                     ))}
@@ -962,9 +972,9 @@ const SelectPlayingXI = () => {
                                 </div>
                             </div>
 
-                            {/* Slots */}
+                            {/* Compact 2-column numbered batting order slots */}
                             <div className="lg:col-span-8 order-1 lg:order-2">
-                                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                <div className="grid grid-cols-2 gap-2 sm:gap-3">
                                     {[...Array(11)].map((_, i) => {
                                         const pos = i + 1;
                                         const p = slots[pos];
@@ -976,44 +986,48 @@ const SelectPlayingXI = () => {
                                                 onDragOver={handleDragOver}
                                                 onDrop={(e) => handleDrop(e, pos)}
                                                 className={cn(
-                                                    "relative p-4 rounded-2xl border-2 min-h-[90px] flex items-center transition-all",
-                                                    p ? "bg-white border-blue-500 shadow-sm" : "bg-gray-50 border-dashed",
+                                                    "relative px-2 py-2.5 sm:p-3 rounded-xl sm:rounded-2xl border-2 min-h-[64px] sm:min-h-[78px] flex items-center transition-all",
+                                                    p ? "bg-white border-blue-500 shadow-sm" : "bg-gray-50 border-dashed border-gray-200",
                                                     draggedPlayer && !p ? "border-blue-400 bg-blue-50/50" : ""
                                                 )}
                                             >
-                                                <span className="absolute top-0 left-0 bg-blue-600 text-white text-xs px-2 py-0.5 rounded-br">{pos}</span>
+                                                <span className="absolute top-0 left-0 bg-blue-600 text-white text-[10px] font-black px-1.5 py-0.5 rounded-br-lg rounded-tl-md leading-none">{pos}</span>
                                                 {p ? (
                                                     <div
-                                                        className={cn("w-full pl-6 flex justify-between items-center", draggedPlayer?._id === p._id ? "opacity-30 cursor-grabbing" : isExecutivesLocked ? "cursor-not-allowed" : "cursor-grab")}
+                                                        className={cn("w-full pl-3.5 sm:pl-5 flex justify-between items-center gap-1 min-w-0", draggedPlayer?._id === p._id ? "opacity-30 cursor-grabbing" : isExecutivesLocked ? "cursor-not-allowed" : "cursor-grab")}
                                                         draggable={!isExecutivesLocked}
                                                         onDragStart={!isExecutivesLocked ? ((e) => handleDragStart(e, p, pos)) : undefined}
                                                     >
-                                                        <div className="flex items-center gap-3 pointer-events-none">
-                                                            <div className="w-10 h-10 rounded-full bg-gray-100 overflow-hidden">
+                                                        <div className="flex items-center gap-1.5 sm:gap-2.5 pointer-events-none min-w-0">
+                                                            <div className="hidden sm:block w-9 h-9 rounded-full bg-gray-100 overflow-hidden shrink-0">
                                                                 {p.image ? <img src={p.image} className="w-full h-full object-cover" /> : <User className="w-full h-full p-2 text-gray-300" />}
                                                             </div>
-                                                            <div>
-                                                                <div className="font-bold flex items-center gap-1">
-                                                                    {p.name} 
-                                                                    {p.isOverseas && <Plane size={13} className="text-blue-500 fill-blue-500" />}
-                                                                    {activeLiveTeams.includes(p.orgIPLTeam26) && (
-                                                                        <span className="w-1.5 h-1.5 bg-red-500 rounded-full animate-pulse shadow-[0_0_5px_rgba(239,68,68,0.6)]" title="Playing Today" />
-                                                                    )}
+                                                            <div className="min-w-0">
+                                                                <div className="font-bold text-[11px] sm:text-sm leading-tight flex items-center gap-1 min-w-0">
+                                                                    <span className="truncate">{p.name}</span>
+                                                                    {p.isOverseas && <Plane size={10} className="text-blue-500 fill-blue-500 shrink-0" />}
                                                                 </div>
-                                                                <div className="text-xs text-gray-500">{p.role}</div>
+                                                                <div className="text-[9px] sm:text-[11px] text-gray-500 truncate">{p.role}</div>
                                                             </div>
                                                         </div>
                                                         {isExecutivesLocked ? (
-                                                            <div className="p-2 text-gray-400">
-                                                                <Lock size={14} />
+                                                            <div className="p-1 text-gray-400 shrink-0">
+                                                                <Lock size={12} />
                                                             </div>
                                                         ) : (
-                                                            <button onClick={(e) => { e.stopPropagation(); handleRemove(pos); }} className="p-2 hover:bg-red-50 text-red-500 rounded-full"><X size={16} /></button>
+                                                            <button
+                                                                type="button"
+                                                                aria-label={`Remove ${p.name}`}
+                                                                onClick={(e) => { e.stopPropagation(); handleRemove(pos); }}
+                                                                className="p-1 hover:bg-red-50 text-red-500 rounded-full shrink-0"
+                                                            >
+                                                                <X size={14} />
+                                                            </button>
                                                         )}
                                                     </div>
                                                 ) : (
-                                                    <div className="w-full text-center text-xs text-gray-400 font-bold uppercase tracking-wider pl-6 pointer-events-none">
-                                                        Required: {getBattingGroupLabel(getRequiredGroupForPos(pos))}
+                                                    <div className="w-full text-center text-[9px] sm:text-xs text-gray-400 font-bold uppercase tracking-wide pl-3 pointer-events-none leading-tight">
+                                                        {getBattingGroupLabel(getRequiredGroupForPos(pos))}
                                                     </div>
                                                 )}
                                             </div>
@@ -1021,14 +1035,52 @@ const SelectPlayingXI = () => {
                                     })}
                                 </div>
 
-                                <div className="mt-8 flex justify-end">
-                                    <button
-                                        onClick={handleProceedToCaptainModal}
-                                        disabled={!stats.isValid || saving || isReadOnlySeason || isLocked}
-                                        className="bg-blue-600 hover:bg-blue-700 transition-colors text-white px-8 py-3 rounded-xl font-bold shadow-lg disabled:opacity-50 disabled:cursor-not-allowed"
-                                    >
-                                        Select Captain & Vice-Captain
-                                    </button>
+                                {/* Sticky Save/Cancel bar clearing mobile bottom nav */}
+                                <div className="sticky md:static bottom-[calc(57px+env(safe-area-inset-bottom))] z-20 mt-4 bg-white/95 backdrop-blur-md md:bg-transparent border border-gray-200 md:border-0 rounded-2xl p-2.5 md:p-0 shadow-lg md:shadow-none space-y-2">
+                                    {!stats.isValid && (
+                                        <div className="flex flex-wrap gap-1.5 text-[10px] font-bold text-amber-800">
+                                            {stats.count !== 11 && (
+                                                <span className="px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200">
+                                                    Need {11 - stats.count} more player{11 - stats.count === 1 ? '' : 's'}
+                                                </span>
+                                            )}
+                                            {stats.overseas > 4 && (
+                                                <span className="px-2 py-0.5 rounded-full bg-red-50 border border-red-200 text-red-700">
+                                                    Max 4 overseas ({stats.overseas} selected)
+                                                </span>
+                                            )}
+                                            {stats.wks < 1 && (
+                                                <span className="px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200">
+                                                    Min 1 Wicket Keeper
+                                                </span>
+                                            )}
+                                            {stats.bowlers < 5 && (
+                                                <span className="px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200">
+                                                    Need {5 - stats.bowlers} more Bowler/AR
+                                                </span>
+                                            )}
+                                        </div>
+                                    )}
+                                    <div className="flex items-center gap-2 md:justify-end">
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setIsEditMode(false);
+                                                setShowCaptainModal(false);
+                                            }}
+                                            className="md:hidden px-3.5 py-2.5 rounded-xl bg-gray-100 text-gray-700 font-bold text-xs shrink-0"
+                                        >
+                                            Cancel
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={handleProceedToCaptainModal}
+                                            disabled={!stats.isValid || saving || isReadOnlySeason || isLocked}
+                                            className="flex-1 md:flex-none bg-blue-600 hover:bg-blue-700 transition-colors text-white px-5 py-2.5 sm:py-3 rounded-xl font-bold text-xs sm:text-sm shadow-md disabled:opacity-50 disabled:cursor-not-allowed"
+                                        >
+                                            {isCaptaincyLocked ? 'Save Playing XI' : 'Select Captain & VC'}
+                                        </button>
+                                    </div>
                                 </div>
                             </div>
                         </div>
