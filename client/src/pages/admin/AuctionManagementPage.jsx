@@ -38,7 +38,7 @@ import AuctionPlayerPanel from '../../components/admin/AuctionPlayerPanel';
 import AuctionControlPanel from '../../components/admin/AuctionControlPanel';
 import TeamPurseTable from '../../components/admin/TeamPurseTable';
 import RtmAuctionPanel from '../../components/RtmAuctionPanel';
-import { applyAuctionStatePatch, applyIncrementalBidUpdate } from '../../utils/auctionSync';
+import { applyAuctionStatePatch, applyIncrementalBidUpdate, mergeRtmState } from '../../utils/auctionSync';
 import { recordServerTimeHint } from '../../utils/clockSync';
 import { toCr } from '../../utils/formatCurrency';
 
@@ -72,6 +72,11 @@ const AuctionManagementPage = () => {
     });
     const [timingError, setTimingError] = useState('');
     const completedRtmTxIdsRef = useRef(new Set());
+    const currentPlayerRef = useRef(null);
+
+    useEffect(() => {
+        currentPlayerRef.current = auctionState?.currentPlayer || null;
+    }, [auctionState?.currentPlayer]);
 
     const activeSeason = seasonDetail || selectedSeason;
     const isEndedOrClosed =
@@ -162,14 +167,22 @@ const AuctionManagementPage = () => {
         const handleStatePayload = (data) => {
             if (data?.seasonId && String(data.seasonId) !== String(selectedSeasonId)) return;
             if (data?.serverTime) recordServerTimeHint(data.serverTime);
-            setAuctionState((prev) => applyAuctionStatePatch(prev, data));
+            let nextFallbackPlayer = null;
+            setAuctionState((prev) => {
+                const merged = applyAuctionStatePatch(prev, data);
+                nextFallbackPlayer = merged?.currentPlayer || prev?.currentPlayer || null;
+                return merged;
+            });
             if ('rtmState' in (data || {})) {
                 const incomingRtm = data?.rtmState;
-                if (incomingRtm?.active && !completedRtmTxIdsRef.current.has(incomingRtm?.txId)) {
-                    setRtmState(incomingRtm);
-                } else {
-                    setRtmState(null);
-                }
+                setRtmState((prevRtm) =>
+                    mergeRtmState(
+                        prevRtm,
+                        incomingRtm,
+                        data?.currentPlayer?.name ? data.currentPlayer : nextFallbackPlayer,
+                        completedRtmTxIdsRef.current
+                    )
+                );
             }
         };
 
@@ -226,8 +239,15 @@ const AuctionManagementPage = () => {
             if (data?.serverTime) recordServerTimeHint(data.serverTime);
             const incoming = data?.rtmState;
             if (!incoming?.active || completedRtmTxIdsRef.current.has(incoming?.txId)) return;
-            setRtmState({ ...incoming, player: data?.player || incoming?.player });
-            appendEventLog('RTM', `RTM opportunity opened for ${data?.player?.name || 'Player'}`);
+            setRtmState((prevRtm) =>
+                mergeRtmState(
+                    prevRtm,
+                    { ...incoming, player: data?.player || incoming?.player },
+                    data?.player || currentPlayerRef.current || null,
+                    completedRtmTxIdsRef.current
+                )
+            );
+            appendEventLog('RTM', `RTM opportunity opened for ${data?.player?.name || incoming?.player?.name || 'Player'}`);
         };
 
         const handleRtmTransition = (data) => {
@@ -235,12 +255,14 @@ const AuctionManagementPage = () => {
             if (data?.serverTime) recordServerTimeHint(data.serverTime);
             const incoming = data?.rtmState;
             if (!incoming?.active || completedRtmTxIdsRef.current.has(incoming?.txId)) return;
-            setRtmState((prev) => {
-                if (prev?.txId && incoming?.txId && prev.txId === incoming.txId) {
-                    if (Number(incoming.roundVersion || 0) < Number(prev.roundVersion || 0)) return prev;
-                }
-                return { ...prev, ...incoming, player: data?.player || incoming?.player || prev?.player };
-            });
+            setRtmState((prev) =>
+                mergeRtmState(
+                    prev,
+                    { ...incoming, player: data?.player || incoming?.player },
+                    data?.player || prev?.player || currentPlayerRef.current || null,
+                    completedRtmTxIdsRef.current
+                )
+            );
         };
 
         const handleRtmCompleted = (data) => {

@@ -195,8 +195,9 @@ export async function buildAuctionPayload(state, teams, ctx = null, precomputedS
 
     if (
         stateObj.rtmState?.active &&
-        !stateObj.rtmState.player &&
+        !stateObj.rtmState.player?.name &&
         stateObj.currentPlayer &&
+        stateObj.currentPlayer.name &&
         String(stateObj.rtmState.playerId || '') === String(stateObj.currentPlayer._id || '')
     ) {
         stateObj.rtmState = {

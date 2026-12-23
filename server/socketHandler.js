@@ -148,8 +148,29 @@ export const stopAuctionCheckLoop = () => {
 
 function emitRoomUsersList(io, roomName) {
     const roomMap = connectedUsersByRoom.get(roomName);
-    const activeList = roomMap ? Array.from(new Set(roomMap.values())) : [];
-    io.to(roomName).emit('users:active_list', activeList);
+    const entries = roomMap ? Array.from(roomMap.values()) : [];
+    const teamsSet = new Set();
+    let adminsOnline = 0;
+    let spectatorsOnline = 0;
+    for (const entry of entries) {
+        const rawCode = typeof entry === 'string' ? entry : entry?.code;
+        const rawRole = typeof entry === 'object' && entry?.role ? String(entry.role).toLowerCase() : null;
+        if (rawRole === 'admin' || (!rawRole && String(rawCode || '').toUpperCase() === 'ADMIN')) {
+            adminsOnline += 1;
+        } else if (rawRole === 'spectator' || (!rawRole && String(rawCode || '').toUpperCase() === 'SPECTATOR')) {
+            spectatorsOnline += 1;
+        } else if (rawCode) {
+            teamsSet.add(String(rawCode).toUpperCase());
+        }
+    }
+    const teams = Array.from(teamsSet);
+    // Keep users:active_list strictly team codes (never pollutes online teams with ADMIN/SPECTATOR)
+    io.to(roomName).emit('users:active_list', teams);
+    io.to(roomName).emit('users:active_presence', {
+        teams,
+        adminsOnline,
+        spectatorsOnline
+    });
 }
 
 async function loadSyncPayloadForSocket(socket) {
@@ -270,7 +291,13 @@ export const setupSocket = (io) => {
     });
 
     io.on('connection', async (socket) => {
-        const teamCode = socket.user.teamCode || 'ADMIN';
+        const socketRole = String(socket.user?.role || '').toLowerCase();
+        const teamCode =
+            socketRole === 'admin'
+                ? 'ADMIN'
+                : socketRole === 'spectator'
+                ? 'SPECTATOR'
+                : (socket.user.teamCode || 'TEAM');
         const roomName = socket.tournamentRoom || 'tournament:season1';
 
         socket.join(roomName);
@@ -282,7 +309,7 @@ export const setupSocket = (io) => {
         if (!connectedUsersByRoom.has(roomName)) {
             connectedUsersByRoom.set(roomName, new Map());
         }
-        connectedUsersByRoom.get(roomName).set(socket.id, teamCode);
+        connectedUsersByRoom.get(roomName).set(socket.id, { code: teamCode, role: socketRole });
         emitRoomUsersList(io, roomName);
 
         try {

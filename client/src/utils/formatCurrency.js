@@ -44,3 +44,20 @@ export const formatCurrency = (valueCr) => {
     // Otherwise show Crores
     return `₹${parseFloat(valueCr).toFixed(2)} Cr`;
 };
+
+/**
+ * Formats auction prices cleanly without trailing .00 (e.g. 10 -> "₹10 Cr", 5.25 -> "₹5.25 Cr", 0.75 -> "₹75 L").
+ */
+export const formatAuctionPrice = (valueCr) => {
+    if (valueCr === null || valueCr === undefined || valueCr === '') return '-';
+    const num = Number(valueCr);
+    if (!Number.isFinite(num)) return '-';
+    if (num === -1) return 'Traded';
+    if (num === 0) return '₹0';
+    if (num < 1) {
+        return `₹${Math.round(num * 100)} L`;
+    }
+    const rounded = Math.round(num * 100) / 100;
+    const text = Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2).replace(/\.?0+$/, '');
+    return `₹${text} Cr`;
+};

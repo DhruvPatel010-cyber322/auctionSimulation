@@ -811,19 +811,26 @@ export const resolveAuctionTurn = async (
                     }
 
                     if (io) {
+                        const rtmStateWithPlayer = {
+                            ...(rtmCheck.rtmState?.toObject ? rtmCheck.rtmState.toObject() : rtmCheck.rtmState),
+                            player: rtmCheck.player,
+                            serverTime: Date.now()
+                        };
                         io.to(roomName).emit('rtm:opportunity', {
                             seasonId: ctx.seasonId ? String(ctx.seasonId) : null,
                             playerId: rtmCheck.player?._id ? String(rtmCheck.player._id) : null,
                             txId: rtmCheck.rtmState?.txId || null,
                             roundVersion: Number(rtmCheck.state?.roundVersion || 0),
-                            rtmState: {
-                                ...(rtmCheck.rtmState?.toObject ? rtmCheck.rtmState.toObject() : rtmCheck.rtmState),
-                                serverTime: Date.now()
-                            },
+                            rtmState: rtmStateWithPlayer,
                             player: rtmCheck.player
                         });
+                        // Ensure currentPlayer is populated before serializing auction:state (never emit bare ObjectId)
+                        await populateCurrentPlayer(ctx, rtmCheck.state);
                         const teams = await Team.find(ctx.scopeFilter);
                         const standardizedState = await getStandardizedState(rtmCheck.state, teams, ctx);
+                        if (standardizedState.rtmState?.active && !standardizedState.rtmState.player) {
+                            standardizedState.rtmState = { ...standardizedState.rtmState, player: rtmCheck.player };
+                        }
                         io.to(roomName).emit('auction:state', { ...standardizedState, timer: 0 });
                     }
                     return;

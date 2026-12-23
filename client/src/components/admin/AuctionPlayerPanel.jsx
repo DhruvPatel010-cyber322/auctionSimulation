@@ -178,11 +178,15 @@ const AuctionPlayerPanel = ({
                     )}
                 </div>
 
-                <AdminTimerBadge
-                    auctionState={auctionState}
-                    fallbackTimer={timer}
-                    fallbackTransitionTimer={transitionTimer}
-                />
+                {auctionState?.rtmState?.active ? (
+                    <StatusBadge label="RTM Timer Active" variant="gold" pulse />
+                ) : (
+                    <AdminTimerBadge
+                        auctionState={auctionState}
+                        fallbackTimer={timer}
+                        fallbackTransitionTimer={transitionTimer}
+                    />
+                )}
             </div>
 
             {/* Compact Set Progress Bar */}

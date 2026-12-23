@@ -38,6 +38,7 @@ const MainLayout = () => {
     const { socket } = useSocket();
     const [teamDetails, setTeamDetails] = useState(team);
     const [activeUsers, setActiveUsers] = useState([]);
+    const [activePresence, setActivePresence] = useState({ teams: [], adminsOnline: 0, spectatorsOnline: 0 });
     const [seasonEntryStatus, setSeasonEntryStatus] = useState(null);
     const [tradingStatus, setTradingStatus] = useState({ seasonId: null, isOpen: false });
     const [auctionLiveStatus, setAuctionLiveStatus] = useState({ seasonId: null, isLive: false });
@@ -186,7 +187,20 @@ const MainLayout = () => {
             };
 
             const handleUserList = (list) => {
-                setActiveUsers(list);
+                if (Array.isArray(list)) {
+                    setActiveUsers(list.filter((code) => code && code !== 'ADMIN' && code !== 'SPECTATOR'));
+                }
+            };
+
+            const handlePresence = (presence) => {
+                if (!presence || typeof presence !== 'object') return;
+                const teams = Array.isArray(presence.teams) ? presence.teams : [];
+                setActiveUsers(teams);
+                setActivePresence({
+                    teams,
+                    adminsOnline: Number(presence.adminsOnline || 0),
+                    spectatorsOnline: Number(presence.spectatorsOnline || 0)
+                });
             };
 
             const handleTeamUpdate = (update) => {
@@ -239,6 +253,7 @@ const MainLayout = () => {
             socket.on('rtm:opportunity', handleAuctionLivePing);
             socket.on('team:update', handleTeamUpdate);
             socket.on('users:active_list', handleUserList);
+            socket.on('users:active_presence', handlePresence);
             socket.on('season:phase_changed', handleSeasonEvent);
             socket.on('season:ended', handleSeasonEvent);
             socket.on('season:reset', handleSeasonReset);
@@ -251,6 +266,7 @@ const MainLayout = () => {
                 socket.off('rtm:opportunity', handleAuctionLivePing);
                 socket.off('team:update', handleTeamUpdate);
                 socket.off('users:active_list', handleUserList);
+                socket.off('users:active_presence', handlePresence);
                 socket.off('season:phase_changed', handleSeasonEvent);
                 socket.off('season:ended', handleSeasonEvent);
                 socket.off('season:reset', handleSeasonReset);
@@ -376,21 +392,35 @@ const MainLayout = () => {
                         <div className="group relative flex items-center gap-2 cursor-help">
                             <span className="flex h-2 w-2 rounded-full bg-green-500 animate-pulse"></span>
                             <div className="bg-green-50 border border-green-100 px-3 py-1 rounded-full flex items-center gap-2">
-                                <span className="text-[10px] font-black uppercase tracking-tighter text-green-600">Active</span>
-                                <span className="text-sm font-black text-gray-900">{activeUsers.length}</span>
+                                <span className="text-[10px] font-black uppercase tracking-tighter text-green-600">Teams</span>
+                                <span className="text-sm font-black text-gray-900 tabular-nums">{activeUsers.length}</span>
+                                {activePresence.adminsOnline > 0 && (
+                                    <span className="text-[10px] font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 rounded-full">
+                                        +{activePresence.adminsOnline} Admin
+                                    </span>
+                                )}
                             </div>
 
-                            <div className="absolute top-full left-0 mt-2 bg-white border border-gray-100 shadow-xl rounded-xl p-3 min-w-max opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all duration-200 z-50">
-                                <p className="text-[10px] font-bold text-gray-400 uppercase tracking-widest mb-2 pb-1 border-b border-gray-50">Online Teams</p>
-                                <div className="flex items-center gap-1.5 whitespace-nowrap">
-                                    {activeUsers.length > 0 ? activeUsers.map(code => (
-                                        <span key={code} className="px-2 py-0.5 bg-gray-50 text-gray-700 rounded text-[10px] font-bold border border-gray-100 uppercase">
-                                            {code}
-                                        </span>
-                                    )) : (
-                                        <span className="text-[10px] text-gray-400">No teams active</span>
-                                    )}
+                            <div className="absolute top-full left-0 mt-2 bg-white border border-gray-100 shadow-xl rounded-xl p-3 min-w-max opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all duration-200 z-50 space-y-2">
+                                <div>
+                                    <p className="text-[10px] font-bold text-gray-400 uppercase tracking-widest mb-1.5 pb-1 border-b border-gray-50">Online Teams</p>
+                                    <div className="flex items-center gap-1.5 whitespace-nowrap">
+                                        {activeUsers.length > 0 ? activeUsers.map(code => (
+                                            <span key={code} className="px-2 py-0.5 bg-gray-50 text-gray-700 rounded text-[10px] font-bold border border-gray-100 uppercase">
+                                                {code}
+                                            </span>
+                                        )) : (
+                                            <span className="text-[10px] text-gray-400">No teams active</span>
+                                        )}
+                                    </div>
                                 </div>
+                                {(activePresence.adminsOnline > 0 || activePresence.spectatorsOnline > 0) && (
+                                    <p className="text-[10px] font-semibold text-gray-500 pt-1 border-t border-gray-50">
+                                        {activePresence.adminsOnline > 0 ? `${activePresence.adminsOnline} Admin online` : ''}
+                                        {activePresence.adminsOnline > 0 && activePresence.spectatorsOnline > 0 ? ' · ' : ''}
+                                        {activePresence.spectatorsOnline > 0 ? `${activePresence.spectatorsOnline} Spectator${activePresence.spectatorsOnline === 1 ? '' : 's'}` : ''}
+                                    </p>
+                                )}
                             </div>
                         </div>
                     </div>
@@ -433,7 +463,14 @@ const MainLayout = () => {
                     </div>
                 </header>
 
-                <div className="flex-1 overflow-y-auto overflow-x-hidden p-3 sm:p-4 md:p-5 lg:p-6 pb-[calc(5.25rem+env(safe-area-inset-bottom))] md:pb-6">
+                <div
+                    className={cn(
+                        'flex-1 overflow-y-auto overflow-x-hidden',
+                        location.pathname === '/auction'
+                            ? 'p-2.5 sm:p-3 lg:p-4 pb-[calc(5.25rem+env(safe-area-inset-bottom))] md:pb-3 lg:pb-4'
+                            : 'p-3 sm:p-4 md:p-5 lg:p-6 pb-[calc(5.25rem+env(safe-area-inset-bottom))] md:pb-6'
+                    )}
+                >
                     {isReadOnlySeason && (
                         <div className="mb-4 px-4 py-3 rounded-2xl bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-3 text-amber-900 text-xs">
                             <div className="flex items-center gap-2 font-bold">

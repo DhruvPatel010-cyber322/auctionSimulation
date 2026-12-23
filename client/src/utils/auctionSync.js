@@ -11,6 +11,82 @@ function getDeadlineMs(val) {
     return Number.isFinite(ms) ? ms : 0;
 }
 
+function extractPlayerId(val) {
+    if (!val) return null;
+    if (typeof val === 'string') return val;
+    if (typeof val === 'object') return val._id ? String(val._id) : val.id ? String(val.id) : null;
+    return null;
+}
+
+function isHydratedPlayer(val) {
+    return Boolean(val && typeof val === 'object' && typeof val.name === 'string' && val.name.trim().length > 0);
+}
+
+function resolveMergedCurrentPlayer(prevPlayer, nextPlayer) {
+    if (nextPlayer === undefined) return prevPlayer;
+    if (nextPlayer === null) return null;
+    if (isHydratedPlayer(nextPlayer)) return nextPlayer;
+
+    // Incoming currentPlayer is unpopulated/partial (e.g. bare ObjectId or { _id }):
+    // preserve hydrated prevPlayer ONLY when IDs match strictly — never leak a previous nomination's info.
+    const prevId = extractPlayerId(prevPlayer);
+    const nextId = extractPlayerId(nextPlayer);
+    if (prevId && nextId && prevId === nextId && isHydratedPlayer(prevPlayer)) {
+        return prevPlayer;
+    }
+    return nextPlayer;
+}
+
+/**
+ * Safely merges RTM stage state across opportunity, transitions, reconnects, and partial socket payloads.
+ * Preserves hydrated player identity/photo/role strictly for the matching txId/playerId and never leaks
+ * a prior nomination's player details.
+ */
+export function mergeRtmState(prevRtm, incomingRtm, fallbackPlayer = null, completedTxIds = null) {
+    if (!incomingRtm || typeof incomingRtm !== 'object') return null;
+    const phase = incomingRtm.phase || 'NONE';
+    if (!incomingRtm.active || phase === 'NONE' || phase === 'COMPLETED') {
+        return null;
+    }
+    if (incomingRtm.txId && completedTxIds && completedTxIds.has(incomingRtm.txId)) {
+        return null;
+    }
+
+    const sameTx = Boolean(prevRtm?.txId && incomingRtm?.txId && prevRtm.txId === incomingRtm.txId);
+    if (sameTx && Number(incomingRtm.roundVersion || 0) < Number(prevRtm.roundVersion || 0)) {
+        return prevRtm;
+    }
+
+    const incomingPlayerId = extractPlayerId(incomingRtm.player) || extractPlayerId(incomingRtm.playerId);
+    const prevPlayerId = extractPlayerId(prevRtm?.player) || extractPlayerId(prevRtm?.playerId);
+    const fallbackPlayerId = extractPlayerId(fallbackPlayer);
+
+    let resolvedPlayer = null;
+    if (isHydratedPlayer(incomingRtm.player)) {
+        resolvedPlayer = incomingRtm.player;
+    } else if (isHydratedPlayer(incomingRtm.playerId)) {
+        resolvedPlayer = incomingRtm.playerId;
+    } else if (
+        (sameTx || (incomingPlayerId && prevPlayerId && incomingPlayerId === prevPlayerId)) &&
+        isHydratedPlayer(prevRtm?.player)
+    ) {
+        resolvedPlayer = prevRtm.player;
+    } else if (
+        incomingPlayerId &&
+        fallbackPlayerId &&
+        incomingPlayerId === fallbackPlayerId &&
+        isHydratedPlayer(fallbackPlayer)
+    ) {
+        resolvedPlayer = fallbackPlayer;
+    }
+
+    return {
+        ...(sameTx ? prevRtm : {}),
+        ...incomingRtm,
+        ...(resolvedPlayer ? { player: resolvedPlayer } : {})
+    };
+}
+
 export function applyAuctionStatePatch(prev, nextState) {
     if (!nextState || typeof nextState !== 'object') return prev;
     if (nextState.serverTime != null) {
@@ -18,8 +94,9 @@ export function applyAuctionStatePatch(prev, nextState) {
     }
     if (!prev || typeof prev !== 'object') return nextState;
 
-    const prevPlayerId = prev.currentPlayer?._id ? String(prev.currentPlayer._id) : null;
-    const nextPlayerId = nextState.currentPlayer?._id ? String(nextState.currentPlayer._id) : null;
+    const prevPlayerId = extractPlayerId(prev.currentPlayer);
+    const nextPlayerId = extractPlayerId(nextState.currentPlayer);
+    const mergedCurrentPlayer = resolveMergedCurrentPlayer(prev.currentPlayer, nextState.currentPlayer);
     const prevResetGen = Number(prev.resetGeneration || 0);
     const nextResetGen = nextState.resetGeneration != null ? Number(nextState.resetGeneration) : prevResetGen;
     const prevRound = Number(prev.roundVersion || 0);
@@ -58,6 +135,7 @@ export function applyAuctionStatePatch(prev, nextState) {
         return {
             ...prev,
             ...nextState,
+            currentPlayer: mergedCurrentPlayer,
             currentBid: prev.currentBid,
             highestBidder: prev.highestBidder,
             bidHistory: prev.bidHistory,
@@ -91,6 +169,7 @@ export function applyAuctionStatePatch(prev, nextState) {
         return {
             ...prev,
             ...nextState,
+            currentPlayer: mergedCurrentPlayer,
             timerEndsAt: prev.timerEndsAt
         };
     }
@@ -98,6 +177,7 @@ export function applyAuctionStatePatch(prev, nextState) {
     return {
         ...prev,
         ...nextState,
+        currentPlayer: mergedCurrentPlayer,
         timerEndsAt: nextTimerEndsAt
     };
 }

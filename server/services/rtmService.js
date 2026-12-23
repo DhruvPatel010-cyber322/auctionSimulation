@@ -565,6 +565,18 @@ export async function submitFormerDecision1(seasonId, teamCode, decision, actorU
             }
         } else {
             const rtmObj = outcomePayload.rtmState?.toObject ? outcomePayload.rtmState.toObject() : outcomePayload.rtmState;
+            let hydratedRtmPlayer = null;
+            if (rtmObj?.playerId) {
+                const pDoc = await SeasonPlayerModel.findOne({ _id: rtmObj.playerId, seasonId: ctx.seasonId })
+                    .populate(SEASON_PLAYER_POPULATE)
+                    .lean();
+                hydratedRtmPlayer = pDoc ? hydrateSeasonPlayer(pDoc) : null;
+            }
+            const enrichedRtmState = {
+                ...rtmObj,
+                ...(hydratedRtmPlayer ? { player: hydratedRtmPlayer } : {}),
+                serverTime: Date.now()
+            };
             io.to(ctx.roomName).emit('rtm:former_decision_1', {
                 seasonId: String(ctx.seasonId),
                 playerId: rtmObj?.playerId ? String(rtmObj.playerId) : null,
@@ -572,14 +584,16 @@ export async function submitFormerDecision1(seasonId, teamCode, decision, actorU
                 roundVersion: Number(rtmObj?.roundVersion || 0),
                 decision: 'ACCEPT',
                 formerTeamCode: normalizedCode,
-                rtmState: { ...rtmObj, serverTime: Date.now() }
+                ...(hydratedRtmPlayer ? { player: hydratedRtmPlayer } : {}),
+                rtmState: enrichedRtmState
             });
             io.to(ctx.roomName).emit('rtm:counter_opportunity', {
                 seasonId: String(ctx.seasonId),
                 playerId: rtmObj?.playerId ? String(rtmObj.playerId) : null,
                 txId: rtmObj?.txId || null,
                 roundVersion: Number(rtmObj?.roundVersion || 0),
-                rtmState: { ...rtmObj, serverTime: Date.now() }
+                ...(hydratedRtmPlayer ? { player: hydratedRtmPlayer } : {}),
+                rtmState: enrichedRtmState
             });
         }
     }
@@ -781,12 +795,25 @@ export async function submitHighestBidderCounter(
             }
         } else {
             const rtmObj = outcomePayload.rtmState?.toObject ? outcomePayload.rtmState.toObject() : outcomePayload.rtmState;
+            let hydratedRtmPlayer = null;
+            if (rtmObj?.playerId) {
+                const pDoc = await SeasonPlayerModel.findOne({ _id: rtmObj.playerId, seasonId: ctx.seasonId })
+                    .populate(SEASON_PLAYER_POPULATE)
+                    .lean();
+                hydratedRtmPlayer = pDoc ? hydrateSeasonPlayer(pDoc) : null;
+            }
+            const enrichedRtmState = {
+                ...rtmObj,
+                ...(hydratedRtmPlayer ? { player: hydratedRtmPlayer } : {}),
+                serverTime: Date.now()
+            };
             io.to(ctx.roomName).emit('rtm:counter_submitted', {
                 seasonId: String(ctx.seasonId),
                 playerId: rtmObj?.playerId ? String(rtmObj.playerId) : null,
                 txId: rtmObj?.txId || null,
                 roundVersion: Number(rtmObj?.roundVersion || 0),
-                rtmState: { ...rtmObj, serverTime: Date.now() }
+                ...(hydratedRtmPlayer ? { player: hydratedRtmPlayer } : {}),
+                rtmState: enrichedRtmState
             });
         }
     }

@@ -23,8 +23,9 @@ import PreviousFantasyTeamCard from '../components/PreviousFantasyTeamCard';
 import TeamLogo from '../components/TeamLogo';
 import { decodeJwtPayload } from '../utils/jwt';
 import { extractApiError } from '../utils/errorHandling';
-import { applyAuctionStatePatch, applyIncrementalBidUpdate } from '../utils/auctionSync';
+import { applyAuctionStatePatch, applyIncrementalBidUpdate, mergeRtmState } from '../utils/auctionSync';
 import { computeRemainingMs, recordServerTimeHint } from '../utils/clockSync';
+import { formatAuctionPrice } from '../utils/formatCurrency';
 
 function computeAuctionRemainingMs({ timerEndsAt, status, remainingTime, bidDuration, timer }) {
     const totalMs = Math.max(1000, Number(bidDuration || 30) * 1000);
@@ -78,7 +79,7 @@ const AuctionTimerCard = React.memo(({ timerEndsAt, status, remainingTime, bidDu
         return (
             <div
                 className={cn(
-                    'flex flex-col justify-center gap-1 px-2.5 py-1.5 rounded-xl border min-w-[66px] shrink-0',
+                    'flex flex-col justify-center gap-1 px-2.5 py-1.5 rounded-xl border w-[72px] h-[48px] shrink-0',
                     isCritical
                         ? 'bg-red-600 border-red-600 text-white'
                         : isWarning
@@ -92,7 +93,7 @@ const AuctionTimerCard = React.memo(({ timerEndsAt, status, remainingTime, bidDu
                     <Clock size={13} />
                     <span>{val}s</span>
                 </div>
-                <div className={cn('h-1 w-full rounded-full overflow-hidden', isCritical ? 'bg-red-400/50' : isWarning ? 'bg-amber-200' : isPaused ? 'bg-slate-300' : 'bg-slate-700')}>
+                <div className={cn('h-1.5 w-full rounded-full overflow-hidden', isCritical ? 'bg-red-400/50' : isWarning ? 'bg-amber-200' : isPaused ? 'bg-slate-300' : 'bg-slate-700')}>
                     <div
                         className={cn(
                             'h-full rounded-full transition-[width] duration-150 ease-linear',
@@ -108,7 +109,7 @@ const AuctionTimerCard = React.memo(({ timerEndsAt, status, remainingTime, bidDu
     return (
         <div
             className={cn(
-                'rounded-2xl p-3.5 sm:p-4 flex flex-col items-center justify-center border transition-colors duration-200 h-full',
+                'rounded-2xl p-3 sm:p-3.5 flex flex-col items-center justify-center border transition-colors duration-200 h-[134px]',
                 isCritical
                     ? 'bg-red-50 border-red-300 text-red-700'
                     : isWarning
@@ -132,7 +133,7 @@ const AuctionTimerCard = React.memo(({ timerEndsAt, status, remainingTime, bidDu
                 </span>
                 <span className="text-base font-bold ml-1 opacity-60">s</span>
             </div>
-            <div className={cn('mt-2.5 h-1.5 w-full rounded-full overflow-hidden', isCritical ? 'bg-red-200' : isWarning ? 'bg-amber-200' : isPaused ? 'bg-slate-300' : 'bg-slate-700')}>
+            <div className={cn('mt-2 h-1.5 w-full rounded-full overflow-hidden', isCritical ? 'bg-red-200' : isWarning ? 'bg-amber-200' : isPaused ? 'bg-slate-300' : 'bg-slate-700')}>
                 <div
                     className={cn(
                         'h-full rounded-full transition-[width] duration-150 ease-linear',
@@ -141,11 +142,19 @@ const AuctionTimerCard = React.memo(({ timerEndsAt, status, remainingTime, bidDu
                     style={{ width: `${pct}%` }}
                 />
             </div>
-            {isCritical && (
-                <div className="mt-1.5 px-2 py-0.5 bg-red-600 text-white text-[10px] font-bold rounded-full uppercase tracking-wider">
-                    Closing Soon
-                </div>
-            )}
+            {/* Reserved slot prevents vertical layout shift when entering Closing Soon */}
+            <div className="h-5 mt-1.5 flex items-center justify-center">
+                {isCritical && (
+                    <span className="px-2 py-0.5 bg-red-600 text-white text-[10px] font-bold rounded-full uppercase tracking-wider leading-none">
+                        Closing Soon
+                    </span>
+                )}
+                {!isCritical && isWarning && (
+                    <span className="px-2 py-0.5 bg-amber-500 text-white text-[10px] font-bold rounded-full uppercase tracking-wider leading-none">
+                        Ending Soon
+                    </span>
+                )}
+            </div>
         </div>
     );
 });
@@ -241,7 +250,12 @@ const AuctionPage = () => {
 
     const bidSubmitLockRef = useRef(false);
     const prevLeaderRef = useRef({ playerId: null, bidderId: null });
+    const currentPlayerRef = useRef(null);
     const tournamentId = decodeSeasonId();
+
+    useEffect(() => {
+        currentPlayerRef.current = auctionState?.currentPlayer || null;
+    }, [auctionState?.currentPlayer]);
     const pendingTimeoutsRef = useRef(new Set());
     const completedRtmTxIdsRef = useRef(new Set());
     const audioContextRef = useRef(null);
@@ -382,19 +396,24 @@ const AuctionPage = () => {
             if (!isMatchingSeason(newState)) return;
             if (newState?.serverTime) recordServerTimeHint(newState.serverTime);
 
+            let resolvedCurrentPlayer = null;
             setAuctionState((prev) => {
                 const merged = applyAuctionStatePatch(prev, newState);
+                resolvedCurrentPlayer = merged?.currentPlayer || prev?.currentPlayer || null;
                 setTimerEndsAt(merged.timerEndsAt || null);
                 return merged;
             });
 
             if ('rtmState' in (newState || {})) {
                 const incomingRtm = newState?.rtmState;
-                if (incomingRtm?.active && !completedRtmTxIdsRef.current.has(incomingRtm?.txId)) {
-                    setRtmState(incomingRtm);
-                } else {
-                    setRtmState(null);
-                }
+                setRtmState((prevRtm) =>
+                    mergeRtmState(
+                        prevRtm,
+                        incomingRtm,
+                        newState?.currentPlayer?.name ? newState.currentPlayer : resolvedCurrentPlayer || currentPlayerRef.current,
+                        completedRtmTxIdsRef.current
+                    )
+                );
             }
 
             if (user && newState.teams) {
@@ -470,8 +489,15 @@ const AuctionPage = () => {
             if (incoming?.serverTime) recordServerTimeHint(incoming.serverTime);
             if (!incoming?.active || completedRtmTxIdsRef.current.has(incoming?.txId)) return;
             setTimerEndsAt(null);
-            setRtmState({ ...incoming, player: data.player || incoming?.player });
-            addToast(`RTM opened for ${data.player?.name || 'player'}`, 'info');
+            setRtmState((prevRtm) =>
+                mergeRtmState(
+                    prevRtm,
+                    { ...incoming, player: data.player || incoming?.player },
+                    data.player || currentPlayerRef.current || null,
+                    completedRtmTxIdsRef.current
+                )
+            );
+            addToast(`RTM opened for ${data.player?.name || incoming?.player?.name || currentPlayerRef.current?.name || 'player'}`, 'info');
         };
 
         const handleRtmTransition = (data) => {
@@ -483,12 +509,14 @@ const AuctionPage = () => {
             }
             if (incoming?.serverTime) recordServerTimeHint(incoming.serverTime);
             if (!incoming.active || completedRtmTxIdsRef.current.has(incoming.txId)) return;
-            setRtmState((prev) => {
-                if (prev?.txId && incoming?.txId && prev.txId === incoming.txId) {
-                    if (Number(incoming.roundVersion || 0) < Number(prev.roundVersion || 0)) return prev;
-                }
-                return { ...prev, ...incoming, player: data.player || incoming?.player || prev?.player };
-            });
+            setRtmState((prev) =>
+                mergeRtmState(
+                    prev,
+                    { ...incoming, player: data.player || incoming?.player },
+                    data.player || prev?.player || currentPlayerRef.current || null,
+                    completedRtmTxIdsRef.current
+                )
+            );
         };
 
         const handleRtmCompleted = (data) => {
@@ -860,8 +888,8 @@ const AuctionPage = () => {
     }
 
     const renderFeedPanel = () => (
-        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col">
-            <div className="p-1.5 bg-slate-50 border-b border-slate-200 grid grid-cols-3 gap-1">
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col lg:h-[calc(100vh-118px)] lg:max-h-[760px]">
+            <div className="p-1.5 bg-slate-50 border-b border-slate-200 grid grid-cols-3 gap-1 shrink-0">
                 {[
                     { id: 'BIDS', label: `Bids (${bidHistory.length})` },
                     { id: 'DEALS', label: `Sales (${soldRecentSales.length})` },
@@ -883,7 +911,7 @@ const AuctionPage = () => {
                 ))}
             </div>
 
-            <div className="max-h-[340px] lg:max-h-[calc(100vh-190px)] overflow-y-auto p-2.5 space-y-2">
+            <div className="max-h-[340px] lg:max-h-none lg:flex-1 lg:min-h-0 overflow-y-auto p-2.5 space-y-2">
                 {activeFeedTab === 'BIDS' &&
                     (bidHistory.length === 0 ? (
                         <div className="py-8 text-center text-slate-400 space-y-1.5">
@@ -1294,9 +1322,9 @@ const AuctionPage = () => {
                         </div>
                     </div>
 
-                    {/* Desktop Bidding & Calibrated Progress Timer Row */}
+                    {/* Desktop Bidding & Calibrated Progress Timer Row (Fixed Heights = Zero Layout Shift) */}
                     <div className="hidden lg:grid grid-cols-12 gap-3 items-stretch">
-                        <div className="col-span-8 bg-white rounded-2xl p-4 shadow-sm border border-slate-200 flex flex-col justify-center gap-2">
+                        <div className="col-span-8 bg-white rounded-2xl px-4 py-3 shadow-sm border border-slate-200 min-h-[134px] flex flex-col justify-center gap-1.5">
                             {isSpectator ? (
                                 <div className="text-center py-2 text-xs font-semibold text-slate-500">
                                     Spectator Mode — Live bidding is disabled.
@@ -1305,7 +1333,7 @@ const AuctionPage = () => {
                                 <div className="py-2 text-center space-y-1">
                                     <p className="text-sm font-black text-slate-900">
                                         {isSold
-                                            ? `Sold to ${highestBidder?.name || highestBidder?.id || 'winner'} for ${formatPrice(currentBid)}`
+                                            ? `Sold to ${highestBidder?.name || highestBidder?.id || 'winner'} for ${formatAuctionPrice(currentBid)}`
                                             : 'Player went UNSOLD'}
                                     </p>
                                     <p className="text-xs text-slate-500">
@@ -1315,11 +1343,11 @@ const AuctionPage = () => {
                                     </p>
                                 </div>
                             ) : isMyBid ? (
-                                <div className="rounded-xl bg-emerald-50 border-2 border-emerald-300 px-4 py-3 flex items-center justify-between gap-2">
-                                    <div>
-                                        <p className="text-sm font-black text-emerald-800">You&apos;re leading</p>
-                                        <p className="text-xs font-medium text-emerald-700">
-                                            Holding the highest bid at <strong className="tabular-nums">{formatPrice(currentBid)}</strong>
+                                <div className="rounded-xl bg-emerald-50 border-2 border-emerald-300 px-4 h-[56px] flex items-center justify-between gap-2">
+                                    <div className="min-w-0">
+                                        <p className="text-sm font-black text-emerald-800 leading-tight">You&apos;re leading</p>
+                                        <p className="text-xs font-medium text-emerald-700 leading-tight">
+                                            Highest bid at <strong className="tabular-nums">{formatAuctionPrice(currentBid)}</strong>
                                         </p>
                                     </div>
                                     <span className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-xs font-bold shrink-0">
@@ -1328,20 +1356,20 @@ const AuctionPage = () => {
                                 </div>
                             ) : (
                                 <>
-                                    <div className="flex items-center justify-between text-xs gap-2">
+                                    <div className="flex items-center justify-between text-xs gap-2 h-5">
                                         <span className="font-bold text-slate-900 inline-flex items-center gap-2">
                                             Quick Bid
                                             {outbidNotice && (
-                                                <span className="px-2 py-0.5 rounded-full bg-amber-100 border border-amber-300 text-amber-800 text-[10px] font-bold">
+                                                <span className="px-2 py-0.5 rounded-full bg-amber-100 border border-amber-300 text-amber-800 text-[10px] font-bold leading-none">
                                                     You&apos;ve been outbid
                                                 </span>
                                             )}
                                         </span>
                                         <span className="text-slate-500 tabular-nums">
                                             {canBid ? (
-                                                <>After bid: <strong className="text-emerald-700">{formatPrice(Math.max(0, Math.round((myBudget - nextBidValue) * 100) / 100))}</strong></>
+                                                <>After bid: <strong className="text-emerald-700">{formatAuctionPrice(Math.max(0, Math.round((myBudget - nextBidValue) * 100) / 100))}</strong></>
                                             ) : (
-                                                <>Purse: <strong className={myBudget < 5 ? 'text-red-600' : 'text-emerald-700'}>{formatPrice(myBudget)}</strong></>
+                                                <>Purse: <strong className={myBudget < 5 ? 'text-red-600' : 'text-emerald-700'}>{formatAuctionPrice(myBudget)}</strong></>
                                             )}
                                         </span>
                                     </div>
@@ -1350,7 +1378,7 @@ const AuctionPage = () => {
                                         onClick={() => handleBid(nextBidValue)}
                                         disabled={!canBid || isBidding}
                                         className={cn(
-                                            'w-full rounded-xl flex items-center justify-between px-5 py-3 border-2 transition-all active:scale-[0.99]',
+                                            'w-full h-[56px] rounded-xl flex items-center justify-between px-5 border-2 transition-colors',
                                             !canBid || isBidding
                                                 ? 'bg-slate-50 border-slate-200 text-slate-400 cursor-not-allowed'
                                                 : 'bg-emerald-600 hover:bg-emerald-700 border-emerald-600 text-white shadow-sm'
@@ -1365,29 +1393,44 @@ const AuctionPage = () => {
                                             </span>
                                         )}
                                     </button>
-                                    {bidFeedback && (
-                                        <p
-                                            role="status"
-                                            aria-live="polite"
-                                            className={cn(
-                                                'text-xs font-semibold text-center',
-                                                bidFeedback.type === 'pending' && 'text-blue-700',
-                                                bidFeedback.type === 'success' && 'text-emerald-700',
-                                                bidFeedback.type === 'warning' && 'text-amber-700',
-                                                bidFeedback.type === 'error' && 'text-red-600'
-                                            )}
-                                        >
-                                            {bidFeedback.message}
-                                        </p>
-                                    )}
+                                    {/* Reserved feedback slot prevents vertical jump when messages appear/disappear */}
+                                    <div className="h-4 flex items-center justify-center">
+                                        {bidFeedback && (
+                                            <p
+                                                role="status"
+                                                aria-live="polite"
+                                                className={cn(
+                                                    'text-xs font-semibold text-center truncate',
+                                                    bidFeedback.type === 'pending' && 'text-blue-700',
+                                                    bidFeedback.type === 'success' && 'text-emerald-700',
+                                                    bidFeedback.type === 'warning' && 'text-amber-700',
+                                                    bidFeedback.type === 'error' && 'text-red-600'
+                                                )}
+                                            >
+                                                {bidFeedback.message}
+                                            </p>
+                                        )}
+                                    </div>
                                 </>
                             )}
                         </div>
 
                         <div className="col-span-4 flex">
                             <div className="w-full">
-                                {isSold || isUnsold ? (
-                                    <div className="rounded-2xl p-4 bg-slate-50 border border-slate-200 h-full flex flex-col items-center justify-center text-center gap-2">
+                                {hasActiveRtm ? (
+                                    <div className="rounded-2xl p-4 bg-amber-50 border border-amber-300 h-[134px] flex flex-col items-center justify-center text-center gap-1.5">
+                                        <p className="text-[10px] font-bold uppercase tracking-widest text-amber-700">
+                                            RTM Active
+                                        </p>
+                                        <span className="text-sm font-black text-amber-900">
+                                            Bidding Timer Paused
+                                        </span>
+                                        <span className="text-[11px] font-medium text-amber-800">
+                                            Follow RTM decision window
+                                        </span>
+                                    </div>
+                                ) : isSold || isUnsold ? (
+                                    <div className="rounded-2xl p-4 bg-slate-50 border border-slate-200 h-[134px] flex flex-col items-center justify-center text-center gap-2">
                                         <p className="text-[10px] font-bold uppercase tracking-widest text-slate-400">
                                             {isTransition ? 'Next Player' : 'Round Closed'}
                                         </p>
@@ -1443,8 +1486,14 @@ const AuctionPage = () => {
 
             {/* Mobile & Tablet Sticky Bid Bar (Positioned Above Phase-Aware Bottom Nav on < md) */}
             <div className="lg:hidden fixed left-0 right-0 z-30 bottom-[calc(58px+env(safe-area-inset-bottom))] md:bottom-0 bg-white/95 backdrop-blur-md border-t border-slate-200 px-3 py-2 shadow-lg">
+                {outbidNotice && !isMyBid && !isSold && !isUnsold && !hasActiveRtm && (
+                    <div className="max-w-2xl mx-auto mb-1.5 flex items-center justify-between px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-300 text-[11px] font-bold text-amber-900">
+                        <span>You&apos;ve been outbid</span>
+                        <span className="tabular-nums text-amber-800">{formatAuctionPrice(currentBid)}</span>
+                    </div>
+                )}
                 <div className="max-w-2xl mx-auto flex items-center gap-2">
-                    {!(isSold || isUnsold) && (
+                    {!(isSold || isUnsold || hasActiveRtm) && (
                         <AuctionTimerCard
                             compact
                             timerEndsAt={timerEndsAt}
@@ -1456,13 +1505,17 @@ const AuctionPage = () => {
                         />
                     )}
                     {isSpectator ? (
-                        <div className="flex-1 py-2.5 px-3 rounded-xl bg-slate-100 text-slate-600 text-xs font-bold text-center truncate">
-                            Spectator · {formatPrice(currentBid)}
+                        <div className="flex-1 min-h-[48px] flex items-center justify-center px-3 rounded-xl bg-slate-100 text-slate-600 text-xs font-bold truncate">
+                            Spectator · {formatAuctionPrice(currentBid)}
+                        </div>
+                    ) : hasActiveRtm ? (
+                        <div className="flex-1 min-h-[48px] flex items-center justify-center px-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs font-bold truncate">
+                            RTM decision in progress...
                         </div>
                     ) : isSold || isUnsold ? (
-                        <div className="flex-1 flex items-center justify-between gap-2 min-w-0">
-                            <span className={cn('text-xs font-black truncate', isSold ? 'text-emerald-700' : 'text-slate-600')}>
-                                {isSold ? `SOLD · ${formatPrice(currentBid)}` : 'UNSOLD'}
+                        <div className="flex-1 min-h-[48px] flex items-center justify-between gap-2 min-w-0">
+                            <span className={cn('text-xs sm:text-sm font-black truncate', isSold ? 'text-emerald-700' : 'text-slate-600')}>
+                                {isSold ? `SOLD · ${formatAuctionPrice(currentBid)}` : 'UNSOLD'}
                             </span>
                             {isTransition && (
                                 <SetTransitionBadge
@@ -1474,9 +1527,9 @@ const AuctionPage = () => {
                             )}
                         </div>
                     ) : isMyBid ? (
-                        <div className="flex-1 min-h-[44px] px-3.5 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-800 font-bold text-xs flex items-center justify-between gap-2">
+                        <div className="flex-1 min-h-[48px] px-3.5 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-800 font-bold text-xs sm:text-sm flex items-center justify-between gap-2">
                             <span className="truncate">You&apos;re leading</span>
-                            <span className="font-black tabular-nums shrink-0">{formatPrice(currentBid)}</span>
+                            <span className="font-black text-base tabular-nums shrink-0">{formatAuctionPrice(currentBid)}</span>
                         </div>
                     ) : (
                         <button
@@ -1484,23 +1537,23 @@ const AuctionPage = () => {
                             onClick={() => handleBid(nextBidValue)}
                             disabled={!canBid || isBidding}
                             className={cn(
-                                'flex-1 min-h-[44px] px-3.5 rounded-xl font-bold text-xs sm:text-sm flex items-center justify-between gap-2 transition-colors',
+                                'flex-1 min-h-[48px] px-3.5 rounded-xl font-bold text-sm flex items-center justify-between gap-2 transition-colors',
                                 !canBid || isBidding
                                     ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
                                     : 'bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white shadow-sm'
                             )}
                         >
-                            <span className="truncate text-left">
-                                {isBidding ? 'Bidding...' : bidBlockReason || (outbidNotice ? 'Outbid · Bid' : 'Place Bid')}
+                            <span className="truncate text-left leading-tight">
+                                {isBidding ? 'Bidding...' : bidBlockReason || 'Place Bid'}
                                 {canBid && (
-                                    <span className="block text-[10px] font-medium text-emerald-100 tabular-nums leading-none mt-0.5">
-                                        Left {formatPrice(Math.max(0, Math.round((myBudget - nextBidValue) * 100) / 100))}
+                                    <span className="block text-[11px] font-medium text-emerald-100 tabular-nums leading-none mt-0.5">
+                                        Left: {formatAuctionPrice(Math.max(0, Math.round((myBudget - nextBidValue) * 100) / 100))}
                                     </span>
                                 )}
                             </span>
-                            {!isTransition && !hasActiveRtm && (
-                                <span className="font-black tabular-nums shrink-0">
-                                    ₹{nextBidDetails.value} {nextBidDetails.unit}
+                            {!isTransition && (
+                                <span className="text-lg font-black tabular-nums shrink-0">
+                                    {formatAuctionPrice(nextBidValue)}
                                 </span>
                             )}
                         </button>
