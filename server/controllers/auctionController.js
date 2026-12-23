@@ -614,8 +614,7 @@ export const placeBid = async (req, res) => {
                 $push: {
                     bidHistory: {
                         $each: [{ team: team.code, amount: newBidAmount, timestamp: bidTimestamp }],
-                        $position: 0,
-                        $slice: 100
+                        $position: 0
                     }
                 }
             },

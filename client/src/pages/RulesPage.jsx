@@ -11,7 +11,7 @@ const RulesPage = () => {
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
                 {/* Squad Composition */}
-                <div className="bg-white p-8 rounded-3xl shadow-sm border border-gray-100">
+                <div className="bg-white p-5 sm:p-8 rounded-3xl shadow-sm border border-gray-100">
                     <div className="w-12 h-12 bg-blue-100 rounded-2xl flex items-center justify-center text-blue-600 mb-6">
                         <Users size={24} />
                     </div>
@@ -42,7 +42,7 @@ const RulesPage = () => {
                 </div>
 
                 {/* Financials */}
-                <div className="bg-white p-8 rounded-3xl shadow-sm border border-gray-100">
+                <div className="bg-white p-5 sm:p-8 rounded-3xl shadow-sm border border-gray-100">
                     <div className="w-12 h-12 bg-green-100 rounded-2xl flex items-center justify-center text-green-600 mb-6">
                         <DollarSign size={24} />
                     </div>
@@ -66,7 +66,7 @@ const RulesPage = () => {
                 </div>
 
                 {/* Playing XI Validation */}
-                <div className="bg-white p-8 rounded-3xl shadow-sm border border-gray-100 md:col-span-2">
+                <div className="bg-white p-5 sm:p-8 rounded-3xl shadow-sm border border-gray-100 md:col-span-2">
                     <div className="w-12 h-12 bg-purple-100 rounded-2xl flex items-center justify-center text-purple-600 mb-6">
                         <AlertCircle size={24} />
                     </div>
@@ -204,7 +204,7 @@ const RulesPage = () => {
             </div>
 
             {/* Auction Format */}
-            <div className="bg-gradient-to-r from-slate-900 to-black p-8 md:p-10 rounded-3xl text-white relative overflow-hidden">
+            <div className="bg-gradient-to-r from-slate-900 to-black p-5 sm:p-8 md:p-10 rounded-3xl text-white relative overflow-hidden">
                 <div className="absolute top-0 right-0 w-64 h-64 bg-white opacity-5 rounded-full -translate-y-1/2 translate-x-1/4"></div>
 
                 <h2 className="text-2xl font-bold mb-6 relative z-10">Auction Process</h2>

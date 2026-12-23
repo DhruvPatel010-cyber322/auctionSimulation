@@ -344,7 +344,7 @@ const EmailLoginPage = () => {
 
     return (
         <div className="min-h-screen bg-gradient-to-br from-gray-900 to-gray-800 flex items-center justify-center p-4">
-            <div className="bg-white p-8 rounded-3xl shadow-2xl w-full max-w-md border border-gray-100">
+            <div className="bg-white p-5 sm:p-8 rounded-3xl shadow-2xl w-full max-w-md border border-gray-100">
                 {/* Header */}
                 <div className="text-center mb-7">
                     <div className="inline-flex items-center justify-center w-14 h-14 bg-blue-600 rounded-2xl mb-4 shadow-lg shadow-blue-500/30">

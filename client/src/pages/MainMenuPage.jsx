@@ -162,7 +162,7 @@ const MainMenuPage = () => {
                         className="group relative cursor-pointer overflow-hidden rounded-[36px] bg-white border border-gray-200 shadow-xl hover:shadow-2xl hover:border-blue-400 hover:-translate-y-1 transition-all duration-300"
                     >
                         <div className="absolute inset-x-0 top-0 h-2 bg-gradient-to-r from-blue-600 to-indigo-500" />
-                        <div className="p-8 md:p-10">
+                        <div className="p-5 sm:p-8 md:p-10">
                             <div className="w-16 h-16 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center mb-6 group-hover:scale-110 group-hover:bg-blue-600 group-hover:text-white transition-all duration-300">
                                 <Trophy size={32} />
                             </div>
@@ -182,7 +182,7 @@ const MainMenuPage = () => {
                         className="group relative cursor-pointer overflow-hidden rounded-[36px] bg-gradient-to-br from-red-600 to-rose-700 shadow-xl hover:shadow-2xl hover:shadow-red-500/30 hover:-translate-y-1 transition-all duration-300"
                     >
                         <div className="absolute inset-0 bg-[radial-gradient(circle_at_top_right,_rgba(255,255,255,0.2),_transparent_50%)] pointer-events-none" />
-                        <div className="p-8 md:p-10 relative z-10">
+                        <div className="p-5 sm:p-8 md:p-10 relative z-10">
                             <div className="w-16 h-16 rounded-2xl bg-white/10 text-white flex items-center justify-center mb-6 border border-white/20 group-hover:scale-110 group-hover:bg-white group-hover:text-red-600 transition-all duration-300">
                                 <Sparkles size={32} />
                             </div>
@@ -212,7 +212,7 @@ const MainMenuPage = () => {
             {/* Username Modal overlay */}
             {showUsernameModal && (
                 <div className="fixed inset-0 bg-gray-900/80 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-                    <div className="bg-white rounded-[32px] p-8 md:p-10 max-w-md w-full shadow-2xl animate-in zoom-in-95">
+                    <div className="bg-white rounded-[32px] p-5 sm:p-8 md:p-10 max-w-md w-full max-h-[90dvh] overflow-y-auto shadow-2xl animate-in zoom-in-95">
                         <div className="w-16 h-16 rounded-full bg-blue-50 text-blue-600 flex items-center justify-center mb-6 mx-auto">
                             <UserCircle size={36} />
                         </div>

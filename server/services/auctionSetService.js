@@ -292,7 +292,9 @@ export async function buildAuctionPayload(state, teams, ctx = null, precomputedS
         seasonPhase,
         isReadOnly,
         highestBidder: highestBidderObj,
-        teams: standardizedTeams
+        teams: standardizedTeams,
+        bidHistory: Array.isArray(stateObj.bidHistory) ? stateObj.bidHistory.slice(0, 100) : [],
+        bidHistoryTotal: Array.isArray(stateObj.bidHistory) ? stateObj.bidHistory.length : 0
     };
 }
 

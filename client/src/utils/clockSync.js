@@ -7,6 +7,8 @@
  */
 
 const MAX_SAMPLES = 8;
+const MAX_SAMPLE_AGE_MS = 120_000;
+const DRIFT_RESET_THRESHOLD_MS = 1_500;
 
 let samples = [];
 let anchorServerMs = null;
@@ -66,6 +68,16 @@ export function recordClockSample({ clientSentPerfMs, clientRecvPerfMs, serverTi
         midpointPerfMs,
         recordedAtPerfMs: recv
     };
+
+    // Drop stale pre-sleep samples or re-anchor immediately if device monotonic clock paused during backgrounding
+    if (anchorServerMs !== null && anchorPerfMs !== null) {
+        const predictedSrv = anchorServerMs + (midpointPerfMs - anchorPerfMs);
+        if (Math.abs(srv - predictedSrv) > DRIFT_RESET_THRESHOLD_MS) {
+            samples = [];
+        } else {
+            samples = samples.filter((s) => recv - s.recordedAtPerfMs <= MAX_SAMPLE_AGE_MS);
+        }
+    }
 
     samples.push(sample);
     if (samples.length > MAX_SAMPLES) {

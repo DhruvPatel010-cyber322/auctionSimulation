@@ -514,7 +514,7 @@ const TournamentTeamSelector = () => {
                 {/* Confirmation Footer (Floating) */}
                 {/* 1. User Confirmation */}
                 {selectedTeam && !isAdmin && (
-                    <div className="fixed bottom-0 left-0 w-full p-6 bg-gray-900/90 backdrop-blur-xl border-t border-gray-800 flex flex-col md:flex-row items-center justify-between gap-4 z-50 animate-in slide-in-from-bottom-4">
+                    <div className="fixed bottom-0 left-0 w-full p-4 sm:p-6 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:pb-6 bg-gray-900/90 backdrop-blur-xl border-t border-gray-800 flex flex-col md:flex-row items-center justify-between gap-3 sm:gap-4 z-50 animate-in slide-in-from-bottom-4">
                         <div className="flex items-center gap-4">
                             <div className="w-12 h-12 bg-white rounded-xl p-1">
                                 {selectedTeam.logo && <img src={selectedTeam.logo} className="w-full h-full object-contain" />}
@@ -544,7 +544,7 @@ const TournamentTeamSelector = () => {
 
                 {/* 2. Admin Confirmation (Right/Cross Buttons) */}
                 {adminSelectingForUser && (
-                    <div className="fixed bottom-0 left-0 w-full p-6 bg-slate-900/95 backdrop-blur-xl border-t border-amber-500/30 z-50 flex items-center justify-between animate-in slide-in-from-bottom-4 shadow-2xl shadow-black/50">
+                    <div className="fixed bottom-0 left-0 w-full p-4 sm:p-6 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:pb-6 bg-slate-900/95 backdrop-blur-xl border-t border-amber-500/30 z-50 flex flex-wrap items-center justify-between gap-3 animate-in slide-in-from-bottom-4 shadow-2xl shadow-black/50">
                         <div className="flex items-center gap-4">
                             <div className="text-left">
                                 <div className="text-amber-500 text-xs uppercase font-bold tracking-wider mb-1">Assigning To User</div>

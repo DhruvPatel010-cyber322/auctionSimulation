@@ -189,7 +189,7 @@ const DashboardPage = () => {
 
                 {/* STATS CARDS ROW OR SPECTATOR WELCOME */}
                 {user?.role === 'spectator' ? (
-                    <div className="col-span-1 md:col-span-2 lg:col-span-4 bg-gradient-to-r from-blue-600 to-indigo-700 rounded-3xl p-8 text-white shadow-xl flex flex-col md:flex-row items-center justify-between gap-6">
+                    <div className="col-span-1 md:col-span-2 lg:col-span-4 bg-gradient-to-r from-blue-600 to-indigo-700 rounded-3xl p-5 sm:p-8 text-white shadow-xl flex flex-col md:flex-row items-center justify-between gap-4 sm:gap-6">
                         <div>
                             <h2 className="text-3xl font-black mb-2 flex items-center gap-3">
                                 Welcome to the Arena <Trophy className="text-yellow-400" />
@@ -198,7 +198,7 @@ const DashboardPage = () => {
                                 You are currently in <strong>Spectator Mode</strong>. Watch the drama unfold live, track highest bids, and see which players go to which teams.
                             </p>
                         </div>
-                        <Link to="/auction" className="shrink-0 px-8 py-4 bg-white text-blue-700 font-bold rounded-xl shadow-lg hover:shadow-xl hover:scale-105 transition-all flex items-center gap-2">
+                        <Link to="/auction" className="shrink-0 px-5 sm:px-8 py-3 sm:py-4 bg-white text-blue-700 font-bold rounded-xl shadow-lg hover:shadow-xl hover:scale-105 transition-all flex items-center gap-2">
                             Enter Live Auction <ArrowRight size={20} />
                         </Link>
                     </div>
