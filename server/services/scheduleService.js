@@ -45,14 +45,6 @@ export function resolveSeasonScheduleYear(seasonDoc, fallbackDoc = null) {
     const fbYear = parseIplYearValue(fallbackDoc?.seasonYear);
     if (fbYear !== null) return fbYear;
 
-    if (seasonDoc?.createdAt) {
-        const d = new Date(seasonDoc.createdAt);
-        if (!Number.isNaN(d.getTime())) {
-            const yr = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Kolkata', year: 'numeric' }).format(d));
-            if (parseIplYearValue(yr) !== null) return yr;
-        }
-    }
-
     return null;
 }
 

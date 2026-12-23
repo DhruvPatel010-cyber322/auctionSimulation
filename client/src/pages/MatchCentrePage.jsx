@@ -238,7 +238,7 @@ const MatchCard = ({ match, isSelected, onClick, teamLogoMap = {}, iplYear = nul
 };
 
 // --- VIEWS ---
-const ScheduleView = ({ schedule, allTeams, teamLogoMap = {}, iplYear = null }) => {
+const ScheduleView = ({ schedule, allTeams, teamLogoMap = {}, iplYear = null, fixtureSource = null }) => {
     const [selectedMatch, setSelectedMatch] = useState(null);
     const [teamFilter, setTeamFilter] = useState('All');
     const [statusFilter, setStatusFilter] = useState('All');
@@ -266,14 +266,17 @@ const ScheduleView = ({ schedule, allTeams, teamLogoMap = {}, iplYear = null }) 
     }, [enrichedSchedule, teamFilter, statusFilter]);
 
     if (!schedule || schedule.length === 0) {
+        const yearMissing = fixtureSource === 'SEASON_YEAR_MISSING';
         return (
             <div className="bg-white rounded-3xl border border-dashed border-gray-200 p-10 text-center shadow-sm max-w-2xl mx-auto">
                 <Calendar size={44} className="mx-auto text-emerald-500/70 mb-3" />
                 <h3 className="text-lg sm:text-xl font-black text-gray-900">
-                    {iplYear ? `IPL ${iplYear} schedule coming soon.` : 'IPL schedule coming soon.'}
+                    {iplYear ? `IPL ${iplYear} schedule is not available yet.` : 'IPL schedule is not available yet.'}
                 </h3>
                 <p className="text-sm text-gray-500 mt-2">
-                    The official fixtures for this season&apos;s IPL year have not been uploaded yet.
+                    {yearMissing
+                        ? 'No IPL year is configured for this season yet. An admin can set the season year and upload the official schedule JSON once published.'
+                        : 'The official schedule JSON can be uploaded by an admin once it is published. Retention, auction, trading, and season setup remain available.'}
                 </p>
             </div>
         );
@@ -707,7 +710,13 @@ const MatchCentrePage = () => {
 
             <div className="w-full">
                 {activeTab === 'schedule' && (
-                    <ScheduleView schedule={schedule} allTeams={allTeams} teamLogoMap={teamLogoMap} iplYear={iplYear} />
+                    <ScheduleView
+                        schedule={schedule}
+                        allTeams={allTeams}
+                        teamLogoMap={teamLogoMap}
+                        iplYear={iplYear}
+                        fixtureSource={scheduleMeta?.fixtureSource || null}
+                    />
                 )}
                 {activeTab === 'squads' && <SquadsView teamLogoMap={teamLogoMap} seasonId={activeSeasonId} />}
                 {activeTab === 'table' && <PointsTableView teamLogoMap={teamLogoMap} iplYear={iplYear} />}
