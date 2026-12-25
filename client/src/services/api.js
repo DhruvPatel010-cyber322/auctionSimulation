@@ -3,6 +3,7 @@ import axios from 'axios';
 
 import { API_BASE_URL } from '../config';
 import { clearStoredAuthSession } from '../utils/jwt';
+import { sanitizeInternalReturnPath } from '../utils/seasonSession';
 import {
     buildScopedRequestKey,
     coalesceInFlightRequest,
@@ -60,7 +61,12 @@ api.interceptors.response.use(
                 window.dispatchEvent(new CustomEvent('auth:session-expired', { detail: { message: data.message } }));
                 const path = window.location.pathname || '';
                 if (!path.startsWith('/email-login') && !path.startsWith('/login')) {
-                    window.location.href = '/email-login?reason=session_expired';
+                    const currentDest = `${path}${window.location.search || ''}${window.location.hash || ''}`;
+                    const safeReturn = sanitizeInternalReturnPath(currentDest, { fallback: '', role: 'admin' });
+                    const targetUrl = safeReturn
+                        ? `/email-login?reason=session_expired&returnTo=${encodeURIComponent(safeReturn)}`
+                        : '/email-login?reason=session_expired';
+                    window.location.href = targetUrl;
                 }
             }
         }
@@ -622,6 +628,15 @@ export const submitSeasonEndedAction = async (seasonId, action) => {
 export const enterHistoricalSeason = async (seasonId) => {
     const response = await api.post(`/api/v2/auth/seasons/${seasonId}/enter-historical`);
     return response.data;
+};
+
+export const restoreSeasonSessionApi = async (seasonId = null) => {
+    const token = typeof window !== 'undefined' ? window.localStorage?.getItem('token') : '';
+    const key = buildScopedRequestKey('/api/v2/auth/seasons/restore-session', seasonId || 'auto', token);
+    return coalesceInFlightRequest(key, async () => {
+        const response = await api.post('/api/v2/auth/seasons/restore-session', seasonId ? { seasonId } : {});
+        return response.data;
+    });
 };
 
 // --- ADMIN TEST-SEASON DESIGNATION & SAFE RESET API ---

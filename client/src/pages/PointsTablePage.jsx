@@ -4,23 +4,29 @@ import { Trophy, AlertCircle } from 'lucide-react';
 import { cn } from '../lib/utils';
 import TeamLogo from '../components/TeamLogo';
 import { decodeJwtPayload } from '../utils/jwt';
+import { useAuth } from '../context/AuthContext';
 import { PageErrorState } from '../components/FormFeedback';
 import { extractApiError, retryReadOperation } from '../utils/errorHandling';
 
 const getTeamPoints = (team) => team.totalPoints ?? 0;
 
 const PointsTablePage = () => {
+    const { user } = useAuth();
     const [pointsTable, setPointsTable] = useState([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
     const [showAllWeeks, setShowAllWeeks] = useState(false);
 
+    const activeSeasonId = user?.seasonId || user?.tournamentId || null;
+
     const myTeamCode = useMemo(() => {
+        const direct = user?.teamCode || user?.code || null;
+        if (direct) return String(direct).toUpperCase();
         if (typeof window === 'undefined') return null;
         const payload = decodeJwtPayload(window.localStorage?.getItem('token'));
         const code = payload?.teamCode || payload?.code || null;
         return code ? String(code).toUpperCase() : null;
-    }, []);
+    }, [user?.teamCode, user?.code]);
 
     const fetchPoints = useCallback(async (signalRef = null) => {
         const localToken = localStorage.getItem('token');
@@ -34,12 +40,12 @@ const PointsTablePage = () => {
 
         try {
             const payload = decodeJwtPayload(localToken);
-            const seasonId = payload?.seasonId || payload?.tournamentId || (
+            const seasonId = activeSeasonId || payload?.seasonId || payload?.tournamentId || (
                 payload?.role === 'admin' ? sessionStorage.getItem('admin_selected_season_id') : null
             );
             if (!seasonId) {
                 if (!signalRef?.cancelled) {
-                    setError('Select a season to view the points table.');
+                    setError('Please select a tournament and season to view standings.');
                     setLoading(false);
                 }
                 return { isReadOnly: true };
@@ -71,7 +77,7 @@ const PointsTablePage = () => {
         } finally {
             if (!signalRef?.cancelled) setLoading(false);
         }
-    }, []);
+    }, [activeSeasonId]);
 
     useEffect(() => {
         const ref = { cancelled: false };

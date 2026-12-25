@@ -24,6 +24,7 @@ import {
     deleteAdminSeason
 } from '../services/api';
 import { getSeasonPhaseMeta, formatDisplayDate } from '../utils/seasonStatus';
+import { consumeReturnTo, saveReturnTo } from '../utils/seasonSession';
 import { useAuth } from '../context/AuthContext';
 import ArenaBrandMark from '../components/ArenaBrandMark';
 import SeasonEndedModal from '../components/SeasonEndedModal';
@@ -44,6 +45,14 @@ const TournamentSelectPage = () => {
     const [searchParams, setSearchParams] = useSearchParams();
     const { refreshUser } = useAuth();
     const requestIdRef = React.useRef(0);
+
+    // Persist safe internal deep-link target across Step 1 -> Step 2 -> Team Lobby
+    useEffect(() => {
+        const returnToParam = searchParams.get('returnTo');
+        if (returnToParam) {
+            saveReturnTo(returnToParam, 'admin');
+        }
+    }, [searchParams]);
 
     const [parentTournaments, setParentTournaments] = useState([]);
     const [selectedParent, setSelectedParent] = useState(null);
@@ -177,7 +186,8 @@ const TournamentSelectPage = () => {
             localStorage.setItem('token', histRes.token);
             localStorage.setItem('user', JSON.stringify(histRes.team));
             refreshUser?.();
-            window.location.href = '/points-table';
+            const target = consumeReturnTo('/points-table', histRes.team.role);
+            window.location.href = target;
         }
     };
 
@@ -210,7 +220,8 @@ const TournamentSelectPage = () => {
                     localStorage.setItem('token', data.token);
                     localStorage.setItem('user', JSON.stringify(data.team));
                     refreshUser?.();
-                    window.location.href = '/points-table';
+                    const target = consumeReturnTo('/points-table', data.team?.role);
+                    window.location.href = target;
                 } else {
                     navigate(`/seasons/${s._id}/teams`);
                 }
@@ -277,7 +288,8 @@ const TournamentSelectPage = () => {
             localStorage.setItem('token', histRes.token);
             localStorage.setItem('user', JSON.stringify(histRes.team));
             refreshUser?.();
-            window.location.href = '/points-table';
+            const target = consumeReturnTo('/points-table', histRes.team.role);
+            window.location.href = target;
         }
     };
 

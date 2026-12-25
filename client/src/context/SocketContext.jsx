@@ -4,6 +4,7 @@ import io from 'socket.io-client';
 import { useAuth } from './AuthContext';
 import { clearStoredAuthSession } from '../utils/jwt';
 import { clearInFlightRequests } from '../utils/inFlightDedup';
+import { sanitizeInternalReturnPath } from '../utils/seasonSession';
 import { resetClockSync, subscribeClockSync, syncClockWithSocket } from '../utils/clockSync';
 import {
     isExpectedLifecycleSocketError,
@@ -135,7 +136,11 @@ export const SocketProvider = ({ children }) => {
                     window.dispatchEvent(new CustomEvent('auth:session-expired', { detail: { message } }));
                     const path = window.location.pathname || '';
                     if (!path.startsWith('/email-login') && !path.startsWith('/login')) {
-                        window.location.href = '/email-login?reason=session_expired';
+                        const currentDest = `${path}${window.location.search || ''}${window.location.hash || ''}`;
+                        const safeReturn = sanitizeInternalReturnPath(currentDest, { fallback: '', role: 'admin' });
+                        window.location.href = safeReturn
+                            ? `/email-login?reason=session_expired&returnTo=${encodeURIComponent(safeReturn)}`
+                            : '/email-login?reason=session_expired';
                     }
                 }
                 return;

@@ -24,6 +24,7 @@ import {
     mapFirebaseAuthError,
     resolvePostAuthDestination
 } from '../utils/errorHandling';
+import { sanitizeInternalReturnPath } from '../utils/seasonSession';
 import { InlineFieldError } from '../components/FormFeedback';
 
 const REDIRECT_PENDING_KEY = 'auction_google_redirect_pending';
@@ -55,7 +56,11 @@ const EmailLoginPage = () => {
     const sessionExpiredReason = searchParams.get('reason') === 'session_expired';
 
     const fromState = location.state?.from;
-    const fromPath = fromState?.pathname ? `${fromState.pathname}${fromState.search || ''}` : null;
+    const rawReturnTo = searchParams.get('returnTo');
+    const safeReturnToParam = sanitizeInternalReturnPath(rawReturnTo, { fallback: '', role: 'admin' });
+    const fromPath = fromState?.pathname
+        ? `${fromState.pathname}${fromState.search || ''}`
+        : (safeReturnToParam || null);
 
     const [identifier, setIdentifier] = useState('');
     const [password, setPassword] = useState('');

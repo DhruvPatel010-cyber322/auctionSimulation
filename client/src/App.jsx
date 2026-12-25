@@ -6,6 +6,7 @@ import { AuthProvider, useAuth } from './context/AuthContext';
 import ErrorBoundary from './components/ErrorBoundary';
 import RequireAuth from './components/RequireAuth';
 import RequireAdmin from './components/RequireAdmin';
+import RequireSeasonContext from './components/RequireSeasonContext';
 import RouteFallback from './components/RouteFallback';
 import NetworkStatusBanner from './components/NetworkStatusBanner';
 import { lazyWithRetry } from './utils/lazyWithRetry';
@@ -129,19 +130,21 @@ function App() {
 
                 {/* Protected Routes */}
                 <Route element={<RequireAuth />}>
-                  <Route element={<MainLayout />}>
-                    <Route path="/dashboard" element={<DashboardPage />} />
-                    <Route path="/auction" element={<AuctionPage />} />
-                    <Route path="/players" element={<PlayerListPage />} />
-                    <Route path="/teams" element={<TeamsPage />} />
-                    <Route path="/trade" element={<TradePage />} />
-                    <Route path="/rules" element={<RulesPage />} />
-                    <Route path="/select-playing-xi" element={<SelectPlayingXI />} />
-                    <Route path="/points-table" element={<PointsTablePage />} />
-                    <Route path="/match-centre" element={<MatchCentrePage />} />
-                    <Route path="/profile" element={<ProfilePage />} />
-                    <Route path="/player-points" element={<PlayerPointsPage />} />
-                    <Route path="/retention" element={<RetentionPage />} />
+                  <Route element={<RequireSeasonContext />}>
+                    <Route element={<MainLayout />}>
+                      <Route path="/dashboard" element={<DashboardPage />} />
+                      <Route path="/auction" element={<AuctionPage />} />
+                      <Route path="/players" element={<PlayerListPage />} />
+                      <Route path="/teams" element={<TeamsPage />} />
+                      <Route path="/trade" element={<TradePage />} />
+                      <Route path="/rules" element={<RulesPage />} />
+                      <Route path="/select-playing-xi" element={<SelectPlayingXI />} />
+                      <Route path="/points-table" element={<PointsTablePage />} />
+                      <Route path="/match-centre" element={<MatchCentrePage />} />
+                      <Route path="/profile" element={<ProfilePage />} />
+                      <Route path="/player-points" element={<PlayerPointsPage />} />
+                      <Route path="/retention" element={<RetentionPage />} />
+                    </Route>
                   </Route>
 
                   {/* Fantasy Routes (Dream11) */}

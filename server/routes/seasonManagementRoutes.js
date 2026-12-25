@@ -35,7 +35,8 @@ import {
     getAuthorizedParentTournamentsForUser,
     getAuthorizedSeasonsUnderTournamentForUser,
     getSeasonEntryStatusForUser,
-    recordSeasonEndedPromptAction
+    recordSeasonEndedPromptAction,
+    restoreSeasonSessionForUser
 } from '../services/seasonManagementService.js';
 import {
     SeasonResetError,
@@ -590,6 +591,29 @@ router.post('/seasons/:id/enter-historical', protect, async (req, res) => {
         });
     } catch (err) {
         handleSeasonError(res, err, 'Failed to open historical season view');
+    }
+});
+
+/**
+ * Validates a client-supplied seasonId hint (or sole active assigned season when omitted)
+ * strictly against backend membership and authorization records, returning a fresh season-scoped JWT.
+ * Never grants access from cached frontend claims or selects an unrelated season.
+ */
+router.post('/seasons/restore-session', protect, async (req, res) => {
+    try {
+        const hintSeasonId = req.body?.seasonId || null;
+        const result = await restoreSeasonSessionForUser(req.user, hintSeasonId);
+        return res.json(result);
+    } catch (err) {
+        if (err instanceof SeasonManagementError) {
+            return res.status(err.statusCode).json({
+                success: false,
+                code: err.code || 'SEASON_RESTORE_FAILED',
+                message: err.message,
+                ...(err.details && typeof err.details === 'object' ? err.details : {})
+            });
+        }
+        return handleSeasonError(res, err, 'Failed to restore season session.');
     }
 });
 

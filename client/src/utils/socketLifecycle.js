@@ -19,13 +19,17 @@ export function shouldOpenAuctionSocket({ pathname = '', token = null, user = nu
     if (!token || !user) return false;
     if (isEntryOrNonAuctionPath(pathname)) return false;
 
-    return Boolean(
-        user.seasonId ||
-            user.tournamentId ||
-            user.role === 'team' ||
-            user.role === 'admin' ||
-            user.role === 'spectator'
-    );
+    const p = String(pathname || '').toLowerCase();
+    const isAdminRoute = p.startsWith('/admin');
+    const role = String(user.role || '').toLowerCase();
+
+    // Admin workspace routes can connect without a seasonId because ManageSeasonPage joins rooms explicitly
+    if (isAdminRoute && role === 'admin') {
+        return true;
+    }
+
+    // Participant gameplay routes strictly require an authorized seasonId before opening a socket
+    return Boolean(user.seasonId);
 }
 
 export function isExpectedLifecycleSocketError({ isPageLeaving = false, message = '' } = {}) {

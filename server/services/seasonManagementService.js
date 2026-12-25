@@ -1,4 +1,7 @@
+import crypto from 'node:crypto';
+import jwt from 'jsonwebtoken';
 import mongoose from 'mongoose';
+import { TEAMS, resolveTeamLogo } from '../data/teams.js';
 import Tournament from '../models/Tournament.js';
 import Season from '../models/Season.js';
 import TournamentUser from '../models/TournamentUser.js';
@@ -29,11 +32,12 @@ import {
 import { AcquisitionError, validateAuctionConfigFields } from '../utils/acquisitionConfig.js';
 
 export class SeasonManagementError extends Error {
-    constructor(message, statusCode = 400, details = null) {
+    constructor(message, statusCode = 400, details = null, code = null) {
         super(message);
         this.name = 'SeasonManagementError';
         this.statusCode = statusCode;
         this.details = details;
+        this.code = code;
     }
 }
 
@@ -1959,6 +1963,264 @@ export async function getAdminSystemSettingsStatus(deps = {}) {
                 seasons: seasonsCount,
                 activeSeasons: activeSeasonsCount
             }
+        }
+    };
+}
+
+/**
+ * Authoritatively restores a season-scoped JWT session for an authenticated user.
+ * - If `hintSeasonId` is supplied, validates ONLY that exact season (never falls back to another).
+ * - If `hintSeasonId` is omitted, ONLY auto-resolves for non-admins with EXACTLY ONE authorized
+ *   non-closed season membership containing an assigned teamCode. Never guesses across 2+ seasons
+ *   or for admins/unassigned lobby rows/closed historical seasons.
+ * - Enforces live DB authorization, membership, reassignment, removal, spectator read-only,
+ *   and historical closed-season read-only restrictions.
+ */
+export async function restoreSeasonSessionForUser(reqUser = {}, hintSeasonId = null, deps = {}) {
+    const userId = reqUser?.userId || null;
+    if (!userId) {
+        throw new SeasonManagementError('Authentication required to restore a season session.', 401, null, 'AUTH_REQUIRED');
+    }
+
+    const TournamentModel = deps.Tournament || Tournament;
+    const SeasonModel = deps.Season || Season;
+    const TournamentUserModel = deps.TournamentUser || TournamentUser;
+    const TeamModelLegacy = deps.Team || Team;
+    const SeasonTeamModel = deps.SeasonTeam || SeasonTeam;
+    const UserModel = deps.User || User;
+    const secret = deps.jwtSecret || process.env.JWT_SECRET;
+    const callerRole = String(reqUser.role || 'user').toLowerCase();
+
+    let targetSeasonId = hintSeasonId ? String(hintSeasonId).trim() : null;
+    let seasonDoc = null;
+    let parentDoc = null;
+    let membership = null;
+
+    if (targetSeasonId) {
+        if (!hasObjectId(targetSeasonId)) {
+            throw new SeasonManagementError('Invalid season hint. Select a tournament and season to continue.', 400, null, 'SEASON_HINT_INVALID');
+        }
+        seasonDoc = await SeasonModel.findById(targetSeasonId).lean();
+        if (!seasonDoc) {
+            throw new SeasonManagementError('Previously selected season could not be found.', 404, null, 'SEASON_NOT_FOUND');
+        }
+        parentDoc = seasonDoc.tournamentId
+            ? await TournamentModel.findById(seasonDoc.tournamentId).lean()
+            : null;
+        membership = await TournamentUserModel.findOne({ seasonId: seasonDoc._id, user: userId }).lean();
+        if (!membership) {
+            membership = await TournamentUserModel.findOne({
+                tournament: seasonDoc._id,
+                user: userId,
+                $or: [{ seasonId: { $exists: false } }, { seasonId: null }]
+            }).lean();
+        }
+    } else {
+        // Without an explicit hint, NEVER auto-pick a season for admins or spectators
+        if (callerRole === 'admin' || callerRole === 'spectator') {
+            throw new SeasonManagementError('Select a tournament and season to continue.', 404, null, 'SEASON_SELECTION_REQUIRED');
+        }
+        const allMemberships = await TournamentUserModel.find({ user: userId }).lean();
+        const assignedMemberships = allMemberships.filter((m) => m && m.teamCode && String(m.teamCode).trim());
+        if (assignedMemberships.length === 0) {
+            throw new SeasonManagementError('Select a tournament and season to continue.', 404, null, 'SEASON_SELECTION_REQUIRED');
+        }
+
+        const candidateIds = assignedMemberships
+            .map((m) => m.seasonId || m.tournament)
+            .filter((id) => id && hasObjectId(id));
+        const candidateSeasons = candidateIds.length > 0
+            ? await SeasonModel.find({ _id: { $in: candidateIds } }).lean()
+            : [];
+        const seasonMap = new Map(candidateSeasons.map((s) => [String(s._id), s]));
+
+        const eligible = [];
+        for (const m of assignedMemberships) {
+            const sid = String(m.seasonId || m.tournament || '');
+            const sDoc = seasonMap.get(sid);
+            if (!sDoc) continue;
+            const status = sDoc.status || TOURNAMENT_STATUSES.OPEN;
+            const phase = resolveStoredSeasonPhase(sDoc);
+            const isClosed =
+                status === TOURNAMENT_STATUSES.CLOSED ||
+                status === TOURNAMENT_STATUSES.ARCHIVED ||
+                phase === SEASON_PHASES.SEASON_ENDED;
+            if (isClosed) continue;
+            const pDoc = sDoc.tournamentId
+                ? await TournamentModel.findById(sDoc.tournamentId).lean()
+                : null;
+            if (!isUserAuthorizedForSeason(sDoc, pDoc, reqUser, m)) continue;
+            eligible.push({ seasonDoc: sDoc, parentDoc: pDoc, membership: m });
+        }
+
+        if (eligible.length !== 1) {
+            throw new SeasonManagementError('Select a tournament and season to continue.', 404, null, 'SEASON_SELECTION_REQUIRED');
+        }
+        seasonDoc = eligible[0].seasonDoc;
+        parentDoc = eligible[0].parentDoc;
+        membership = eligible[0].membership;
+        targetSeasonId = String(seasonDoc._id);
+    }
+
+    if (!isUserAuthorizedForSeason(seasonDoc, parentDoc, reqUser, membership)) {
+        throw new SeasonManagementError('You are not authorized to access this season.', 403, null, 'SEASON_UNAUTHORIZED');
+    }
+
+    const status = seasonDoc.status || TOURNAMENT_STATUSES.OPEN;
+    const phase = resolveStoredSeasonPhase(seasonDoc);
+    const isReadOnly =
+        status === TOURNAMENT_STATUSES.CLOSED ||
+        status === TOURNAMENT_STATUSES.ARCHIVED ||
+        phase === SEASON_PHASES.SEASON_ENDED;
+    const parentId = parentDoc?._id || seasonDoc.tournamentId || null;
+    const seasonNumber = getSeasonNumber(seasonDoc);
+    const seasonName = seasonDoc.seasonName || `Season ${seasonNumber}`;
+    const assignedCode = membership?.teamCode ? String(membership.teamCode).trim().toUpperCase() : null;
+    const userDoc = await UserModel.findById(userId).select('username firebaseUid').lean();
+
+    // Admin restoration keeps admin privileges strictly scoped to the selected season
+    if (callerRole === 'admin') {
+        const teamCode = assignedCode || 'admin';
+        const teamConfig = assignedCode ? (TEAMS.find((t) => t.id === assignedCode.toLowerCase()) || {}) : {};
+        const sessionId = crypto.randomUUID();
+        const token = jwt.sign(
+            {
+                userId,
+                role: 'admin',
+                teamCode,
+                tournamentId: parentId,
+                seasonId: seasonDoc._id,
+                seasonNumber,
+                sessionId,
+                firebaseUid: userDoc?.firebaseUid || reqUser.firebaseUid || null,
+                readOnly: isReadOnly
+            },
+            secret,
+            { expiresIn: '24h' }
+        );
+        return {
+            success: true,
+            isReadOnly,
+            token,
+            team: {
+                ...teamConfig,
+                code: teamCode,
+                teamCode,
+                name: teamConfig.name || 'Administrator',
+                role: 'admin',
+                tournamentId: parentId,
+                seasonId: seasonDoc._id,
+                seasonNumber,
+                seasonName,
+                parentTournamentName: parentDoc?.name || null,
+                username: userDoc?.username || null,
+                readOnly: isReadOnly
+            }
+        };
+    }
+
+    // Spectator stays strictly spectator (never elevated to team permissions)
+    if (callerRole === 'spectator' && reqUser.seasonId && String(reqUser.seasonId) === String(seasonDoc._id)) {
+        const sessionId = crypto.randomUUID();
+        const token = jwt.sign(
+            {
+                userId,
+                role: 'spectator',
+                teamCode: 'spectator',
+                tournamentId: parentId,
+                seasonId: seasonDoc._id,
+                seasonNumber,
+                sessionId,
+                firebaseUid: userDoc?.firebaseUid || reqUser.firebaseUid || null,
+                readOnly: isReadOnly
+            },
+            secret,
+            { expiresIn: '24h' }
+        );
+        return {
+            success: true,
+            isReadOnly,
+            token,
+            team: {
+                name: 'Spectator',
+                role: 'spectator',
+                code: 'spectator',
+                teamCode: 'spectator',
+                tournamentId: parentId,
+                seasonId: seasonDoc._id,
+                seasonNumber,
+                seasonName,
+                parentTournamentName: parentDoc?.name || null,
+                remainingPurse: 0,
+                squadSize: 0,
+                overseasCount: 0,
+                username: userDoc?.username || null,
+                readOnly: isReadOnly
+            }
+        };
+    }
+
+    // Regular participant without an assigned franchise must go to team lobby (Wait / Select)
+    if (!assignedCode) {
+        throw new SeasonManagementError(
+            'Select or wait for a franchise assignment before entering this season.',
+            409,
+            { seasonId: String(seasonDoc._id), parentTournamentId: parentId ? String(parentId) : null },
+            'TEAM_SELECTION_REQUIRED'
+        );
+    }
+
+    const usesLegacy = Boolean(seasonDoc.usesLegacyCollections || seasonDoc.isDefaultLegacy);
+    const ActiveTeamModel = usesLegacy ? TeamModelLegacy : SeasonTeamModel;
+    const scopeFilter = usesLegacy ? { code: assignedCode } : { seasonId: seasonDoc._id, code: assignedCode };
+    const dbTeam = await ActiveTeamModel.findOne(scopeFilter).lean();
+    if (!dbTeam) {
+        throw new SeasonManagementError(
+            'Assigned franchise record could not be found for this season.',
+            404,
+            { seasonId: String(seasonDoc._id) },
+            'SEASON_NOT_FOUND'
+        );
+    }
+
+    const sessionId = dbTeam.activeSessionId || crypto.randomUUID();
+    const teamConfig = TEAMS.find((t) => t.id === assignedCode.toLowerCase()) || {};
+    const token = jwt.sign(
+        {
+            userId,
+            role: 'team',
+            teamCode: dbTeam.code,
+            tournamentId: parentId,
+            seasonId: seasonDoc._id,
+            seasonNumber,
+            sessionId,
+            firebaseUid: userDoc?.firebaseUid || reqUser.firebaseUid || null,
+            readOnly: isReadOnly
+        },
+        secret,
+        { expiresIn: '24h' }
+    );
+
+    return {
+        success: true,
+        isReadOnly,
+        token,
+        team: {
+            ...teamConfig,
+            remainingPurse: dbTeam.remainingPurse,
+            squadSize: dbTeam.squadSize,
+            overseasCount: dbTeam.overseasCount,
+            role: 'team',
+            code: dbTeam.code,
+            teamCode: dbTeam.code,
+            tournamentId: parentId,
+            seasonId: seasonDoc._id,
+            seasonNumber,
+            seasonName,
+            parentTournamentName: parentDoc?.name || null,
+            logo: resolveTeamLogo(dbTeam.code, dbTeam.logo),
+            username: userDoc?.username || null,
+            readOnly: isReadOnly
         }
     };
 }

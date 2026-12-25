@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { useNavigate, useParams, Link } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import {
     Shield,
@@ -25,6 +25,7 @@ import {
     resolveAssignedTeamState,
     shouldPollFranchiseLobby
 } from '../utils/franchiseAssignment';
+import { clearReturnTo, consumeReturnTo, saveReturnTo } from '../utils/seasonSession';
 import { PageErrorState } from '../components/FormFeedback';
 import { extractApiError } from '../utils/errorHandling';
 import notify from '../utils/notify';
@@ -48,9 +49,17 @@ function resolvePhasePrimaryAction(seasonPhase, isReadOnly) {
 
 const TournamentTeamSelector = () => {
     const { id: tournamentId } = useParams();
+    const [searchParams] = useSearchParams();
     const navigate = useNavigate();
     const { refreshUser } = useAuth();
     const bottomRef = React.useRef(null);
+
+    useEffect(() => {
+        const returnToParam = searchParams.get('returnTo');
+        if (returnToParam) {
+            saveReturnTo(returnToParam, 'admin');
+        }
+    }, [searchParams]);
     const requestIdRef = React.useRef(0);
     const activeSeasonRef = React.useRef(tournamentId);
     const silentInFlightRef = React.useRef(false);
@@ -227,7 +236,8 @@ const TournamentTeamSelector = () => {
                 localStorage.setItem('token', histRes.token);
                 localStorage.setItem('user', JSON.stringify(histRes.team));
                 refreshUser?.();
-                window.location.href = '/points-table';
+                const target = consumeReturnTo('/points-table', histRes.team.role);
+                window.location.href = target;
             } else {
                 notify.error(histRes?.message || 'Unable to enter historical board.');
                 setLoading(false);
@@ -268,7 +278,8 @@ const TournamentTeamSelector = () => {
                 localStorage.setItem('token', data.token);
                 localStorage.setItem('user', JSON.stringify(data.team));
                 refreshUser?.();
-                window.location.href = targetRoute;
+                const target = consumeReturnTo(targetRoute, data.team?.role);
+                window.location.href = target;
             } else {
                 setError(data.message || 'Team Selection Failed');
                 setLoading(false);
@@ -303,7 +314,8 @@ const TournamentTeamSelector = () => {
                 localStorage.setItem('token', data.token);
                 localStorage.setItem('user', JSON.stringify(data.team));
                 refreshUser?.();
-                window.location.href = '/points-table';
+                const target = consumeReturnTo('/points-table', 'spectator');
+                window.location.href = target;
             } else {
                 setError(data.message || 'Failed to enter watch mode');
                 setLoading(false);
@@ -331,6 +343,7 @@ const TournamentTeamSelector = () => {
             const data = await res.json();
 
             if (res.ok) {
+                clearReturnTo();
                 localStorage.setItem('token', data.token);
                 localStorage.setItem('user', JSON.stringify(data.user));
                 refreshUser?.();
@@ -823,7 +836,8 @@ const TournamentTeamSelector = () => {
                             localStorage.setItem('token', histRes.token);
                             localStorage.setItem('user', JSON.stringify(histRes.team));
                             refreshUser?.();
-                            window.location.href = '/points-table';
+                            const target = consumeReturnTo('/points-table', histRes.team.role);
+                            window.location.href = target;
                         }
                     }}
                     onClose={() => navigate(backUrl)}
