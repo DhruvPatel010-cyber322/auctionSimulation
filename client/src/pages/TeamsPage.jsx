@@ -51,15 +51,18 @@ const TeamsPage = () => {
         user?.role === 'admin' ? sessionStorage.getItem('admin_selected_season_id') : null
     );
 
-    const fetchTeams = useCallback(async () => {
-        setLoading(true);
-        setLoadError('');
+    const fetchTeams = useCallback(async ({ preserveSelection = false } = {}) => {
+        if (!preserveSelection) {
+            setLoading(true);
+            setLoadError('');
+        }
         try {
             let data = [];
+            let serverMyTeamCode = null;
             const token = localStorage.getItem('token');
 
             if (activeSeasonId && token) {
-                data = await retryReadOperation(async () => {
+                const payload = await retryReadOperation(async () => {
                     const res = await fetch(`${API_URL}/api/v2/auth/seasons/${activeSeasonId}/teams`, {
                         headers: { 'Authorization': `Bearer ${token}` }
                     });
@@ -69,17 +72,38 @@ const TeamsPage = () => {
                         err.response = { status: res.status, data: resData };
                         throw err;
                     }
-                    return resData.teams || [];
+                    return {
+                        teams: resData.teams || [],
+                        myTeamCode: resData.myTeamCode || null
+                    };
                 });
+                data = payload.teams;
+                serverMyTeamCode = payload.myTeamCode;
             } else {
                 data = await retryReadOperation(() => getTeams());
             }
 
             setTeams(data);
 
-            const myCode = user?.code || user?.teamCode;
+            if (preserveSelection) {
+                setSelectedTeam(prev => {
+                    if (!prev) return prev;
+                    const prevCode = String(prev.code || prev.id || '').toUpperCase();
+                    const updated = data.find(t => String(t.code || t.id || '').toUpperCase() === prevCode);
+                    if (!updated) return prev;
+                    return {
+                        ...prev,
+                        ...updated,
+                        playersBought: prev.playersBought || updated.playersBought,
+                        playing11: prev.playing11 || updated.playing11
+                    };
+                });
+                return;
+            }
+
+            const myCode = user?.code || user?.teamCode || serverMyTeamCode;
             if (myCode) {
-                const targetCode = String(myCode).toUpperCase();
+                const targetCode = String(myCode).trim().toUpperCase();
                 const myTeam = data.find(t => String(t.code || t.id || '').toUpperCase() === targetCode);
                 if (myTeam) setSelectedTeam(myTeam);
                 else if (data.length > 0) setSelectedTeam(data[0]);
@@ -87,10 +111,14 @@ const TeamsPage = () => {
                 setSelectedTeam(data[0]);
             }
         } catch (err) {
-            console.error('Failed to fetch teams', err);
-            setLoadError(extractApiError(err, 'Failed to load teams. Please retry.').message);
+            if (!preserveSelection) {
+                console.error('Failed to fetch teams', err);
+                setLoadError(extractApiError(err, 'Failed to load teams. Please retry.').message);
+            }
         } finally {
-            setLoading(false);
+            if (!preserveSelection) {
+                setLoading(false);
+            }
         }
     }, [activeSeasonId, user?.code, user?.teamCode]);
 
@@ -144,6 +172,9 @@ const TeamsPage = () => {
         };
 
         const handleTeamTaken = (data) => {
+            if (data?.seasonId && activeSeasonId && String(data.seasonId) !== String(activeSeasonId)) {
+                return;
+            }
             const targetCode = String(data?.teamCode || '').toUpperCase();
             if (!targetCode) return;
             setTeams(prev => prev.map(t => {
@@ -160,15 +191,26 @@ const TeamsPage = () => {
             });
         };
 
+        const handleTeamAssignmentChanged = (data) => {
+            if (data?.seasonId && activeSeasonId && String(data.seasonId) !== String(activeSeasonId)) {
+                return;
+            }
+            fetchTeams({ preserveSelection: true });
+        };
+
         socket.on('auction:state', handleUpdate);
         socket.on('auction:sync', handleUpdate);
         socket.on('tournament:team_taken', handleTeamTaken);
+        socket.on('tournament:team_assigned', handleTeamAssignmentChanged);
+        socket.on('tournament:team_freed', handleTeamAssignmentChanged);
         socket.emit('auction:request_sync');
 
         return () => {
             socket.off('auction:state', handleUpdate);
             socket.off('auction:sync', handleUpdate);
             socket.off('tournament:team_taken', handleTeamTaken);
+            socket.off('tournament:team_assigned', handleTeamAssignmentChanged);
+            socket.off('tournament:team_freed', handleTeamAssignmentChanged);
         };
     }, [socket, activeSeasonId, fetchTeams]);
 

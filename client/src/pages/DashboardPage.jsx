@@ -82,9 +82,13 @@ const DashboardPage = () => {
         }
     }, [teamId, user?.role, activeSeasonId]);
 
+    // Fetch authoritative franchise stats via REST immediately without waiting for WebSocket handshake
+    useEffect(() => {
+        fetchTeamData();
+    }, [fetchTeamData]);
+
     useEffect(() => {
         if (!socket) return;
-        fetchTeamData();
 
         if (socket.connected) {
             socket.emit('auction:request_sync');

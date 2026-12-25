@@ -41,16 +41,31 @@ export function hydrateAuthUserFromJwt(token, storedUser) {
     const payload = decodeJwtPayload(token);
     if (!payload || isJwtExpired(payload)) return null;
     const baseUser = storedUser && typeof storedUser === 'object' ? storedUser : {};
+
+    const hasTeamCodeClaim = Object.prototype.hasOwnProperty.call(payload, 'teamCode');
+    const hasTournamentClaim = Object.prototype.hasOwnProperty.call(payload, 'tournamentId');
+    const hasSeasonClaim = Object.prototype.hasOwnProperty.call(payload, 'seasonId');
+    const hasSeasonNumberClaim = Object.prototype.hasOwnProperty.call(payload, 'seasonNumber');
+    const hasReadOnlyClaim = Object.prototype.hasOwnProperty.call(payload, 'readOnly');
+
+    const resolvedTeamCode = hasTeamCodeClaim
+        ? (payload.teamCode || null)
+        : (baseUser.teamCode || null);
+    const resolvedCode = hasTeamCodeClaim
+        ? (payload.teamCode || null)
+        : (baseUser.code || null);
+
     return {
         ...baseUser,
         userId: payload.userId || baseUser.userId || baseUser._id || null,
-        teamCode: payload.teamCode || baseUser.teamCode || null,
-        tournamentId: payload.tournamentId || baseUser.tournamentId || null,
-        seasonId: payload.seasonId || baseUser.seasonId || null,
-        seasonNumber: payload.seasonNumber ?? baseUser.seasonNumber ?? null,
+        teamCode: resolvedTeamCode,
+        code: resolvedCode,
+        tournamentId: hasTournamentClaim ? (payload.tournamentId || null) : (baseUser.tournamentId || null),
+        seasonId: hasSeasonClaim ? (payload.seasonId || null) : (baseUser.seasonId || null),
+        seasonNumber: hasSeasonNumberClaim ? (payload.seasonNumber ?? null) : (baseUser.seasonNumber ?? null),
         sessionId: payload.sessionId || baseUser.sessionId || null,
         role: payload.role || baseUser.role || 'user',
         firebaseUid: payload.firebaseUid || baseUser.firebaseUid || null,
-        readOnly: Boolean(payload.readOnly ?? baseUser.readOnly)
+        readOnly: hasReadOnlyClaim ? Boolean(payload.readOnly) : Boolean(baseUser.readOnly)
     };
 }

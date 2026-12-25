@@ -19,6 +19,12 @@ import ArenaBrandMark from '../components/ArenaBrandMark';
 import SeasonEndedModal from '../components/SeasonEndedModal';
 import { getSeasonEntryStatus, enterHistoricalSeason } from '../services/api';
 import { getTeamLogo } from '../utils/teamLogos';
+import {
+    applyOptimisticTeamAssignment,
+    normalizeFranchiseCode,
+    resolveAssignedTeamState,
+    shouldPollFranchiseLobby
+} from '../utils/franchiseAssignment';
 import { PageErrorState } from '../components/FormFeedback';
 import { extractApiError } from '../utils/errorHandling';
 import notify from '../utils/notify';
@@ -45,6 +51,9 @@ const TournamentTeamSelector = () => {
     const navigate = useNavigate();
     const { refreshUser } = useAuth();
     const bottomRef = React.useRef(null);
+    const requestIdRef = React.useRef(0);
+    const activeSeasonRef = React.useRef(tournamentId);
+    const silentInFlightRef = React.useRef(false);
 
     const [teams, setTeams] = useState([]);
     const [initialLoading, setInitialLoading] = useState(true);
@@ -70,27 +79,14 @@ const TournamentTeamSelector = () => {
     const [adminSelectingForUser, setAdminSelectingForUser] = useState(null);
 
     const applyTeamsPayload = useCallback((data) => {
-        const list = Array.isArray(data?.teams) ? data.teams : [];
-        setTeams(list);
-        setSelectionMode(data.selectionMode || 'USER_CHOICE');
-        setIsAdmin(Boolean(data.isAdmin));
-        setJoinedUsers(data.joinedUsers || []);
-        setSeasonMeta({
-            seasonName: data.seasonName || (data.seasonNumber ? `Season ${data.seasonNumber}` : null),
-            seasonNumber: data.seasonNumber ?? null,
-            parentTournamentName: data.parentTournamentName || null
-        });
-
-        if (data.myTeamCode) {
-            const matched = list.find(
-                (t) => String(t.code || t.id || '').toUpperCase() === String(data.myTeamCode).toUpperCase()
-            );
-            setMyAssignedTeam(matched || null);
-            setAssignmentPending(false);
-        } else {
-            setMyAssignedTeam(null);
-            setAssignmentPending(data.selectionMode === 'ADMIN_ASSIGN' && !data.isAdmin);
-        }
+        const next = resolveAssignedTeamState(data);
+        setTeams(next.teams);
+        setSelectionMode(next.selectionMode);
+        setIsAdmin(next.isAdmin);
+        setJoinedUsers(next.joinedUsers);
+        setSeasonMeta(next.seasonMeta);
+        setMyAssignedTeam(next.myAssignedTeam);
+        setAssignmentPending(next.assignmentPending);
     }, []);
 
     const fetchTeams = useCallback(async ({ silent = false } = {}) => {
@@ -100,17 +96,27 @@ const TournamentTeamSelector = () => {
             return;
         }
 
-        if (silent) setRefreshing(true);
-        else {
+        if (silent && silentInFlightRef.current) return;
+        const requestedSeasonId = tournamentId;
+        const reqId = ++requestIdRef.current;
+
+        if (silent) {
+            silentInFlightRef.current = true;
+            setRefreshing(true);
+        } else {
             setInitialLoading(true);
             setError('');
         }
 
         try {
-            const res = await fetch(`${API_URL}/api/v2/auth/seasons/${tournamentId}/teams`, {
+            const res = await fetch(`${API_URL}/api/v2/auth/seasons/${requestedSeasonId}/teams`, {
                 headers: { 'Authorization': `Bearer ${firebaseToken}` }
             });
             const data = await res.json().catch(() => null);
+
+            if (reqId !== requestIdRef.current || activeSeasonRef.current !== requestedSeasonId) {
+                return;
+            }
 
             if (!res.ok) {
                 throw new Error(data?.message || `Failed to load team availability (${res.status})`);
@@ -123,42 +129,95 @@ const TournamentTeamSelector = () => {
 
             if (!silent) {
                 try {
-                    const statusRes = await getSeasonEntryStatus(tournamentId);
+                    const statusRes = await getSeasonEntryStatus(requestedSeasonId);
+                    if (reqId !== requestIdRef.current || activeSeasonRef.current !== requestedSeasonId) {
+                        return;
+                    }
                     setEntryStatus(statusRes);
                     if (statusRes?.shouldShowEndedPopup) {
                         setEndedPopupOpen(true);
                     }
                 } catch (statusErr) {
+                    if (reqId !== requestIdRef.current || activeSeasonRef.current !== requestedSeasonId) {
+                        return;
+                    }
                     if (statusErr.response?.status === 403) {
                         setError(statusErr.response?.data?.message || 'Not authorized for this tournament.');
                     }
                 }
             }
         } catch (err) {
-            if (!silent) {
+            if (!silent && reqId === requestIdRef.current && activeSeasonRef.current === requestedSeasonId) {
                 console.error(err);
                 setError(extractApiError(err, 'Failed to load team availability').message);
             }
         } finally {
-            if (silent) setRefreshing(false);
-            else setInitialLoading(false);
+            if (silent) {
+                silentInFlightRef.current = false;
+                if (activeSeasonRef.current === requestedSeasonId) {
+                    setRefreshing(false);
+                }
+            } else if (reqId === requestIdRef.current && activeSeasonRef.current === requestedSeasonId) {
+                setInitialLoading(false);
+            }
         }
     }, [tournamentId, navigate, applyTeamsPayload]);
 
     useEffect(() => {
+        activeSeasonRef.current = tournamentId;
+        requestIdRef.current += 1;
+        silentInFlightRef.current = false;
+        setTeams([]);
+        setSelectedTeam(null);
+        setMyAssignedTeam(null);
+        setAssignmentPending(false);
+        setEntryStatus(null);
+        setEndedPopupOpen(false);
+        setAdminSelectingForUser(null);
+        setJoinedUsers([]);
+        setSeasonMeta({ seasonName: null, seasonNumber: null, parentTournamentName: null });
+        setError('');
         fetchTeams({ silent: false });
-    }, [fetchTeams]);
+    }, [tournamentId, fetchTeams]);
 
-    // Poll cleanly for assignment updates (waiting state or admin assignment mode)
+    const isReadOnly = Boolean(entryStatus?.isReadOnly);
+
+    // Poll cleanly for assignment/reassignment/unassignment updates on active seasons
     useEffect(() => {
-        if (!assignmentPending && !(isAdmin && selectionMode === 'ADMIN_ASSIGN')) return;
+        const { shouldPoll, intervalMs } = shouldPollFranchiseLobby({
+            isReadOnly,
+            initialLoading,
+            isAdmin,
+            selectionMode,
+            assignmentPending
+        });
+        if (!shouldPoll) return;
+
         const interval = setInterval(() => {
+            if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+                fetchTeams({ silent: true });
+            }
+        }, intervalMs);
+        return () => clearInterval(interval);
+    }, [isReadOnly, initialLoading, isAdmin, selectionMode, assignmentPending, fetchTeams]);
+
+    // Refresh immediately when returning to tab or restoring from browser bfcache (Back/Forward)
+    useEffect(() => {
+        const handlePageShow = () => {
+            fetchTeams({ silent: true });
+        };
+        const handleVisibilityChange = () => {
             if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
                 fetchTeams({ silent: true });
             }
-        }, 3000);
-        return () => clearInterval(interval);
-    }, [assignmentPending, isAdmin, selectionMode, fetchTeams]);
+        };
+        window.addEventListener('pageshow', handlePageShow);
+        document.addEventListener('visibilitychange', handleVisibilityChange);
+        return () => {
+            window.removeEventListener('pageshow', handlePageShow);
+            document.removeEventListener('visibilitychange', handleVisibilityChange);
+        };
+    }, [fetchTeams]);
 
     const enterHistoricalBoard = async () => {
         setLoading(true);
@@ -180,7 +239,9 @@ const TournamentTeamSelector = () => {
     };
 
     const handleTeamSelect = async (manualTeamId = null, targetRoute = '/points-table') => {
-        const teamIdToUse = typeof manualTeamId === 'string' ? manualTeamId : selectedTeam?.id;
+        const teamIdToUse = typeof manualTeamId === 'string'
+            ? manualTeamId
+            : (selectedTeam?.code || selectedTeam?.id);
         if (!teamIdToUse) return;
 
         setLoading(true);
@@ -211,6 +272,9 @@ const TournamentTeamSelector = () => {
             } else {
                 setError(data.message || 'Team Selection Failed');
                 setLoading(false);
+                if (res.status === 403 || res.status === 409) {
+                    fetchTeams({ silent: true });
+                }
             }
         } catch (err) {
             console.error(err);
@@ -298,17 +362,14 @@ const TournamentTeamSelector = () => {
             });
 
             if (res.ok) {
-                const chosenCode = String(selectedTeam.code || selectedTeam.id).toUpperCase();
-                setJoinedUsers(prev => prev.map(u =>
-                    u.userId === adminSelectingForUser ? { ...u, teamCode: chosenCode } : u
-                ));
-                setTeams(prev => prev.map(t => ({
-                    ...t,
-                    isTaken: String(t.code || t.id).toUpperCase() === chosenCode ? true : t.isTaken
-                })));
+                const chosenCode = normalizeFranchiseCode(selectedTeam.code || selectedTeam.id);
+                const next = applyOptimisticTeamAssignment(teams, joinedUsers, adminSelectingForUser, chosenCode);
+                setJoinedUsers(next.joinedUsers);
+                setTeams(next.teams);
                 setAdminSelectingForUser(null);
                 setSelectedTeam(null);
                 notify.success('Franchise assigned.');
+                await fetchTeams({ silent: true });
             } else {
                 const errData = await res.json().catch(() => null);
                 setError(errData?.message || 'Failed to assign team');
@@ -334,7 +395,6 @@ const TournamentTeamSelector = () => {
         setSelectedTeam(null);
     };
 
-    const isReadOnly = Boolean(entryStatus?.isReadOnly);
     const seasonYear = entryStatus?.tournament?.seasonYear || null;
     const seasonPhase = entryStatus?.tournament?.seasonPhase || 'NOT_STARTED';
     const backUrl = entryStatus?.parentTournament?._id

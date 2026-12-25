@@ -1329,14 +1329,21 @@ export async function getAuthorizedParentTournamentsForUser(user = {}, deps = {}
         deps.skipMatchApi ? Promise.resolve(null) : detectAutomaticIplMatchStatus(null, deps)
     ]);
 
+    const seasonToParentMap = new Map(allSeasons.map(s => [String(s._id), String(s.tournamentId)]));
     const membershipsByParent = new Map();
     const membershipBySeason = new Map();
     for (const m of memberships) {
-        const pid = String(m.tournament);
+        const legacySeasonKey = !m.seasonId && m.tournament && seasonToParentMap.has(String(m.tournament))
+            ? String(m.tournament)
+            : null;
+        const resolvedSeasonKey = m.seasonId ? String(m.seasonId) : legacySeasonKey;
+        const pid = resolvedSeasonKey
+            ? (seasonToParentMap.get(resolvedSeasonKey) || String(m.tournament))
+            : String(m.tournament);
         if (!membershipsByParent.has(pid)) membershipsByParent.set(pid, []);
         membershipsByParent.get(pid).push(m);
-        if (m.seasonId) {
-            membershipBySeason.set(String(m.seasonId), m);
+        if (resolvedSeasonKey) {
+            membershipBySeason.set(resolvedSeasonKey, m);
         }
     }
 
@@ -1412,9 +1419,21 @@ export async function getAuthorizedSeasonsUnderTournamentForUser(parentTournamen
     }
 
     const userId = user.userId || null;
-    const [childSeasons, memberships, interactions, autoMatchStatus] = await Promise.all([
-        SeasonModel.find({ tournamentId: parentDoc._id }).sort({ seasonNumber: -1 }).lean(),
-        userId ? TournamentUserModel.find({ user: userId, tournament: parentDoc._id }).lean() : Promise.resolve([]),
+    const childSeasons = await SeasonModel.find({ tournamentId: parentDoc._id }).sort({ seasonNumber: -1 }).lean();
+    const childSeasonIds = childSeasons.map(s => s._id);
+    const membershipQuery = childSeasonIds.length > 0
+        ? {
+            user: userId,
+            $or: [
+                { tournament: parentDoc._id },
+                { seasonId: { $in: childSeasonIds } },
+                { tournament: { $in: childSeasonIds }, $or: [{ seasonId: { $exists: false } }, { seasonId: null }] }
+            ]
+        }
+        : { user: userId, tournament: parentDoc._id };
+
+    const [memberships, interactions, autoMatchStatus] = await Promise.all([
+        userId ? TournamentUserModel.find(membershipQuery).lean() : Promise.resolve([]),
         userId ? InteractionModel.find({ userId, tournamentId: parentDoc._id }).lean() : Promise.resolve([]),
         deps.skipMatchApi ? Promise.resolve(null) : detectAutomaticIplMatchStatus(null, deps)
     ]);
@@ -1476,9 +1495,17 @@ export async function getSeasonEntryStatusForUser(seasonId, user = {}, deps = {}
         : null;
 
     const userId = user.userId || null;
-    const membership = userId
-        ? await TournamentUserModel.findOne({ seasonId: seasonDoc._id, user: userId }).lean()
-        : null;
+    let membership = null;
+    if (userId) {
+        membership = await TournamentUserModel.findOne({ seasonId: seasonDoc._id, user: userId }).lean();
+        if (!membership) {
+            membership = await TournamentUserModel.findOne({
+                tournament: seasonDoc._id,
+                user: userId,
+                $or: [{ seasonId: { $exists: false } }, { seasonId: null }]
+            }).lean();
+        }
+    }
 
     if (!isUserAuthorizedForSeason(seasonDoc, parentDoc, user, membership)) {
         throw new SeasonManagementError('You are not authorized to access this season.', 403);

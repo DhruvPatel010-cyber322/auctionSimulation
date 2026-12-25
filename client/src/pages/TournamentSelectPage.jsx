@@ -43,6 +43,7 @@ const TournamentSelectPage = () => {
     const { tournamentId: routeParentId } = useParams();
     const [searchParams, setSearchParams] = useSearchParams();
     const { refreshUser } = useAuth();
+    const requestIdRef = React.useRef(0);
 
     const [parentTournaments, setParentTournaments] = useState([]);
     const [selectedParent, setSelectedParent] = useState(null);
@@ -74,22 +75,26 @@ const TournamentSelectPage = () => {
 
         setLoading(true);
         setError('');
+        const reqId = ++requestIdRef.current;
+        const activeRouteParentId = routeParentId;
         try {
             const userPromise = fetch(`${API_URL}/api/v2/auth/profile-status`, {
                 headers: { 'Authorization': `Bearer ${token}` }
             });
 
-            if (routeParentId) {
+            if (activeRouteParentId) {
                 const [seasonsRes, userRes] = await Promise.all([
-                    retryReadOperation(() => getUserTournamentSeasons(routeParentId, false)),
+                    retryReadOperation(() => getUserTournamentSeasons(activeRouteParentId, false)),
                     userPromise
                 ]);
+                if (reqId !== requestIdRef.current) return;
                 setSelectedParent(seasonsRes?.tournament || null);
                 const loadedSeasons = seasonsRes?.seasons || [];
                 setSeasons(loadedSeasons);
 
                 if (userRes.ok) {
                     const userData = await userRes.json();
+                    if (reqId !== requestIdRef.current) return;
                     setUserRole(userData.role || 'user');
                 }
 
@@ -109,6 +114,7 @@ const TournamentSelectPage = () => {
                     retryReadOperation(() => getUserParentTournaments(false)),
                     userPromise
                 ]);
+                if (reqId !== requestIdRef.current) return;
                 setSelectedParent(null);
                 setSeasons([]);
                 setSelectedSeason(null);
@@ -116,21 +122,54 @@ const TournamentSelectPage = () => {
 
                 if (userRes.ok) {
                     const userData = await userRes.json();
+                    if (reqId !== requestIdRef.current) return;
                     setUserRole(userData.role || 'user');
                 }
             }
         } catch (err) {
+            if (reqId !== requestIdRef.current) return;
             console.error('Failed to load tournament/season explorer data', err);
             const parsed = extractApiError(err, 'Failed to load tournaments.');
             setError(parsed.message);
         } finally {
-            setLoading(false);
+            if (reqId === requestIdRef.current) {
+                setLoading(false);
+            }
         }
     }, [routeParentId, navigate, searchParams]);
 
     useEffect(() => {
+        setSelectedSeason(null);
+        setAccessCode('');
+        setError('');
         loadData();
     }, [loadData]);
+
+    // Refresh season assignment badges when returning via browser bfcache (Back/Forward) or refocusing
+    useEffect(() => {
+        const handlePageShow = (event) => {
+            if (event?.persisted && !selectedSeason) {
+                loadData();
+            }
+        };
+        const handleVisibilityChange = () => {
+            if (
+                typeof document !== 'undefined' &&
+                document.visibilityState === 'visible' &&
+                !selectedSeason &&
+                !joining &&
+                !showCreateModal
+            ) {
+                loadData();
+            }
+        };
+        window.addEventListener('pageshow', handlePageShow);
+        document.addEventListener('visibilitychange', handleVisibilityChange);
+        return () => {
+            window.removeEventListener('pageshow', handlePageShow);
+            document.removeEventListener('visibilitychange', handleVisibilityChange);
+        };
+    }, [loadData, selectedSeason, joining, showCreateModal]);
 
     const openHistoricalReadOnly = async (seasonId) => {
         const histRes = await enterHistoricalSeason(seasonId);

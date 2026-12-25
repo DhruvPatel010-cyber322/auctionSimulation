@@ -941,10 +941,11 @@ router.post(['/seasons/:id/select-team', '/tournaments/:id/select-team'], protec
         const ctx = await getSeasonContext(targetSeasonId);
         const seasonDoc = ctx.seasonDoc || ctx.tournament;
         const parentTournamentId = ctx.parentTournamentId || seasonDoc.tournamentId || ctx.seasonId;
-        const upperCode = teamCode.toUpperCase();
+        const upperCode = String(teamCode).trim().toUpperCase();
 
         const myExistingAssignment = await findUserSeasonAssignment(ctx.seasonId, userId);
-        const isReturningToOwnTeam = myExistingAssignment?.teamCode === upperCode;
+        const existingMyCode = String(myExistingAssignment?.teamCode || '').trim().toUpperCase();
+        const isReturningToOwnTeam = Boolean(existingMyCode && existingMyCode === upperCode);
 
         if (!isReturningToOwnTeam) {
             assertTournamentWritable(seasonDoc, TOURNAMENT_OPERATIONS.TEAM_ASSIGNMENT, {
@@ -957,10 +958,10 @@ router.post(['/seasons/:id/select-team', '/tournaments/:id/select-team'], protec
 
         // Check Selection Mode
         if (seasonDoc.selectionMode === 'ADMIN_ASSIGN' && req.user.role !== 'admin') {
-            if (!myExistingAssignment || !myExistingAssignment.teamCode) {
+            if (!existingMyCode) {
                 return res.status(403).json({ message: 'Team selection is locked. Please wait for Admin assignment.' });
             }
-            if (myExistingAssignment.teamCode !== upperCode) {
+            if (existingMyCode !== upperCode) {
                 return res.status(403).json({ message: 'You are assigned to a different team.' });
             }
         }
