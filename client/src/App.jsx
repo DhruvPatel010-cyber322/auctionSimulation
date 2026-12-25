@@ -79,23 +79,23 @@ function App() {
   return (
     <ErrorBoundary>
       <AuthProvider>
-        <SocketProvider>
-          <Toaster
-            position="top-right"
-            gutter={8}
-            containerStyle={{ top: 16, right: 16, zIndex: 9999 }}
-            toastOptions={{
-              duration: 4000,
-              style: {
-                borderRadius: '12px',
-                fontSize: '13px',
-                fontWeight: 600,
-                boxShadow: '0 10px 25px -5px rgba(15, 23, 42, 0.12)'
-              }
-            }}
-          />
-          <NetworkStatusBanner />
-          <BrowserRouter>
+        <Toaster
+          position="top-right"
+          gutter={8}
+          containerStyle={{ top: 16, right: 16, zIndex: 9999 }}
+          toastOptions={{
+            duration: 4000,
+            style: {
+              borderRadius: '12px',
+              fontSize: '13px',
+              fontWeight: 600,
+              boxShadow: '0 10px 25px -5px rgba(15, 23, 42, 0.12)'
+            }
+          }}
+        />
+        <NetworkStatusBanner />
+        <BrowserRouter>
+          <SocketProvider>
             <RouterScopedShell>
             <Suspense fallback={<RouteFallback />}>
               <Routes>
@@ -161,8 +161,8 @@ function App() {
               </Routes>
             </Suspense>
             </RouterScopedShell>
-          </BrowserRouter>
-        </SocketProvider>
+          </SocketProvider>
+        </BrowserRouter>
       </AuthProvider>
     </ErrorBoundary>
   );

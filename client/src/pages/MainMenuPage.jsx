@@ -1,16 +1,16 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Trophy, Sparkles, LogOut, ArrowRight, ShieldCheck, UserCircle, AlertCircle } from 'lucide-react';
+import { Trophy, Sparkles, LogOut, ArrowRight, UserCircle, AlertCircle } from 'lucide-react';
 import { API_BASE_URL as API_URL } from '../config';
 import { useAuth } from '../context/AuthContext';
+import ArenaBrandMark from '../components/ArenaBrandMark';
 import notify from '../utils/notify';
 
 const MainMenuPage = () => {
     const navigate = useNavigate();
     const { user: authUser, loading: authLoading, isAuthenticated, logout } = useAuth();
     const [loading, setLoading] = useState(true);
-    
-    // Auth and User State
+
     const [user, setUser] = useState(null);
     const [username, setUsername] = useState(null);
     const [showUsernameModal, setShowUsernameModal] = useState(false);
@@ -34,9 +34,9 @@ const MainMenuPage = () => {
         setLoading(true);
         setLoadError('');
         try {
-            const userRes = await fetch(`${API_URL}/api/v2/auth/profile-status`, { 
-                method: 'GET', 
-                headers: { 'Authorization': `Bearer ${token}` } 
+            const userRes = await fetch(`${API_URL}/api/v2/auth/profile-status`, {
+                method: 'GET',
+                headers: { 'Authorization': `Bearer ${token}` }
             });
 
             if (userRes.ok) {
@@ -59,7 +59,7 @@ const MainMenuPage = () => {
                 setLoadError(errData?.message || 'Unable to verify your profile session.');
             }
         } catch (err) {
-            console.error("Failed to fetch initial user data", err);
+            console.error('Failed to fetch initial user data', err);
             setLoadError('Unable to reach server to load your account profile. Please retry.');
         } finally {
             setLoading(false);
@@ -70,7 +70,8 @@ const MainMenuPage = () => {
         initValues();
     }, [initValues]);
 
-    const handleSaveUsername = async () => {
+    const handleSaveUsername = async (e) => {
+        if (e) e.preventDefault();
         const trimmed = newUsername.trim();
         if (!trimmed || trimmed.length < 3 || trimmed.length > 30 || !/^[a-zA-Z0-9_.]+$/.test(trimmed)) {
             setError('Username must be 3–30 characters using letters, numbers, underscores, or periods.');
@@ -78,7 +79,7 @@ const MainMenuPage = () => {
         }
         setError('');
         const token = localStorage.getItem('token');
-        
+
         try {
             const res = await fetch(`${API_URL}/api/v2/auth/set-username`, {
                 method: 'POST',
@@ -107,148 +108,173 @@ const MainMenuPage = () => {
         navigate('/email-login', { replace: true });
     };
 
-    // If still loading initially, show a spinner
     if (loading) {
-         return (
-             <div className="min-h-screen bg-gray-50 flex items-center justify-center">
-                 <div className="animate-pulse flex flex-col items-center">
-                     <div className="w-12 h-12 border-4 border-blue-600 border-t-transparent rounded-full animate-spin"></div>
-                     <p className="mt-4 text-gray-500 font-bold">Loading Arena...</p>
-                 </div>
-             </div>
-         );
+        return (
+            <div className="min-h-[100dvh] bg-slate-50 flex items-center justify-center">
+                <div className="flex flex-col items-center gap-3">
+                    <div className="w-10 h-10 border-4 border-emerald-600 border-t-transparent rounded-full animate-spin" />
+                    <p className="text-slate-500 text-sm font-bold">Loading Arena...</p>
+                </div>
+            </div>
+        );
     }
 
     return (
-        <div className="min-h-screen bg-gray-50 flex items-center justify-center p-4 py-12 relative overflow-hidden">
-            {/* Background Details */}
-            <div className="absolute top-[-10%] left-[-10%] w-[40%] h-[40%] rounded-full bg-blue-500/10 blur-[100px] pointer-events-none" />
-            <div className="absolute bottom-[-10%] right-[-10%] w-[40%] h-[40%] rounded-full bg-red-500/10 blur-[100px] pointer-events-none" />
+        <div
+            className="min-h-[100dvh] bg-slate-50 flex flex-col items-center justify-center px-4 py-5 sm:py-10"
+            style={{
+                paddingTop: 'max(1rem, env(safe-area-inset-top))',
+                paddingBottom: 'max(1.25rem, env(safe-area-inset-bottom))'
+            }}
+        >
+            <div className="w-full max-w-3xl space-y-4 sm:space-y-6">
+                {/* Compact Branded Top Bar */}
+                <div className="flex items-center justify-between gap-3">
+                    <ArenaBrandMark size="sm" theme="light" />
+                    <button
+                        type="button"
+                        onClick={handleLogout}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-slate-200 text-slate-600 hover:text-red-600 hover:border-red-200 hover:bg-red-50/50 text-xs font-bold transition-colors shadow-sm"
+                    >
+                        <LogOut size={14} aria-hidden="true" />
+                        <span>Sign Out</span>
+                    </button>
+                </div>
 
-            <div className="w-full max-w-4xl z-10">
-                {/* Header Sequence */}
-                <div className="text-center mb-12">
-                    <p className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-gray-100 text-gray-600 text-[10px] font-black uppercase tracking-[0.2em] mb-4">
-                        <ShieldCheck size={14} className="text-emerald-500" /> Securely Authenticated
-                    </p>
-                    <h1 className="text-4xl md:text-5xl font-black text-gray-900 tracking-tight">Select Game Mode</h1>
-                    <p className="mt-4 text-gray-500 font-medium text-lg">
-                        Welcome back, <span className="text-blue-600 font-bold">{username || user?.email || 'Player'}</span>. Where are you heading today?
+                {/* Compact Greeting Header */}
+                <div className="text-left">
+                    <h1 className="text-xl sm:text-3xl font-black text-slate-900 tracking-tight leading-tight">
+                        Choose Your Mode
+                    </h1>
+                    <p className="text-xs sm:text-sm text-slate-500 font-medium mt-0.5 truncate">
+                        Welcome back, <span className="text-emerald-700 font-bold">{username || user?.email || 'Player'}</span>
                     </p>
                 </div>
 
                 {loadError && (
-                    <div className="mb-8 p-4 rounded-2xl bg-red-50 border border-red-200 text-red-700 text-sm font-semibold flex flex-wrap items-center justify-between gap-3">
-                        <div className="flex items-center gap-2">
-                            <AlertCircle size={18} className="shrink-0" />
+                    <div className="p-3.5 rounded-2xl bg-red-50 border border-red-200 text-red-700 text-xs sm:text-sm font-semibold flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                            <AlertCircle size={16} className="shrink-0" aria-hidden="true" />
                             <span>{loadError}</span>
                         </div>
                         <button
                             type="button"
                             onClick={initValues}
-                            className="px-3.5 py-1.5 rounded-xl bg-red-600 text-white text-xs font-bold hover:bg-red-700"
+                            className="px-3 py-1.5 rounded-xl bg-red-600 text-white text-xs font-bold hover:bg-red-700 shrink-0"
                         >
                             Retry
                         </button>
                     </div>
                 )}
 
-                {/* Game Modes */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-6 md:gap-8">
-                    
-                    {/* Auction Box */}
-                    <article 
-                        onClick={() => navigate('/tournaments')} 
-                        className="group relative cursor-pointer overflow-hidden rounded-[36px] bg-white border border-gray-200 shadow-xl hover:shadow-2xl hover:border-blue-400 hover:-translate-y-1 transition-all duration-300"
+                {/* Compact Game Mode Cards — both comfortably visible on mobile */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 sm:gap-5">
+                    {/* Auction Arena Mode */}
+                    <button
+                        type="button"
+                        onClick={() => navigate('/tournaments')}
+                        className="group text-left relative overflow-hidden rounded-2xl sm:rounded-3xl bg-white border border-slate-200 shadow-sm hover:shadow-lg hover:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 transition-all duration-200 flex flex-col justify-between p-4 sm:p-6"
                     >
-                        <div className="absolute inset-x-0 top-0 h-2 bg-gradient-to-r from-blue-600 to-indigo-500" />
-                        <div className="p-5 sm:p-8 md:p-10">
-                            <div className="w-16 h-16 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center mb-6 group-hover:scale-110 group-hover:bg-blue-600 group-hover:text-white transition-all duration-300">
-                                <Trophy size={32} />
+                        <div className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-emerald-500 to-teal-600" />
+                        <div>
+                            <div className="flex items-center gap-3 mb-2.5 sm:mb-4">
+                                <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0 group-hover:bg-emerald-600 group-hover:text-white transition-colors">
+                                    <Trophy size={22} aria-hidden="true" />
+                                </div>
+                                <div>
+                                    <h2 className="text-lg sm:text-2xl font-black text-slate-900 tracking-tight leading-tight">
+                                        Auction Arena
+                                    </h2>
+                                    <span className="text-[11px] font-semibold text-emerald-700">Live Franchise Auctions</span>
+                                </div>
                             </div>
-                            <h2 className="text-3xl font-black text-gray-900 mb-3 tracking-tight">Auction Arena</h2>
-                            <p className="text-gray-500 font-medium leading-relaxed mb-8">
-                                Enter the auction room. Select a tournament, join your team, and battle against other franchises in real-time bidding wars.
+                            <p className="text-xs sm:text-sm text-slate-600 leading-relaxed mb-4 sm:mb-6">
+                                Join tournaments, claim your franchise, bid in live sets, manage retention, RTM, trades, and Playing XI.
                             </p>
-                            <div className="flex items-center text-blue-600 font-black text-sm uppercase tracking-wide gap-2 group-hover:gap-3 transition-all">
-                                Enter Auction <ArrowRight size={18} />
-                            </div>
                         </div>
-                    </article>
+                        <span className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-black text-emerald-700 uppercase tracking-wide group-hover:gap-2.5 transition-all">
+                            Enter Auction <ArrowRight size={16} aria-hidden="true" />
+                        </span>
+                    </button>
 
-                    {/* Fantasy Box (Dream11) */}
-                    <article 
-                        onClick={() => navigate('/fantasy')} 
-                        className="group relative cursor-pointer overflow-hidden rounded-[36px] bg-gradient-to-br from-red-600 to-rose-700 shadow-xl hover:shadow-2xl hover:shadow-red-500/30 hover:-translate-y-1 transition-all duration-300"
+                    {/* Fantasy Cricket Mode (Dream11 — internals untouched) */}
+                    <button
+                        type="button"
+                        onClick={() => navigate('/fantasy')}
+                        className="group text-left relative overflow-hidden rounded-2xl sm:rounded-3xl bg-gradient-to-br from-slate-900 via-slate-900 to-rose-950 text-white border border-slate-800 shadow-sm hover:shadow-lg hover:border-rose-500/70 focus:outline-none focus:ring-2 focus:ring-rose-500/40 transition-all duration-200 flex flex-col justify-between p-4 sm:p-6"
                     >
-                        <div className="absolute inset-0 bg-[radial-gradient(circle_at_top_right,_rgba(255,255,255,0.2),_transparent_50%)] pointer-events-none" />
-                        <div className="p-5 sm:p-8 md:p-10 relative z-10">
-                            <div className="w-16 h-16 rounded-2xl bg-white/10 text-white flex items-center justify-center mb-6 border border-white/20 group-hover:scale-110 group-hover:bg-white group-hover:text-red-600 transition-all duration-300">
-                                <Sparkles size={32} />
+                        <div className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-rose-500 to-orange-400" />
+                        <div>
+                            <div className="flex items-center gap-3 mb-2.5 sm:mb-4">
+                                <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-xl bg-white/10 text-rose-300 border border-white/15 flex items-center justify-center shrink-0 group-hover:bg-rose-500 group-hover:text-white transition-colors">
+                                    <Sparkles size={22} aria-hidden="true" />
+                                </div>
+                                <div>
+                                    <h2 className="text-lg sm:text-2xl font-black text-white tracking-tight leading-tight">
+                                        Fantasy Cricket
+                                    </h2>
+                                    <span className="text-[11px] font-semibold text-rose-300">Match-by-Match Contests</span>
+                                </div>
                             </div>
-                            <h2 className="text-3xl font-black text-white mb-3 tracking-tight">Fantasy Cricket</h2>
-                            <p className="text-red-50/90 font-medium leading-relaxed mb-8">
-                                Switch to fan mode. Pick real matches, draft your ultimate playing XI within a 100-credit budget, and climb the leaderboard.
+                            <p className="text-xs sm:text-sm text-slate-300 leading-relaxed mb-4 sm:mb-6">
+                                Pick upcoming matches, build a 100-credit Playing XI, and compete on daily leaderboards.
                             </p>
-                            <div className="flex items-center text-white font-black text-sm uppercase tracking-wide gap-2 group-hover:gap-3 transition-all">
-                                Play Fantasy <ArrowRight size={18} />
-                            </div>
                         </div>
-                    </article>
-
-                </div>
-
-                {/* Footer action */}
-                <div className="mt-12 text-center">
-                    <button 
-                        onClick={handleLogout}
-                        className="inline-flex items-center gap-2 px-6 py-3 rounded-2xl bg-white border border-gray-200 text-gray-500 font-bold hover:bg-gray-50 hover:text-red-600 transition-colors shadow-sm"
-                    >
-                        <LogOut size={18} /> Disconnect
+                        <span className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-black text-rose-300 uppercase tracking-wide group-hover:gap-2.5 transition-all">
+                            Play Fantasy <ArrowRight size={16} aria-hidden="true" />
+                        </span>
                     </button>
                 </div>
             </div>
 
-            {/* Username Modal overlay */}
+            {/* Username Setup Modal */}
             {showUsernameModal && (
-                <div className="fixed inset-0 bg-gray-900/80 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-                    <div className="bg-white rounded-[32px] p-5 sm:p-8 md:p-10 max-w-md w-full max-h-[90dvh] overflow-y-auto shadow-2xl animate-in zoom-in-95">
-                        <div className="w-16 h-16 rounded-full bg-blue-50 text-blue-600 flex items-center justify-center mb-6 mx-auto">
-                            <UserCircle size={36} />
-                        </div>
-                        <h2 className="text-2xl font-black text-center text-gray-900 mb-2">Create Your ID</h2>
-                        <p className="text-gray-500 text-center mb-8 font-medium">You need an exclusive username to join standard auctions and appear on fantasy leaderboards.</p>
-
-                        {error && <div className="p-3 mb-6 bg-red-50 border border-red-100 text-red-600 font-bold text-sm text-center rounded-xl">{error}</div>}
-
-                        <div className="space-y-4">
-                            <div>
-                                <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest ml-4 bg-white px-2 relative top-2">Desired Username</label>
-                                <input
-                                    type="text"
-                                    value={newUsername}
-                                    onChange={(e) => setNewUsername(e.target.value)}
-                                    className="w-full px-5 py-4 bg-white border-2 border-gray-200 rounded-2xl focus:ring-4 focus:ring-blue-500/20 focus:border-blue-500 outline-none font-black text-gray-900 text-lg transition-all"
-                                    placeholder="e.g. MasterStrategist"
-                                    autoFocus
-                                />
+                <div className="fixed inset-0 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+                    <form
+                        onSubmit={handleSaveUsername}
+                        className="bg-white rounded-3xl p-5 sm:p-7 max-w-md w-full max-h-[90dvh] overflow-y-auto shadow-2xl space-y-4"
+                    >
+                        <div className="flex flex-col items-center text-center">
+                            <div className="w-12 h-12 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center mb-3">
+                                <UserCircle size={28} aria-hidden="true" />
                             </div>
-
-                            <button
-                                onClick={handleSaveUsername}
-                                disabled={!newUsername.trim()}
-                                className="w-full py-4 bg-blue-600 text-white font-black text-lg rounded-2xl hover:bg-blue-700 hover:-translate-y-0.5 shadow-xl shadow-blue-500/25 transition-all disabled:opacity-50 disabled:hover:translate-y-0"
-                            >
-                                Secure Identity
-                            </button>
-                        </div>
-                        
-                        {!user?.username && (
-                            <p className="mt-4 text-[11px] text-center font-bold text-gray-400 uppercase tracking-widest">
-                                Required to continue
+                            <h2 className="text-xl font-black text-slate-900">Create Your Username</h2>
+                            <p className="text-xs sm:text-sm text-slate-500 mt-1">
+                                Choose a unique display ID for auctions, franchises, and leaderboards.
                             </p>
+                        </div>
+
+                        {error && (
+                            <div role="alert" className="p-2.5 bg-red-50 border border-red-200 text-red-700 font-semibold text-xs text-center rounded-xl">
+                                {error}
+                            </div>
                         )}
-                    </div>
+
+                        <div className="space-y-1">
+                            <label htmlFor="setup-username" className="text-[11px] font-bold text-slate-600 uppercase tracking-wider ml-0.5 block">
+                                Username
+                            </label>
+                            <input
+                                id="setup-username"
+                                type="text"
+                                value={newUsername}
+                                onChange={(e) => setNewUsername(e.target.value)}
+                                className="w-full min-h-[46px] px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 outline-none font-bold text-slate-900 text-base"
+                                placeholder="e.g. MasterStrategist"
+                                autoComplete="username"
+                                autoFocus
+                            />
+                            <p className="text-[11px] text-slate-400">3–30 characters: letters, numbers, `_`, or `.`</p>
+                        </div>
+
+                        <button
+                            type="submit"
+                            disabled={!newUsername.trim()}
+                            className="w-full min-h-[46px] py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm rounded-xl shadow-md transition-colors disabled:opacity-50"
+                        >
+                            Save Username &amp; Continue
+                        </button>
+                    </form>
                 </div>
             )}
         </div>

@@ -25,6 +25,23 @@ body {
   padding-top: env(safe-area-inset-top);
 }
 
+/* Clean browser autofill appearance on light & dark auth forms */
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus {
+  -webkit-text-fill-color: #0f172a;
+  -webkit-box-shadow: 0 0 0 1000px #f8fafc inset;
+  transition: background-color 5000s ease-in-out 0s;
+}
+
+input.autofill-dark:-webkit-autofill,
+input.autofill-dark:-webkit-autofill:hover,
+input.autofill-dark:-webkit-autofill:focus {
+  -webkit-text-fill-color: #f8fafc;
+  -webkit-box-shadow: 0 0 0 1000px #0f172a inset;
+  caret-color: #f8fafc;
+}
+
 @layer utilities {
   .animate-scroll {
     animation: scroll 40s linear infinite;

@@ -1359,6 +1359,10 @@ export async function getAuthorizedParentTournamentsForUser(user = {}, deps = {}
 
         const latestSeason = authorizedSeasons[0] || null;
         const latestEff = latestSeason ? computeEffectiveDisplayStatus(latestSeason, autoMatchStatus) : null;
+        const activeSeasonsCount = authorizedSeasons.filter(
+            (s) => !['CLOSED', 'ARCHIVED'].includes(s.status) && resolveStoredSeasonPhase(s) !== SEASON_PHASES.SEASON_ENDED
+        ).length;
+        const hasJoinedSeason = authorizedSeasons.some((s) => Boolean(membershipBySeason.get(String(s._id))));
 
         result.push({
             _id: p._id,
@@ -1369,12 +1373,16 @@ export async function getAuthorizedParentTournamentsForUser(user = {}, deps = {}
             status: p.status,
             createdAt: p.createdAt,
             seasonsCount: authorizedSeasons.length,
+            activeSeasonsCount,
+            hasJoinedSeason,
             latestSeason: latestSeason
                 ? {
                     _id: latestSeason._id,
                     seasonNumber: getSeasonNumber(latestSeason),
                     seasonName: latestSeason.seasonName || `Season ${getSeasonNumber(latestSeason)}`,
+                    seasonYear: latestSeason.seasonYear || null,
                     displayLabel: latestEff.displayLabel,
+                    displayKey: latestEff.displayKey,
                     isLive: latestEff.isLive
                 }
                 : null

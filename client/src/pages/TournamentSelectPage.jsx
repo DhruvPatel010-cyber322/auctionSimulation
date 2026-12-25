@@ -11,7 +11,8 @@ import {
     Radio,
     Calendar,
     Megaphone,
-    Layers
+    Layers,
+    AlertCircle
 } from 'lucide-react';
 import { API_BASE_URL as API_URL } from '../config';
 import {
@@ -24,11 +25,18 @@ import {
 } from '../services/api';
 import { getSeasonPhaseMeta, formatDisplayDate } from '../utils/seasonStatus';
 import { useAuth } from '../context/AuthContext';
+import ArenaBrandMark from '../components/ArenaBrandMark';
 import SeasonEndedModal from '../components/SeasonEndedModal';
 import ConfirmDialog from '../components/admin/ConfirmDialog';
 import { PageErrorState } from '../components/FormFeedback';
 import { extractApiError, retryReadOperation } from '../utils/errorHandling';
 import notify from '../utils/notify';
+
+function isRedundantSeasonLabel(seasonName, seasonNumber) {
+    if (!seasonName) return true;
+    const normName = String(seasonName).trim().toLowerCase();
+    return normName === `season ${seasonNumber}` || normName === `s${seasonNumber}`;
+}
 
 const TournamentSelectPage = () => {
     const navigate = useNavigate();
@@ -36,9 +44,7 @@ const TournamentSelectPage = () => {
     const [searchParams, setSearchParams] = useSearchParams();
     const { refreshUser } = useAuth();
 
-    // Step 1: Parent Tournaments list
     const [parentTournaments, setParentTournaments] = useState([]);
-    // Step 2: Child Seasons for selected Parent Tournament
     const [selectedParent, setSelectedParent] = useState(null);
     const [seasons, setSeasons] = useState([]);
 
@@ -46,12 +52,11 @@ const TournamentSelectPage = () => {
     const [selectedSeason, setSelectedSeason] = useState(null);
     const [accessCode, setAccessCode] = useState('');
     const [error, setError] = useState('');
+    const [joining, setJoining] = useState(false);
     const [userRole, setUserRole] = useState(null);
 
-    // Season Ended First-Time Popup State (strictly within same parent tournament)
     const [endedPopupData, setEndedPopupData] = useState(null);
 
-    // Admin Quick Create Parent Tournament Modal (on Step 1)
     const [showCreateModal, setShowCreateModal] = useState(false);
     const [createName, setCreateName] = useState('');
     const [createDescription, setCreateDescription] = useState('');
@@ -75,7 +80,6 @@ const TournamentSelectPage = () => {
             });
 
             if (routeParentId) {
-                // Step 2: Fetch ONLY seasons under this selected Parent Tournament
                 const [seasonsRes, userRes] = await Promise.all([
                     retryReadOperation(() => getUserTournamentSeasons(routeParentId, false)),
                     userPromise
@@ -101,7 +105,6 @@ const TournamentSelectPage = () => {
                     }
                 }
             } else {
-                // Step 1: Fetch authorized Parent Tournaments
                 const [parentsRes, userRes] = await Promise.all([
                     retryReadOperation(() => getUserParentTournaments(false)),
                     userPromise
@@ -109,8 +112,7 @@ const TournamentSelectPage = () => {
                 setSelectedParent(null);
                 setSeasons([]);
                 setSelectedSeason(null);
-                const loadedParents = parentsRes?.tournaments || [];
-                setParentTournaments(loadedParents);
+                setParentTournaments(parentsRes?.tournaments || []);
 
                 if (userRes.ok) {
                     const userData = await userRes.json();
@@ -146,8 +148,13 @@ const TournamentSelectPage = () => {
 
         const s = targetSeason || selectedSeason;
         if (!s) return;
+        if (!bypassCode && !accessCode.trim()) {
+            setError('Enter the season access code.');
+            return;
+        }
 
         const token = localStorage.getItem('token');
+        setJoining(true);
         try {
             const res = await fetch(`${API_URL}/api/v2/auth/seasons/${s._id}/join`, {
                 method: 'POST',
@@ -155,7 +162,7 @@ const TournamentSelectPage = () => {
                     'Authorization': `Bearer ${token}`,
                     'Content-Type': 'application/json'
                 },
-                body: JSON.stringify({ accessCode: bypassCode ? '' : accessCode })
+                body: JSON.stringify({ accessCode: bypassCode ? '' : accessCode.trim() })
             });
             const data = await res.json();
 
@@ -172,7 +179,9 @@ const TournamentSelectPage = () => {
                 setError(data.message || 'Invalid Access Code');
             }
         } catch {
-            setError('Failed to join season');
+            setError('Failed to join season. Please try again.');
+        } finally {
+            setJoining(false);
         }
     };
 
@@ -284,324 +293,431 @@ const TournamentSelectPage = () => {
         }
     };
 
+    const handleCardKeyDown = (e, action) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            action();
+        }
+    };
+
+    const backTargetLabel = selectedSeason
+        ? selectedParent?.name || 'Seasons'
+        : routeParentId
+        ? 'Tournaments'
+        : 'Main Menu';
+
+    const handleBackClick = () => {
+        if (selectedSeason) {
+            setSelectedSeason(null);
+            setError('');
+            setSearchParams({});
+        } else if (routeParentId) {
+            navigate('/tournaments');
+        } else {
+            navigate('/main-menu');
+        }
+    };
+
     return (
-        <div className="min-h-screen bg-gray-50 flex items-center justify-center p-4 py-10">
-            <div className="bg-white p-6 md:p-8 rounded-3xl shadow-xl w-full max-w-3xl border border-gray-100">
-                <div className="text-center mb-8">
-                    {selectedSeason ? (
-                        <div className="flex flex-col items-center">
-                            <button
-                                onClick={() => {
-                                    setSelectedSeason(null);
-                                    setSearchParams({});
-                                }}
-                                className="text-sm text-gray-400 hover:text-gray-600 mb-4"
-                            >
-                                &larr; Back to {selectedParent?.name || 'Seasons'}
-                            </button>
-                            <span className="text-xs font-black uppercase tracking-wider text-indigo-600 bg-indigo-50 px-3 py-1 rounded-full mb-2">
-                                {selectedParent?.name || 'Tournament'} · Season {selectedSeason.seasonNumber ?? selectedSeason.season ?? 1}
-                            </span>
-                            <h1 className="text-2xl font-black text-gray-900 mb-1">
-                                {selectedSeason.seasonName || `Season ${selectedSeason.seasonNumber ?? selectedSeason.season ?? 1}`}
-                            </h1>
-                            <p className="text-gray-500 text-sm">Enter Access Code to join and select your franchise</p>
-                        </div>
-                    ) : routeParentId ? (
-                        <>
-                            <div className="flex items-center justify-between mb-3">
-                                <button
-                                    onClick={() => navigate('/tournaments')}
-                                    className="flex items-center gap-1 text-xs font-bold text-gray-500 hover:text-gray-800 transition"
-                                >
-                                    <ArrowLeft size={14} /> All Tournaments
-                                </button>
-                                <span className="text-[10px] font-black text-indigo-600 uppercase tracking-widest bg-indigo-50 px-2.5 py-1 rounded-full">
-                                    Step 2 · Choose Season
-                                </span>
-                            </div>
-                            <h1 className="text-2xl md:text-3xl font-black text-gray-900 mb-1">
-                                {selectedParent?.name || 'Tournament Seasons'}
-                            </h1>
-                            <p className="text-gray-500 text-sm">
-                                {selectedParent?.description || 'Select a season inside this tournament to enter or review history.'}
-                            </p>
-                        </>
-                    ) : (
-                        <>
-                            <div className="flex items-center justify-between mb-3">
-                                <button
-                                    onClick={() => navigate('/main-menu')}
-                                    className="flex items-center gap-1 text-xs font-bold text-gray-400 hover:text-gray-600 transition"
-                                >
-                                    <ArrowLeft size={14} /> Main Menu
-                                </button>
-                                <span className="text-[10px] font-black text-blue-600 uppercase tracking-widest bg-blue-50 px-2.5 py-1 rounded-full">
-                                    Step 1 · Select Tournament
-                                </span>
-                            </div>
-                            <h1 className="text-2xl md:text-3xl font-black text-gray-900 mb-1">Tournaments</h1>
-                            <p className="text-gray-500 text-sm">
-                                Choose a competition first, then pick your active or historical season inside it.
-                            </p>
-                        </>
-                    )}
+        <div
+            className="min-h-[100dvh] bg-slate-50 flex flex-col items-center px-3.5 sm:px-6 py-4 sm:py-8"
+            style={{
+                paddingTop: 'max(1rem, env(safe-area-inset-top))',
+                paddingBottom: 'max(1.5rem, env(safe-area-inset-bottom))'
+            }}
+        >
+            <div className="w-full max-w-3xl space-y-4 sm:space-y-5">
+                {/* Compact Branded Nav Bar */}
+                <div className="flex items-center justify-between gap-3">
+                    <ArenaBrandMark size="sm" theme="light" />
+                    <button
+                        type="button"
+                        onClick={handleBackClick}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-600 hover:text-slate-900 hover:border-slate-300 text-xs font-bold shadow-sm transition-colors"
+                    >
+                        <ArrowLeft size={14} aria-hidden="true" />
+                        <span className="truncate max-w-[140px] sm:max-w-none">{backTargetLabel}</span>
+                    </button>
                 </div>
 
-                {error && !selectedSeason && (
-                    <PageErrorState
-                        className="mb-5"
-                        title="Could not load tournaments"
-                        message={error}
-                        onRetry={loadData}
-                        retrying={loading}
-                    />
-                )}
-
-                {selectedSeason ? (
-                    <form onSubmit={handleJoinSeason} className="max-w-md mx-auto space-y-4">
-                        <div className="space-y-1">
-                            <label className="text-xs font-bold text-gray-500 uppercase ml-1">Season Access Code</label>
-                            <div className="relative">
-                                <Lock className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={18} />
-                                <input
-                                    type="text"
-                                    value={accessCode}
-                                    onChange={(e) => setAccessCode(e.target.value)}
-                                    className="w-full pl-10 pr-4 py-3 bg-gray-50 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all font-medium text-black"
-                                    placeholder="Enter Code"
-                                    required
-                                />
+                {/* Main Content Container */}
+                <div className="bg-white rounded-2xl sm:rounded-3xl border border-slate-200 shadow-sm p-4 sm:p-6 space-y-4">
+                    {/* Header */}
+                    <div className="border-b border-slate-100 pb-3.5">
+                        {selectedSeason ? (
+                            <div>
+                                <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                                    <span className="text-[11px] font-bold text-emerald-700">
+                                        {selectedParent?.name || 'Tournament'}
+                                    </span>
+                                    {selectedSeason.seasonYear && (
+                                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200">
+                                            IPL {selectedSeason.seasonYear}
+                                        </span>
+                                    )}
+                                </div>
+                                <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
+                                    {selectedSeason.seasonName || `Season ${selectedSeason.seasonNumber ?? selectedSeason.season ?? 1}`}
+                                </h1>
+                                <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
+                                    Enter the season access code to claim or view your franchise.
+                                </p>
                             </div>
-                        </div>
-                        {error && <div className="p-3 bg-red-50 text-red-600 font-bold text-center rounded-lg text-sm">{error}</div>}
-                        <button type="submit" className="w-full py-3 bg-blue-600 text-white font-bold rounded-xl hover:bg-blue-700 transition">
-                            Verify &amp; Enter Season
-                        </button>
-                    </form>
-                ) : routeParentId ? (
-                    /* STEP 2: Child Seasons strictly scoped to selected Parent Tournament */
-                    <div className="grid grid-cols-1 gap-4">
-                        {loading ? (
-                            <p className="text-center text-gray-500 py-6 font-semibold">Loading seasons...</p>
-                        ) : seasons.length === 0 ? (
-                            <div className="text-center py-8 px-4 rounded-2xl bg-gray-50 border border-gray-200 space-y-3">
-                                <p className="text-gray-700 font-bold">No Seasons Available in {selectedParent?.name || 'this tournament'}</p>
-                                <p className="text-xs text-gray-500">Ask an administrator to create a season inside this tournament.</p>
-                                {userRole === 'admin' && (
-                                    <button
-                                        onClick={() => navigate(`/admin/tournaments/${routeParentId}/seasons`)}
-                                        className="px-4 py-2 bg-blue-600 text-white text-xs font-bold rounded-xl hover:bg-blue-700"
-                                    >
-                                        Create Season in Admin Workspace
-                                    </button>
-                                )}
+                        ) : routeParentId ? (
+                            <div>
+                                <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
+                                    {selectedParent?.name || 'Tournament Seasons'}
+                                </h1>
+                                <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
+                                    {selectedParent?.description || 'Choose an active or historical season to enter.'}
+                                </p>
                             </div>
                         ) : (
-                            seasons.map(s => {
-                                const sNum = s.seasonNumber ?? s.season ?? 1;
-                                const phaseMeta = getSeasonPhaseMeta(s.displayKey || s.seasonPhase || 'NOT_STARTED');
-                                const actionLabel = s.recommendedAction?.label || (s.isReadOnly ? 'View History' : 'Enter Season');
-
-                                return (
-                                    <div
-                                        key={s._id}
-                                        onClick={() => handleSeasonClick(s)}
-                                        className="p-5 md:p-6 border border-gray-200 rounded-2xl hover:border-blue-500 hover:shadow-md cursor-pointer transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-4 group"
-                                    >
-                                        <div className="flex items-start gap-4">
-                                            <div className={`w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 ${s.isReadOnly ? 'bg-gray-100 text-gray-600' : 'bg-blue-50 text-blue-600'}`}>
-                                                {s.isReadOnly ? <Eye size={22} /> : <Trophy size={22} />}
-                                            </div>
-                                            <div>
-                                                <div className="flex flex-wrap items-center gap-2">
-                                                    <span className="text-xs font-black uppercase tracking-wider text-indigo-700 bg-indigo-50 px-2.5 py-0.5 rounded-full border border-indigo-100">
-                                                        Season {sNum}
-                                                    </span>
-                                                    <span className={`inline-flex items-center gap-1 text-xs font-bold px-2.5 py-0.5 rounded-full border ${phaseMeta.lightBadgeClass}`}>
-                                                        {s.isLive && <Radio size={12} className="animate-pulse text-red-600" />}
-                                                        {s.displayLabel || phaseMeta.label}
-                                                    </span>
-                                                    {s.isReadOnly && (
-                                                        <span className="text-[10px] font-bold uppercase text-gray-500 bg-gray-100 px-2 py-0.5 rounded-full border border-gray-200">
-                                                            Read-Only
-                                                        </span>
-                                                    )}
-                                                </div>
-
-                                                <h3 className="font-black text-gray-900 text-lg mt-1.5">
-                                                    {s.seasonName || `Season ${sNum}`}
-                                                </h3>
-
-                                                <div className="flex flex-wrap gap-3 mt-2 text-[11px] text-gray-500">
-                                                    {s.assignedTeamCode && (
-                                                        <span className="font-bold text-emerald-700">Your Team: {s.assignedTeamCode}</span>
-                                                    )}
-                                                    {s.endedAt && (
-                                                        <span className="inline-flex items-center gap-1">
-                                                            <Calendar size={11} /> Ended {formatDisplayDate(s.endedAt)}
-                                                        </span>
-                                                    )}
-                                                    {s.announcements?.length > 0 && (
-                                                        <span className="inline-flex items-center gap-1 text-purple-700 font-semibold">
-                                                            <Megaphone size={11} /> {s.announcements[0].message}
-                                                        </span>
-                                                    )}
-                                                </div>
-                                            </div>
-                                        </div>
-
-                                        <div className="flex items-center justify-end gap-2 shrink-0">
-                                            {userRole === 'admin' && !s.isDefaultLegacy && !s.isReadOnly && (
-                                                <button
-                                                    onClick={(e) => handleDeleteSeason(e, s._id)}
-                                                    className="p-2 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-full transition"
-                                                    title="Delete Season"
-                                                >
-                                                    <Trash2 size={18} />
-                                                </button>
-                                            )}
-                                            <span className="px-3.5 py-2 rounded-xl bg-gray-100 group-hover:bg-blue-600 group-hover:text-white text-gray-800 text-xs font-bold inline-flex items-center gap-1.5 transition-colors">
-                                                {actionLabel}
-                                                <ArrowRight size={14} />
-                                            </span>
-                                        </div>
-                                    </div>
-                                );
-                            })
+                            <div>
+                                <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
+                                    Tournaments
+                                </h1>
+                                <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
+                                    Select a competition to view your accessible seasons.
+                                </p>
+                            </div>
                         )}
                     </div>
-                ) : (
-                    /* STEP 1: Parent Tournaments list */
-                    <div className="grid grid-cols-1 gap-4">
-                        {loading ? (
-                            <p className="text-center text-gray-500 py-6 font-semibold">Loading tournaments...</p>
-                        ) : parentTournaments.length === 0 ? (
-                            <div className="text-center py-8 px-4 rounded-2xl bg-gray-50 border border-gray-200">
-                                <p className="text-gray-700 font-bold mb-1">No Tournaments Available</p>
-                                <p className="text-xs text-gray-500">Ask an administrator to create a tournament and open a season.</p>
+
+                    {error && !selectedSeason && (
+                        <PageErrorState
+                            title="Could not load tournaments"
+                            message={error}
+                            onRetry={loadData}
+                            retrying={loading}
+                        />
+                    )}
+
+                    {/* ACCESS CODE FORM */}
+                    {selectedSeason ? (
+                        <form onSubmit={handleJoinSeason} className="max-w-md mx-auto py-2 space-y-3.5">
+                            <div className="space-y-1">
+                                <label htmlFor="season-access-code" className="text-[11px] font-bold text-slate-600 uppercase tracking-wider ml-0.5 block">
+                                    Season Access Code
+                                </label>
+                                <div className="relative">
+                                    <Lock className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" size={16} aria-hidden="true" />
+                                    <input
+                                        id="season-access-code"
+                                        type="text"
+                                        value={accessCode}
+                                        onChange={(e) => {
+                                            setAccessCode(e.target.value);
+                                            if (error) setError('');
+                                        }}
+                                        className="w-full min-h-[44px] pl-9 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 text-sm font-semibold text-slate-900 placeholder:text-slate-400"
+                                        placeholder="Enter access code"
+                                        autoFocus
+                                        required
+                                    />
+                                </div>
                             </div>
-                        ) : (
-                            parentTournaments.map(p => {
-                                const latest = p.latestSeason;
-                                const phaseMeta = latest ? getSeasonPhaseMeta(latest.displayKey || latest.seasonPhase || 'NOT_STARTED') : null;
 
-                                return (
-                                    <div
-                                        key={p._id}
-                                        onClick={() => navigate(`/tournaments/${p._id}/seasons`)}
-                                        className="p-5 md:p-6 border border-gray-200 rounded-2xl hover:border-blue-500 hover:shadow-md cursor-pointer transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-4 group"
-                                    >
-                                        <div className="flex items-start gap-4">
-                                            <div className="w-12 h-12 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
-                                                <Layers size={22} />
-                                            </div>
-                                            <div>
-                                                <div className="flex flex-wrap items-center gap-2">
-                                                    <span className="text-xs font-black uppercase tracking-wider text-indigo-700 bg-indigo-50 px-2.5 py-0.5 rounded-full border border-indigo-100">
-                                                        {p.seasonsCount || 0} Season{p.seasonsCount === 1 ? '' : 's'}
-                                                    </span>
-                                                    {p.activeSeasonsCount > 0 && (
-                                                        <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-full border border-emerald-200">
-                                                            {p.activeSeasonsCount} Active
-                                                        </span>
-                                                    )}
-                                                    {p.hasJoinedSeason && (
-                                                        <span className="text-[11px] font-bold text-blue-700 bg-blue-50 px-2.5 py-0.5 rounded-full border border-blue-200">
-                                                            Joined
-                                                        </span>
-                                                    )}
-                                                    {latest && phaseMeta && (
-                                                        <span className={`inline-flex items-center gap-1 text-xs font-bold px-2.5 py-0.5 rounded-full border ${phaseMeta.lightBadgeClass}`}>
-                                                            {latest.isLive && <Radio size={12} className="animate-pulse text-red-600" />}
-                                                            Latest: S{latest.seasonNumber || 1} · {latest.displayLabel || phaseMeta.label}
-                                                        </span>
-                                                    )}
-                                                </div>
+                            {error && (
+                                <div role="alert" className="p-2.5 bg-red-50 border border-red-200 text-red-700 font-semibold text-xs rounded-xl flex items-center gap-2">
+                                    <AlertCircle size={15} className="shrink-0" aria-hidden="true" />
+                                    <span>{error}</span>
+                                </div>
+                            )}
 
-                                                <h3 className="font-black text-gray-900 text-lg mt-1.5">{p.name}</h3>
-                                                {p.description && (
-                                                    <p className="text-xs font-medium text-gray-500 mt-0.5">{p.description}</p>
-                                                )}
-                                            </div>
-                                        </div>
-
-                                        <div className="flex items-center justify-end shrink-0">
-                                            <span className="px-3.5 py-2 rounded-xl bg-gray-100 group-hover:bg-blue-600 group-hover:text-white text-gray-800 text-xs font-bold inline-flex items-center gap-1.5 transition-colors">
-                                                View Seasons <ArrowRight size={14} />
-                                            </span>
-                                        </div>
-                                    </div>
-                                );
-                            })
-                        )}
-
-                        {userRole === 'admin' && (
                             <button
-                                onClick={() => setShowCreateModal(true)}
-                                className="p-5 border-2 border-dashed border-gray-300 rounded-2xl hover:border-blue-500 hover:bg-blue-50 cursor-pointer transition-all flex items-center justify-center group gap-2 text-gray-500 hover:text-blue-600 font-bold"
+                                type="submit"
+                                disabled={joining || !accessCode.trim()}
+                                className="w-full min-h-[46px] py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold text-sm rounded-xl shadow-sm transition-colors"
                             >
-                                <Plus size={22} /> Create New Parent Tournament
+                                {joining ? 'Verifying...' : 'Verify & Enter Season'}
                             </button>
-                        )}
-                    </div>
-                )}
+                        </form>
+                    ) : routeParentId ? (
+                        /* STEP 2: CHILD SEASONS */
+                        <div className="space-y-3">
+                            {loading ? (
+                                <p className="text-center text-slate-500 py-8 text-sm font-semibold">Loading seasons...</p>
+                            ) : seasons.length === 0 ? (
+                                <div className="text-center py-8 px-4 rounded-2xl bg-slate-50 border border-dashed border-slate-200 space-y-2.5">
+                                    <p className="text-slate-800 font-bold text-sm">
+                                        No accessible seasons in {selectedParent?.name || 'this tournament'}.
+                                    </p>
+                                    <p className="text-xs text-slate-500">
+                                        Ask an administrator to open a season or grant access.
+                                    </p>
+                                    {userRole === 'admin' && (
+                                        <button
+                                            type="button"
+                                            onClick={() => navigate(`/admin/tournaments/${routeParentId}/seasons`)}
+                                            className="px-4 py-2 bg-emerald-600 text-white text-xs font-bold rounded-xl hover:bg-emerald-700"
+                                        >
+                                            Manage Seasons in Admin
+                                        </button>
+                                    )}
+                                </div>
+                            ) : (
+                                seasons.map(s => {
+                                    const sNum = s.seasonNumber ?? s.season ?? 1;
+                                    const sTitle = s.seasonName || `Season ${sNum}`;
+                                    const showSeasonNumBadge = !isRedundantSeasonLabel(sTitle, sNum);
+                                    const phaseMeta = getSeasonPhaseMeta(s.displayKey || s.seasonPhase || 'NOT_STARTED');
+                                    const isHistorical = Boolean(
+                                        s.isReadOnly || s.seasonPhase === 'SEASON_ENDED' || s.status === 'CLOSED' || s.status === 'ARCHIVED'
+                                    );
+                                    const actionLabel = s.recommendedAction?.label || (isHistorical ? 'View History' : 'Enter');
+
+                                    return (
+                                        <div
+                                            key={s._id}
+                                            role="button"
+                                            tabIndex={0}
+                                            onClick={() => handleSeasonClick(s)}
+                                            onKeyDown={(e) => handleCardKeyDown(e, () => handleSeasonClick(s))}
+                                            className={`p-3.5 sm:p-4 rounded-2xl border transition-all cursor-pointer focus:outline-none focus:ring-2 focus:ring-emerald-500/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3 group ${
+                                                isHistorical
+                                                    ? 'bg-slate-50/80 border-slate-200 hover:border-slate-400'
+                                                    : 'bg-white border-slate-200 hover:border-emerald-500 hover:shadow-sm'
+                                            }`}
+                                        >
+                                            <div className="flex items-start gap-3 min-w-0">
+                                                <div
+                                                    className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                                                        isHistorical
+                                                            ? 'bg-slate-200/80 text-slate-600'
+                                                            : 'bg-emerald-50 text-emerald-600'
+                                                    }`}
+                                                >
+                                                    {isHistorical ? <Eye size={19} aria-hidden="true" /> : <Trophy size={19} aria-hidden="true" />}
+                                                </div>
+                                                <div className="min-w-0 flex-1">
+                                                    <div className="flex flex-wrap items-center gap-1.5">
+                                                        <h2 className="font-black text-slate-900 text-sm sm:text-base leading-snug truncate">
+                                                            {sTitle}
+                                                        </h2>
+                                                        {showSeasonNumBadge && (
+                                                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200">
+                                                                S{sNum}
+                                                            </span>
+                                                        )}
+                                                        {s.seasonYear && (
+                                                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                                                IPL {s.seasonYear}
+                                                            </span>
+                                                        )}
+                                                    </div>
+
+                                                    <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                                                        <span className={`inline-flex items-center gap-1 text-[10px] sm:text-[11px] font-bold px-2 py-0.5 rounded-full border ${phaseMeta.lightBadgeClass}`}>
+                                                            {s.isLive && <Radio size={11} className="animate-pulse text-red-600" aria-hidden="true" />}
+                                                            {s.displayLabel || phaseMeta.label}
+                                                        </span>
+                                                        {isHistorical && (
+                                                            <span className="text-[10px] font-bold uppercase text-slate-600 bg-slate-200/70 px-2 py-0.5 rounded-full">
+                                                                Historical · Read-Only
+                                                            </span>
+                                                        )}
+                                                        {s.assignedTeamCode && (
+                                                            <span className="text-[10px] sm:text-[11px] font-bold text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
+                                                                Franchise: {s.assignedTeamCode}
+                                                            </span>
+                                                        )}
+                                                    </div>
+
+                                                    {(s.endedAt || s.announcements?.length > 0) && (
+                                                        <div className="flex flex-wrap gap-x-3 gap-y-1 mt-1.5 text-[11px] text-slate-500">
+                                                            {s.endedAt && (
+                                                                <span className="inline-flex items-center gap-1">
+                                                                    <Calendar size={11} aria-hidden="true" /> Ended {formatDisplayDate(s.endedAt)}
+                                                                </span>
+                                                            )}
+                                                            {s.announcements?.length > 0 && (
+                                                                <span className="inline-flex items-center gap-1 text-purple-700 font-semibold truncate max-w-full">
+                                                                    <Megaphone size={11} className="shrink-0" aria-hidden="true" />
+                                                                    <span className="truncate">{s.announcements[0].message}</span>
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            </div>
+
+                                            <div className="flex items-center justify-end gap-2 shrink-0">
+                                                {userRole === 'admin' && !s.isDefaultLegacy && !isHistorical && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={(e) => handleDeleteSeason(e, s._id)}
+                                                        className="p-2 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
+                                                        aria-label={`Delete ${sTitle}`}
+                                                        title="Delete Season"
+                                                    >
+                                                        <Trash2 size={16} aria-hidden="true" />
+                                                    </button>
+                                                )}
+                                                <span
+                                                    className={`px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1 transition-colors whitespace-nowrap ${
+                                                        isHistorical
+                                                            ? 'bg-slate-200/80 text-slate-800 group-hover:bg-slate-800 group-hover:text-white'
+                                                            : 'bg-emerald-50 text-emerald-800 group-hover:bg-emerald-600 group-hover:text-white'
+                                                    }`}
+                                                >
+                                                    {actionLabel}
+                                                    <ArrowRight size={13} aria-hidden="true" />
+                                                </span>
+                                            </div>
+                                        </div>
+                                    );
+                                })
+                            )}
+                        </div>
+                    ) : (
+                        /* STEP 1: PARENT TOURNAMENTS */
+                        <div className="space-y-3">
+                            {loading ? (
+                                <p className="text-center text-slate-500 py-8 text-sm font-semibold">Loading tournaments...</p>
+                            ) : parentTournaments.length === 0 ? (
+                                <div className="text-center py-8 px-4 rounded-2xl bg-slate-50 border border-dashed border-slate-200">
+                                    <p className="text-slate-800 font-bold text-sm mb-1">No Tournaments Available</p>
+                                    <p className="text-xs text-slate-500">Ask an administrator to create a tournament and open a season.</p>
+                                </div>
+                            ) : (
+                                parentTournaments.map(p => {
+                                    const latest = p.latestSeason;
+                                    const phaseMeta = latest
+                                        ? getSeasonPhaseMeta(latest.displayKey || latest.seasonPhase || 'NOT_STARTED')
+                                        : null;
+                                    const count = Number(p.seasonsCount || 0);
+
+                                    return (
+                                        <div
+                                            key={p._id}
+                                            role="button"
+                                            tabIndex={0}
+                                            onClick={() => navigate(`/tournaments/${p._id}/seasons`)}
+                                            onKeyDown={(e) => handleCardKeyDown(e, () => navigate(`/tournaments/${p._id}/seasons`))}
+                                            className="p-3.5 sm:p-4 bg-white border border-slate-200 rounded-2xl hover:border-emerald-500 hover:shadow-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/40 cursor-pointer transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3 group"
+                                        >
+                                            <div className="flex items-start gap-3 min-w-0">
+                                                <div className="w-10 h-10 rounded-xl bg-slate-900 text-emerald-400 flex items-center justify-center shrink-0">
+                                                    <Layers size={19} aria-hidden="true" />
+                                                </div>
+                                                <div className="min-w-0">
+                                                    <h2 className="font-black text-slate-900 text-sm sm:text-base leading-snug truncate">
+                                                        {p.name}
+                                                    </h2>
+                                                    {p.description && (
+                                                        <p className="text-xs text-slate-500 mt-0.5 line-clamp-1">{p.description}</p>
+                                                    )}
+                                                    <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                                                        <span className="text-[10px] sm:text-[11px] font-bold text-slate-700 bg-slate-100 px-2 py-0.5 rounded-full border border-slate-200">
+                                                            {count} Season{count === 1 ? '' : 's'}
+                                                        </span>
+                                                        {p.activeSeasonsCount > 0 && (
+                                                            <span className="text-[10px] sm:text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
+                                                                {p.activeSeasonsCount} Active
+                                                            </span>
+                                                        )}
+                                                        {p.hasJoinedSeason && (
+                                                            <span className="text-[10px] sm:text-[11px] font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded-full border border-blue-200">
+                                                                Joined
+                                                            </span>
+                                                        )}
+                                                        {latest && phaseMeta && (
+                                                            <span className={`inline-flex items-center gap-1 text-[10px] sm:text-[11px] font-bold px-2 py-0.5 rounded-full border ${phaseMeta.lightBadgeClass}`}>
+                                                                {latest.isLive && <Radio size={11} className="animate-pulse text-red-600" aria-hidden="true" />}
+                                                                Latest: S{latest.seasonNumber || 1}
+                                                                {latest.seasonYear ? ` (${latest.seasonYear})` : ''} · {latest.displayLabel || phaseMeta.label}
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                </div>
+                                            </div>
+
+                                            <span className="self-end sm:self-center shrink-0 px-3 py-1.5 rounded-xl bg-emerald-50 group-hover:bg-emerald-600 group-hover:text-white text-emerald-800 text-xs font-bold inline-flex items-center gap-1 transition-colors whitespace-nowrap">
+                                                View Seasons <ArrowRight size={13} aria-hidden="true" />
+                                            </span>
+                                        </div>
+                                    );
+                                })
+                            )}
+
+                            {userRole === 'admin' && (
+                                <button
+                                    type="button"
+                                    onClick={() => setShowCreateModal(true)}
+                                    className="w-full p-3.5 border-2 border-dashed border-slate-300 rounded-2xl hover:border-emerald-500 hover:bg-emerald-50/50 transition-all flex items-center justify-center gap-2 text-slate-600 hover:text-emerald-700 text-sm font-bold"
+                                >
+                                    <Plus size={18} aria-hidden="true" /> Create Parent Tournament
+                                </button>
+                            )}
+                        </div>
+                    )}
+                </div>
             </div>
 
             {showCreateModal && (
-                <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-                    <div className="bg-white rounded-3xl p-5 sm:p-8 max-w-md w-full max-h-[90dvh] overflow-y-auto shadow-2xl animate-in zoom-in-95">
-                        <h2 className="text-2xl font-black text-gray-900 mb-2">New IPL Parent Tournament</h2>
-                        <p className="text-gray-500 mb-6">Create an IPL competition container, then add Season 1, 2, 3+ inside it.</p>
+                <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+                    <div className="bg-white rounded-3xl p-5 sm:p-6 max-w-md w-full max-h-[90dvh] overflow-y-auto shadow-2xl">
+                        <h2 className="text-lg sm:text-xl font-black text-slate-900 mb-1">New Parent Tournament</h2>
+                        <p className="text-xs text-slate-500 mb-4">Create an IPL competition container, then add seasons inside it.</p>
 
-                        <form onSubmit={handleCreateParentTournament} className="space-y-4">
+                        <form onSubmit={handleCreateParentTournament} className="space-y-3.5">
                             <div>
-                                <label className="text-xs font-bold text-gray-500 uppercase ml-1">Tournament Name</label>
+                                <label htmlFor="new-parent-name" className="text-[11px] font-bold text-slate-600 uppercase ml-0.5 block mb-1">
+                                    Tournament Name
+                                </label>
                                 <input
+                                    id="new-parent-name"
                                     type="text"
                                     value={createName}
                                     onChange={(e) => setCreateName(e.target.value)}
-                                    className="w-full px-4 py-3 bg-gray-50 border border-gray-200 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none font-bold text-black"
+                                    className="w-full min-h-[42px] px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500/40 outline-none text-sm font-bold text-slate-900"
                                     placeholder="e.g. IPL Fantasy League"
                                     required
                                 />
                             </div>
                             <div>
-                                <label className="text-xs font-bold text-gray-500 uppercase ml-1">Description (Optional)</label>
+                                <label htmlFor="new-parent-desc" className="text-[11px] font-bold text-slate-600 uppercase ml-0.5 block mb-1">
+                                    Description (Optional)
+                                </label>
                                 <input
+                                    id="new-parent-desc"
                                     type="text"
                                     value={createDescription}
                                     onChange={(e) => setCreateDescription(e.target.value)}
-                                    className="w-full px-4 py-3 bg-gray-50 border border-gray-200 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none font-medium text-black"
+                                    className="w-full min-h-[42px] px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500/40 outline-none text-sm text-slate-900"
                                     placeholder="Competition overview"
                                 />
                             </div>
                             <div>
-                                <label className="text-xs font-bold text-gray-500 uppercase ml-1">Default Team Selection Mode</label>
+                                <label htmlFor="new-parent-mode" className="text-[11px] font-bold text-slate-600 uppercase ml-0.5 block mb-1">
+                                    Default Team Selection Mode
+                                </label>
                                 <select
+                                    id="new-parent-mode"
                                     value={createMode}
                                     onChange={(e) => setCreateMode(e.target.value)}
-                                    className="w-full px-4 py-3 bg-gray-50 border border-gray-200 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none font-bold text-black"
+                                    className="w-full min-h-[42px] px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500/40 outline-none text-sm font-bold text-slate-900"
                                 >
                                     <option value="USER_CHOICE">User Choice (Classic)</option>
                                     <option value="ADMIN_ASSIGN">Admin Assignment (Locked)</option>
                                 </select>
                             </div>
 
-                            {error && <div className="p-3 bg-red-50 text-red-600 font-bold text-sm rounded-lg">{error}</div>}
+                            {error && <div className="p-2.5 bg-red-50 text-red-700 font-semibold text-xs rounded-xl">{error}</div>}
 
-                            <div className="flex gap-3 pt-2">
+                            <div className="flex gap-2.5 pt-1">
                                 <button
                                     type="button"
                                     onClick={() => setShowCreateModal(false)}
-                                    className="flex-1 py-3 text-gray-500 font-bold hover:bg-gray-50 rounded-xl transition"
+                                    className="flex-1 py-2.5 text-slate-600 text-sm font-bold hover:bg-slate-100 rounded-xl transition"
                                 >
                                     Cancel
                                 </button>
                                 <button
                                     type="submit"
                                     disabled={creating}
-                                    className="flex-1 py-3 bg-blue-600 text-white font-bold rounded-xl hover:bg-blue-700 transition disabled:bg-gray-400"
+                                    className="flex-1 py-2.5 bg-emerald-600 text-white text-sm font-bold rounded-xl hover:bg-emerald-700 transition disabled:bg-slate-300"
                                 >
                                     {creating ? 'Creating...' : 'Create Tournament'}
                                 </button>

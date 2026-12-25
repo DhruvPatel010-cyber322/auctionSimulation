@@ -1,87 +1,112 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate, useParams, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { Shield, ArrowRight, Trophy, User, Check, X as XIcon, Edit2, Eye, Lock } from 'lucide-react';
+import {
+    Shield,
+    ArrowRight,
+    ArrowLeft,
+    Check,
+    X as XIcon,
+    Edit2,
+    Eye,
+    Lock,
+    RefreshCw,
+    Clock,
+    Trophy
+} from 'lucide-react';
 import TeamSelector from '../components/TeamSelector';
+import ArenaBrandMark from '../components/ArenaBrandMark';
 import SeasonEndedModal from '../components/SeasonEndedModal';
 import { getSeasonEntryStatus, enterHistoricalSeason } from '../services/api';
+import { getTeamLogo } from '../utils/teamLogos';
 import { PageErrorState } from '../components/FormFeedback';
 import { extractApiError } from '../utils/errorHandling';
 import notify from '../utils/notify';
-
 import { API_BASE_URL as API_URL } from '../config';
 
+function resolvePhasePrimaryAction(seasonPhase, isReadOnly) {
+    if (isReadOnly || seasonPhase === 'SEASON_ENDED') {
+        return { label: 'View Historical Board', route: '/points-table' };
+    }
+    if (seasonPhase === 'RETENTION_STARTED') {
+        return { label: 'Open Retention Center', route: '/retention' };
+    }
+    if (seasonPhase === 'AUCTION_STARTED') {
+        return { label: 'Enter Live Auction', route: '/auction' };
+    }
+    if (seasonPhase === 'TOURNAMENT_IN_PROGRESS' || seasonPhase === 'TOURNAMENT_UPCOMING') {
+        return { label: 'Open Points Table', route: '/points-table' };
+    }
+    return { label: 'Enter Franchise Dashboard', route: '/dashboard' };
+}
 
 const TournamentTeamSelector = () => {
     const { id: tournamentId } = useParams();
     const navigate = useNavigate();
     const { refreshUser } = useAuth();
     const bottomRef = React.useRef(null);
+
     const [teams, setTeams] = useState([]);
     const [initialLoading, setInitialLoading] = useState(true);
     const [selectedTeam, setSelectedTeam] = useState(null);
     const [loading, setLoading] = useState(false);
+    const [refreshing, setRefreshing] = useState(false);
     const [error, setError] = useState('');
     const [entryStatus, setEntryStatus] = useState(null);
     const [endedPopupOpen, setEndedPopupOpen] = useState(false);
 
-    // New State for Selection Mode
+    const [seasonMeta, setSeasonMeta] = useState({
+        seasonName: null,
+        seasonNumber: null,
+        parentTournamentName: null
+    });
     const [selectionMode, setSelectionMode] = useState('USER_CHOICE');
     const [assignmentPending, setAssignmentPending] = useState(false);
     const [myAssignedTeam, setMyAssignedTeam] = useState(null);
 
-    // Admin State
     const [isAdmin, setIsAdmin] = useState(false);
     const [joinedUsers, setJoinedUsers] = useState([]);
     const [assignLoading, setAssignLoading] = useState(false);
-    const [adminSelectingForUser, setAdminSelectingForUser] = useState(null); // userId being assigned
+    const [adminSelectingForUser, setAdminSelectingForUser] = useState(null);
 
-    // Polling for assignment updates (if waiting) or Admin updates
-    useEffect(() => {
-        let interval;
-        if (assignmentPending || (isAdmin && selectionMode === 'ADMIN_ASSIGN')) {
-            interval = setInterval(() => {
-                // Silent fetch to refresh data
-                const fetchUpdate = async () => {
-                    const firebaseToken = localStorage.getItem('token');
-                    try {
-                        const res = await fetch(`${API_URL}/api/v2/auth/seasons/${tournamentId}/teams`, {
-                            headers: { 'Authorization': `Bearer ${firebaseToken}` }
-                        });
-                        if (res.ok) {
-                            const data = await res.json();
+    const applyTeamsPayload = useCallback((data) => {
+        const list = Array.isArray(data?.teams) ? data.teams : [];
+        setTeams(list);
+        setSelectionMode(data.selectionMode || 'USER_CHOICE');
+        setIsAdmin(Boolean(data.isAdmin));
+        setJoinedUsers(data.joinedUsers || []);
+        setSeasonMeta({
+            seasonName: data.seasonName || (data.seasonNumber ? `Season ${data.seasonNumber}` : null),
+            seasonNumber: data.seasonNumber ?? null,
+            parentTournamentName: data.parentTournamentName || null
+        });
 
-                            // Check if I got assigned
-                            if (data.startDashboard && data.myTeamCode && assignmentPending) {
-                                setMyAssignedTeam(data.teams.find(t => t.id.toLowerCase() === data.myTeamCode.toLowerCase()));
-                                setAssignmentPending(false);
-                            }
-
-                            // Update Admin List
-                            if (data.isAdmin) {
-                                setJoinedUsers(data.joinedUsers || []);
-                                setTeams(data.teams); // Updates taken status
-                            }
-                        }
-                    } catch (e) { /* ignore silent failure */ }
-                };
-                fetchUpdate();
-            }, 3000);
+        if (data.myTeamCode) {
+            const matched = list.find(
+                (t) => String(t.code || t.id || '').toUpperCase() === String(data.myTeamCode).toUpperCase()
+            );
+            setMyAssignedTeam(matched || null);
+            setAssignmentPending(false);
+        } else {
+            setMyAssignedTeam(null);
+            setAssignmentPending(data.selectionMode === 'ADMIN_ASSIGN' && !data.isAdmin);
         }
-        return () => clearInterval(interval);
-    }, [assignmentPending, isAdmin, selectionMode, tournamentId]);
+    }, []);
 
-    const fetchTeams = React.useCallback(async () => {
+    const fetchTeams = useCallback(async ({ silent = false } = {}) => {
         const firebaseToken = localStorage.getItem('token');
         if (!firebaseToken) {
             navigate('/email-login');
             return;
         }
 
-        setInitialLoading(true);
-        setError('');
+        if (silent) setRefreshing(true);
+        else {
+            setInitialLoading(true);
+            setError('');
+        }
+
         try {
-            // Fetch teams specific to this season with "isTaken" status
             const res = await fetch(`${API_URL}/api/v2/auth/seasons/${tournamentId}/teams`, {
                 headers: { 'Authorization': `Bearer ${firebaseToken}` }
             });
@@ -94,55 +119,71 @@ const TournamentTeamSelector = () => {
                 throw new Error('Invalid team list response from server');
             }
 
-            if (data.startDashboard && data.myTeamCode) {
-                // Auto-redirect if they already have a team and it's their turn (or just auto-login)
-                setMyAssignedTeam(data.teams.find(t => t.id.toLowerCase() === data.myTeamCode.toLowerCase()));
-            }
+            applyTeamsPayload(data);
 
-            setTeams(data.teams);
-            setSelectionMode(data.selectionMode || 'USER_CHOICE');
-            setIsAdmin(!!data.isAdmin);
-            setJoinedUsers(data.joinedUsers || []);
-
-            // If Admin Assign mode and I don't have a team, show pending
-            if (data.selectionMode === 'ADMIN_ASSIGN' && !data.myTeamCode && !data.isAdmin) {
-                setAssignmentPending(true);
-            }
-
-            // Check season lifecycle / first-time Season Ended popup state
-            try {
-                const statusRes = await getSeasonEntryStatus(tournamentId);
-                setEntryStatus(statusRes);
-                if (statusRes?.shouldShowEndedPopup) {
-                    setEndedPopupOpen(true);
-                }
-            } catch (statusErr) {
-                if (statusErr.response?.status === 403) {
-                    setError(statusErr.response?.data?.message || 'Not authorized for this tournament.');
+            if (!silent) {
+                try {
+                    const statusRes = await getSeasonEntryStatus(tournamentId);
+                    setEntryStatus(statusRes);
+                    if (statusRes?.shouldShowEndedPopup) {
+                        setEndedPopupOpen(true);
+                    }
+                } catch (statusErr) {
+                    if (statusErr.response?.status === 403) {
+                        setError(statusErr.response?.data?.message || 'Not authorized for this tournament.');
+                    }
                 }
             }
         } catch (err) {
-            console.error(err);
-            setError(extractApiError(err, 'Failed to load team availability').message);
+            if (!silent) {
+                console.error(err);
+                setError(extractApiError(err, 'Failed to load team availability').message);
+            }
         } finally {
-            setInitialLoading(false);
+            if (silent) setRefreshing(false);
+            else setInitialLoading(false);
         }
-    }, [tournamentId, navigate]);
+    }, [tournamentId, navigate, applyTeamsPayload]);
 
     useEffect(() => {
-        fetchTeams();
+        fetchTeams({ silent: false });
     }, [fetchTeams]);
 
-    // Standard User Selection
-    const handleTeamSelect = async (manualTeamId = null, isAuto = false) => {
-        let teamIdToUse = selectedTeam?.id;
-        if (typeof manualTeamId === 'string') {
-            teamIdToUse = manualTeamId;
-        }
+    // Poll cleanly for assignment updates (waiting state or admin assignment mode)
+    useEffect(() => {
+        if (!assignmentPending && !(isAdmin && selectionMode === 'ADMIN_ASSIGN')) return;
+        const interval = setInterval(() => {
+            if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+                fetchTeams({ silent: true });
+            }
+        }, 3000);
+        return () => clearInterval(interval);
+    }, [assignmentPending, isAdmin, selectionMode, fetchTeams]);
 
+    const enterHistoricalBoard = async () => {
+        setLoading(true);
+        try {
+            const histRes = await enterHistoricalSeason(tournamentId);
+            if (histRes?.token && histRes?.team) {
+                localStorage.setItem('token', histRes.token);
+                localStorage.setItem('user', JSON.stringify(histRes.team));
+                refreshUser?.();
+                window.location.href = '/points-table';
+            } else {
+                notify.error(histRes?.message || 'Unable to enter historical board.');
+                setLoading(false);
+            }
+        } catch (histErr) {
+            notify.error(extractApiError(histErr, 'Unable to open historical board.').message);
+            setLoading(false);
+        }
+    };
+
+    const handleTeamSelect = async (manualTeamId = null, targetRoute = '/points-table') => {
+        const teamIdToUse = typeof manualTeamId === 'string' ? manualTeamId : selectedTeam?.id;
         if (!teamIdToUse) return;
 
-        if (!isAuto) setLoading(true);
+        setLoading(true);
         setError('');
 
         const firebaseToken = localStorage.getItem('token');
@@ -165,19 +206,19 @@ const TournamentTeamSelector = () => {
             if (res.ok) {
                 localStorage.setItem('token', data.token);
                 localStorage.setItem('user', JSON.stringify(data.team));
-                window.location.href = '/points-table';
+                refreshUser?.();
+                window.location.href = targetRoute;
             } else {
                 setError(data.message || 'Team Selection Failed');
                 setLoading(false);
             }
         } catch (err) {
             console.error(err);
-            setError(err.message || 'Network Error - Backend likely unreachable');
+            setError(err.message || 'Network error while entering season.');
             setLoading(false);
         }
     };
 
-    // Spectator Mode
     const handleWatchAuction = async () => {
         setLoading(true);
         setError('');
@@ -197,18 +238,18 @@ const TournamentTeamSelector = () => {
             if (res.ok) {
                 localStorage.setItem('token', data.token);
                 localStorage.setItem('user', JSON.stringify(data.team));
+                refreshUser?.();
                 window.location.href = '/points-table';
             } else {
                 setError(data.message || 'Failed to enter watch mode');
                 setLoading(false);
             }
-        } catch (err) {
-            setError('Network Error');
+        } catch {
+            setError('Network error while entering spectator mode.');
             setLoading(false);
         }
     };
 
-    // Admin Direct Proceed
     const handleAdminProceed = async () => {
         setLoading(true);
         setError('');
@@ -228,22 +269,23 @@ const TournamentTeamSelector = () => {
             if (res.ok) {
                 localStorage.setItem('token', data.token);
                 localStorage.setItem('user', JSON.stringify(data.user));
+                refreshUser?.();
                 window.location.href = '/admin';
             } else {
                 setError(data.message || 'Failed to authenticate as admin');
                 setLoading(false);
             }
-        } catch (err) {
-            setError('Network Error');
+        } catch {
+            setError('Network error while authenticating.');
             setLoading(false);
         }
     };
 
-    // Admin Action: confirm Assign Team
     const confirmAdminAssign = async () => {
         if (!adminSelectingForUser || !selectedTeam) return;
 
         setAssignLoading(true);
+        setError('');
         const firebaseToken = localStorage.getItem('token');
         try {
             const res = await fetch(`${API_URL}/api/v2/auth/seasons/${tournamentId}/assign-team`, {
@@ -256,23 +298,23 @@ const TournamentTeamSelector = () => {
             });
 
             if (res.ok) {
-                // Optimistic Update
+                const chosenCode = String(selectedTeam.code || selectedTeam.id).toUpperCase();
                 setJoinedUsers(prev => prev.map(u =>
-                    u.userId === adminSelectingForUser ? { ...u, teamCode: selectedTeam.id.toUpperCase() } : u
+                    u.userId === adminSelectingForUser ? { ...u, teamCode: chosenCode } : u
                 ));
-                setTeams(prev => prev.map(t => {
-                    if (t.id === selectedTeam.id) return { ...t, isTaken: true };
-                    return t;
-                }));
-                // Reset
+                setTeams(prev => prev.map(t => ({
+                    ...t,
+                    isTaken: String(t.code || t.id).toUpperCase() === chosenCode ? true : t.isTaken
+                })));
                 setAdminSelectingForUser(null);
                 setSelectedTeam(null);
+                notify.success('Franchise assigned.');
             } else {
-                setError('Failed to assign team');
+                const errData = await res.json().catch(() => null);
+                setError(errData?.message || 'Failed to assign team');
             }
-        } catch (err) {
-            console.error(err);
-            setError('Network error');
+        } catch {
+            setError('Network error while assigning team.');
         } finally {
             setAssignLoading(false);
         }
@@ -282,7 +324,6 @@ const TournamentTeamSelector = () => {
         setAdminSelectingForUser(userId);
         setSelectedTeam(null);
         setError('');
-        // Scroll to team selector
         setTimeout(() => {
             bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
         }, 100);
@@ -293,331 +334,408 @@ const TournamentTeamSelector = () => {
         setSelectedTeam(null);
     };
 
+    const isReadOnly = Boolean(entryStatus?.isReadOnly);
+    const seasonYear = entryStatus?.tournament?.seasonYear || null;
+    const seasonPhase = entryStatus?.tournament?.seasonPhase || 'NOT_STARTED';
+    const backUrl = entryStatus?.parentTournament?._id
+        ? `/tournaments/${entryStatus.parentTournament._id}/seasons`
+        : '/tournaments';
+    const backLabel = entryStatus?.parentTournament?.name || seasonMeta.parentTournamentName || 'Seasons';
+    const selectedSeasonDisplay = seasonMeta.seasonName || entryStatus?.tournament?.seasonName || 'Selected Season';
+    const primaryAction = resolvePhasePrimaryAction(seasonPhase, isReadOnly);
+
+    const isAssignedUserView = Boolean(myAssignedTeam && !isAdmin);
+    const isWaitingUserView = Boolean(assignmentPending && !isAdmin && !myAssignedTeam);
+    const isSelectionGridView = Boolean(!isWaitingUserView && !isAssignedUserView && (!isReadOnly || isAdmin));
+
     return (
-        <div className="min-h-screen bg-gray-900 flex flex-col items-center justify-center relative overflow-hidden text-white font-sans pb-20">
-            {/* Background Ambience */}
-            <div className="absolute top-0 left-0 w-full h-full pointer-events-none">
-                <div className="absolute top-[-20%] left-[20%] w-[600px] h-[600px] bg-blue-600/20 blur-[150px] rounded-full"></div>
-                <div className="absolute bottom-[-20%] right-[20%] w-[600px] h-[600px] bg-purple-600/20 blur-[150px] rounded-full"></div>
-            </div>
-
-            <div className="z-10 w-full max-w-7xl px-4 flex flex-col items-center pt-10">
-
-                {/* Header */}
-                <div className="text-center mb-8 relative">
-                    {myAssignedTeam && (
-                        <Link
-                            to="/points-table"
-                            className="absolute top-0 right-0 hidden md:flex items-center gap-2 px-6 py-2 bg-green-600 hover:bg-green-500 text-white font-bold rounded-full shadow-lg shadow-green-600/20 transition-all animate-in fade-in"
-                        >
-                            Go to Points Table <ArrowRight size={18} />
-                        </Link>
-                    )}
-                    <div className="inline-flex items-center justify-center w-16 h-16 rounded-full bg-gradient-to-br from-blue-400 to-indigo-600 mb-6 shadow-2xl shadow-blue-500/30">
-                        <Trophy className="text-white" size={32} />
-                    </div>
-                    <h1 className="text-4xl md:text-5xl font-extrabold tracking-tight mb-4">
-                        Select Your <span className="text-transparent bg-clip-text bg-gradient-to-r from-blue-400 to-purple-500">Franchise</span>
-                    </h1>
-                    <p className="text-gray-400 text-lg max-w-md mx-auto">
-                        {adminSelectingForUser
-                            ? "Select a team below to assign to user."
-                            : "Choose the team you will lead in this tournament."}
-                    </p>
-
-                    {/* Mobile Dashboard Button */}
-                    {myAssignedTeam && (
-                        <div className="md:hidden mt-4">
-                            <Link
-                                to="/points-table"
-                                className="inline-flex items-center gap-2 px-6 py-3 bg-green-600 hover:bg-green-500 text-white font-bold rounded-full shadow-lg shadow-green-600/20 transition-all"
-                            >
-                                Go to Points Table <ArrowRight size={18} />
-                            </Link>
-                        </div>
-                    )}
+        <div
+            className="min-h-[100dvh] bg-slate-50 flex flex-col items-center px-3.5 sm:px-6 py-4 sm:py-8 pb-28"
+            style={{
+                paddingTop: 'max(1rem, env(safe-area-inset-top))',
+                paddingBottom: selectedTeam || adminSelectingForUser ? '7rem' : 'max(2rem, env(safe-area-inset-bottom))'
+            }}
+        >
+            <div className="w-full max-w-5xl space-y-4">
+                {/* Branded Top Bar (zero overlapping absolute links) */}
+                <div className="flex items-center justify-between gap-3">
+                    <ArenaBrandMark size="sm" theme="light" />
+                    <Link
+                        to={backUrl}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-600 hover:text-slate-900 hover:border-slate-300 text-xs font-bold shadow-sm transition-colors"
+                    >
+                        <ArrowLeft size={14} aria-hidden="true" />
+                        <span className="truncate max-w-[140px] sm:max-w-none">{backLabel}</span>
+                    </Link>
                 </div>
 
-                {/* Global Error Display */}
                 {error && (
                     <PageErrorState
-                        className="w-full max-w-2xl mb-8"
                         title="Could not load season teams"
                         message={error}
-                        onRetry={fetchTeams}
+                        onRetry={() => fetchTeams({ silent: false })}
                         retrying={initialLoading}
                     />
                 )}
 
-                {/* --- READ-ONLY BANNER FOR ENDED TOURNAMENTS --- */}
-                {entryStatus?.isReadOnly && (
-                    <div className="w-full max-w-3xl mb-6 p-4 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex flex-col sm:flex-row items-center justify-between gap-4">
-                        <div className="flex items-center gap-3 text-amber-200">
-                            <Lock size={20} className="shrink-0" />
-                            <div className="text-left">
-                                <p className="font-bold text-sm">Season Ended — Read-Only Historical Mode</p>
-                                <p className="text-xs text-amber-300/80">
-                                    Team assignments are permanently locked. You can inspect historical squads, auction sales, and leaderboards.
+                {/* Historical Read-Only Season Banner */}
+                {isReadOnly && (
+                    <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="flex items-start gap-2.5 text-amber-900">
+                            <Lock size={18} className="shrink-0 mt-0.5 text-amber-700" aria-hidden="true" />
+                            <div>
+                                <p className="font-bold text-sm">Historical Season · Read-Only</p>
+                                <p className="text-xs text-amber-800 mt-0.5">
+                                    Assignments are locked. You can review final squads, auctions, and leaderboards.
                                 </p>
                             </div>
                         </div>
                         <button
                             type="button"
-                            onClick={async () => {
-                                try {
-                                    const histRes = await enterHistoricalSeason(tournamentId);
-                                    if (histRes?.token && histRes?.team) {
-                                        localStorage.setItem('token', histRes.token);
-                                        localStorage.setItem('user', JSON.stringify(histRes.team));
-                                        refreshUser?.();
-                                        window.location.href = '/points-table';
-                                    } else {
-                                        notify.error(histRes?.message || 'Unable to enter historical board.');
-                                    }
-                                } catch (histErr) {
-                                    notify.error(extractApiError(histErr, 'Unable to open historical board.').message);
-                                }
-                            }}
-                            className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-black font-bold text-xs flex items-center gap-1.5 shrink-0"
+                            onClick={enterHistoricalBoard}
+                            disabled={loading}
+                            className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs inline-flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-50"
                         >
-                            <Eye size={14} /> View Historical Board
+                            <Eye size={14} aria-hidden="true" />
+                            View Historical Board
                         </button>
                     </div>
                 )}
 
-                {/* --- SELECTION MODE LOGIC --- */}
-
-                {/* CASE 1: WAITING FOR ADMIN ASSIGNMENT */}
-                {assignmentPending && !isAdmin && (
-                    <div className="text-center py-20 animate-pulse">
-                        <Shield className="w-24 h-24 text-gray-700 mx-auto mb-6" />
-                        <h2 className="text-3xl font-bold text-gray-500 mb-2">Waiting for Team Assignment</h2>
-                        <p className="text-gray-600">The Tournament Admin will assign your team shortly.</p>
+                {initialLoading ? (
+                    <div className="bg-white rounded-3xl border border-slate-200 p-10 text-center">
+                        <div className="w-8 h-8 border-4 border-emerald-600 border-t-transparent rounded-full animate-spin mx-auto mb-3" />
+                        <p className="text-sm font-semibold text-slate-500">Loading season lobby...</p>
                     </div>
-                )}
-
-                {/* CASE 2: ASSIGNED TEAM (You got assigned) */}
-                {myAssignedTeam && selectionMode === 'ADMIN_ASSIGN' && !isAdmin && (
-                    <div className="flex flex-col items-center justify-center animate-in zoom-in-50 duration-500">
-                        <div className="w-64 h-64 relative mb-8">
-                            {myAssignedTeam.logo ? (
-                                <img src={myAssignedTeam.logo} alt={myAssignedTeam.name} className="w-full h-full object-contain drop-shadow-2xl" />
-                            ) : (
-                                <div className="w-full h-full bg-blue-600 rounded-full flex items-center justify-center text-6xl font-black">
-                                    {myAssignedTeam.id}
+                ) : (
+                    <>
+                        {/* CASE A: ASSIGNED FRANCHISE */}
+                        {isAssignedUserView && (
+                            <div className="bg-white rounded-3xl border border-slate-200 shadow-sm p-5 sm:p-8 max-w-lg mx-auto w-full text-center space-y-5">
+                                <div>
+                                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold uppercase tracking-wider mb-2">
+                                        Your Franchise
+                                    </span>
+                                    <p className="text-xs text-slate-500 font-medium">
+                                        {selectedSeasonDisplay}
+                                        {seasonYear ? ` · IPL ${seasonYear}` : ''}
+                                    </p>
                                 </div>
-                            )}
-                        </div>
-                        <h2 className="text-4xl font-bold mb-2">You are leading</h2>
-                        <h1 className="text-5xl font-black text-transparent bg-clip-text bg-gradient-to-r from-blue-400 to-purple-500 mb-8">
-                            {myAssignedTeam.name}
-                        </h1>
-                        <button
-                            onClick={() => handleTeamSelect(myAssignedTeam.id)}
-                            className="px-10 py-4 bg-white text-black font-bold text-xl rounded-full hover:scale-105 transition-transform shadow-xl shadow-white/10"
-                        >
-                            Enter Tournament Board
-                        </button>
-                    </div>
-                )}
 
+                                <div className="w-20 h-20 sm:w-24 sm:h-24 mx-auto rounded-2xl bg-slate-50 border border-slate-200 p-2 flex items-center justify-center shadow-sm">
+                                    {getTeamLogo(myAssignedTeam.code || myAssignedTeam.id, myAssignedTeam.logo) ? (
+                                        <img
+                                            src={getTeamLogo(myAssignedTeam.code || myAssignedTeam.id, myAssignedTeam.logo)}
+                                            alt={myAssignedTeam.name}
+                                            className="w-full h-full object-contain"
+                                        />
+                                    ) : (
+                                        <span className="text-2xl font-black text-slate-700">{myAssignedTeam.code || myAssignedTeam.id}</span>
+                                    )}
+                                </div>
 
-                {/* CASE 3: STANDARD SELECTION (User Choice OR Admin View) */}
-                {/* Admin Panel */}
-                {isAdmin && (
-                    <div className="w-full max-w-5xl mb-8 p-6 bg-slate-800/80 backdrop-blur rounded-2xl border border-slate-700">
-                        <h3 className="text-xl font-bold text-white mb-6 flex items-center gap-2">
-                            <Shield className="text-red-500" /> Admin Assignment Panel
-                        </h3>
-                        {joinedUsers.length === 0 ? (
-                            <p className="text-gray-400">No users joined yet.</p>
-                        ) : (
-                            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                                {joinedUsers.map(user => {
-                                    const isBeingEdited = adminSelectingForUser === user.userId;
-                                    return (
-                                        <div
-                                            key={user.userId}
-                                            className={`
-                                                relative p-4 rounded-xl flex items-center justify-between border transition-all
-                                                ${isBeingEdited
-                                                    ? 'bg-amber-900/30 border-amber-500 shadow-lg shadow-amber-500/20'
-                                                    : 'bg-slate-900 border-slate-800 hover:border-slate-600'
+                                <div>
+                                    <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
+                                        {myAssignedTeam.name}
+                                    </h1>
+                                    <p className="text-xs font-bold text-slate-400 uppercase tracking-wider mt-0.5">
+                                        {myAssignedTeam.code || myAssignedTeam.id}
+                                    </p>
+                                </div>
+
+                                <div className="space-y-2.5 pt-1">
+                                    <button
+                                        type="button"
+                                        disabled={loading}
+                                        onClick={() =>
+                                            isReadOnly
+                                                ? enterHistoricalBoard()
+                                                : handleTeamSelect(myAssignedTeam.id, primaryAction.route)
+                                        }
+                                        className="w-full min-h-[46px] px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm rounded-xl shadow-sm flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
+                                    >
+                                        <span>{loading ? 'Entering...' : primaryAction.label}</span>
+                                        {!loading && <ArrowRight size={16} aria-hidden="true" />}
+                                    </button>
+
+                                    <div className="grid grid-cols-2 gap-2">
+                                        {primaryAction.route !== '/points-table' && (
+                                            <button
+                                                type="button"
+                                                disabled={loading}
+                                                onClick={() =>
+                                                    isReadOnly
+                                                        ? enterHistoricalBoard()
+                                                        : handleTeamSelect(myAssignedTeam.id, '/points-table')
                                                 }
-                                            `}
+                                                className="min-h-[40px] px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs rounded-xl transition-colors"
+                                            >
+                                                Points Table
+                                            </button>
+                                        )}
+                                        <button
+                                            type="button"
+                                            disabled={loading}
+                                            onClick={() =>
+                                                isReadOnly
+                                                    ? enterHistoricalBoard()
+                                                    : handleTeamSelect(myAssignedTeam.id, '/teams')
+                                            }
+                                            className={`min-h-[40px] px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs rounded-xl transition-colors ${
+                                                primaryAction.route === '/points-table' ? 'col-span-2' : ''
+                                            }`}
                                         >
-                                            <div className="flex items-center gap-3">
-                                                <div className="w-10 h-10 rounded-full bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center font-bold text-sm">
-                                                    {user.username.substring(0, 2).toUpperCase()}
-                                                </div>
-                                                <div>
-                                                    <p className="font-bold text-sm text-white">{user.username}</p>
-                                                    <p className={`text-[10px] font-bold uppercase tracking-wider ${user.teamCode ? 'text-green-400' : 'text-gray-500'}`}>
-                                                        {user.teamCode ? user.teamCode : 'Unassigned'}
-                                                    </p>
-                                                </div>
-                                            </div>
+                                            View Squads
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+                        )}
 
-                                            {/* Action Button */}
-                                            {!isBeingEdited ? (
-                                                <button
-                                                    onClick={() => startAdminSelection(user.userId)}
-                                                    className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-gray-400 hover:text-white transition-colors"
-                                                    title="Assign Team"
+                        {/* CASE B: WAITING FOR ADMIN ASSIGNMENT */}
+                        {isWaitingUserView && (
+                            <div className="bg-white rounded-3xl border border-slate-200 shadow-sm p-6 sm:p-8 max-w-md mx-auto w-full text-center space-y-4">
+                                <div className="w-14 h-14 mx-auto rounded-2xl bg-amber-50 border border-amber-200 text-amber-600 flex items-center justify-center">
+                                    <Clock size={26} aria-hidden="true" />
+                                </div>
+                                <div>
+                                    <h1 className="text-xl font-black text-slate-900">Waiting for Team Assignment</h1>
+                                    <p className="text-xs sm:text-sm text-slate-600 mt-1.5 leading-relaxed">
+                                        You&apos;ve joined <strong>{selectedSeasonDisplay}</strong>. The tournament administrator must assign your franchise before you can bid or manage a squad.
+                                    </p>
+                                </div>
+
+                                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-100 text-slate-600 text-[11px] font-semibold">
+                                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                                    Auto-checking assignment status
+                                </div>
+
+                                <div className="space-y-2 pt-2">
+                                    <button
+                                        type="button"
+                                        onClick={() => fetchTeams({ silent: true })}
+                                        disabled={refreshing}
+                                        className="w-full min-h-[44px] px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs sm:text-sm rounded-xl inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
+                                    >
+                                        <RefreshCw size={15} className={refreshing ? 'animate-spin' : ''} aria-hidden="true" />
+                                        {refreshing ? 'Checking...' : 'Check Assignment Now'}
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={handleWatchAuction}
+                                        disabled={loading}
+                                        className="w-full min-h-[42px] px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs sm:text-sm rounded-xl inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
+                                    >
+                                        <Eye size={15} aria-hidden="true" />
+                                        {loading ? 'Opening...' : 'Watch as Spectator'}
+                                    </button>
+                                </div>
+                            </div>
+                        )}
+
+                        {/* ADMIN ASSIGNMENT PANEL */}
+                        {isAdmin && (
+                            <div className="bg-white rounded-2xl sm:rounded-3xl border border-slate-200 shadow-sm p-4 sm:p-6 space-y-4">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div>
+                                        <h1 className="text-lg sm:text-xl font-black text-slate-900 flex items-center gap-2">
+                                            <Shield size={18} className="text-emerald-600" aria-hidden="true" />
+                                            Admin Assignment Panel
+                                        </h1>
+                                        <p className="text-xs text-slate-500">
+                                            {selectedSeasonDisplay}
+                                            {seasonYear ? ` · IPL ${seasonYear}` : ''}
+                                        </p>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={handleAdminProceed}
+                                        disabled={loading}
+                                        className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-xl inline-flex items-center gap-1.5 shrink-0"
+                                    >
+                                        Admin Dashboard <ArrowRight size={14} aria-hidden="true" />
+                                    </button>
+                                </div>
+
+                                {joinedUsers.length === 0 ? (
+                                    <p className="text-xs text-slate-500 py-3">No participants have joined this season yet.</p>
+                                ) : (
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                                        {joinedUsers.map(u => {
+                                            const isBeingEdited = adminSelectingForUser === u.userId;
+                                            const displayLabel = u.username || u.name || 'User';
+                                            return (
+                                                <div
+                                                    key={u.userId}
+                                                    className={`p-3 rounded-xl flex items-center justify-between gap-2 border transition-all ${
+                                                        isBeingEdited
+                                                            ? 'bg-amber-50 border-amber-400 ring-1 ring-amber-400'
+                                                            : 'bg-slate-50 border-slate-200'
+                                                    }`}
                                                 >
-                                                    <Edit2 size={16} />
-                                                </button>
-                                            ) : (
-                                                <div className="px-3 py-1 bg-amber-500/20 text-amber-500 text-xs font-bold rounded-full animate-pulse">
-                                                    Selecting...
+                                                    <div className="flex items-center gap-2.5 min-w-0">
+                                                        <div className="w-8 h-8 rounded-lg bg-slate-900 text-emerald-400 flex items-center justify-center font-black text-xs shrink-0">
+                                                            {displayLabel.substring(0, 2).toUpperCase()}
+                                                        </div>
+                                                        <div className="min-w-0">
+                                                            <p className="font-bold text-xs text-slate-900 truncate">{displayLabel}</p>
+                                                            <p className={`text-[10px] font-bold uppercase ${u.teamCode ? 'text-emerald-700' : 'text-slate-400'}`}>
+                                                                {u.teamCode || 'Unassigned'}
+                                                            </p>
+                                                        </div>
+                                                    </div>
+
+                                                    {!isBeingEdited ? (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => startAdminSelection(u.userId)}
+                                                            className="p-2 rounded-lg bg-white border border-slate-200 text-slate-600 hover:text-slate-900 hover:border-slate-300"
+                                                            title={`Assign franchise to ${displayLabel}`}
+                                                            aria-label={`Assign franchise to ${displayLabel}`}
+                                                        >
+                                                            <Edit2 size={14} aria-hidden="true" />
+                                                        </button>
+                                                    ) : (
+                                                        <span className="px-2 py-0.5 bg-amber-100 text-amber-800 text-[10px] font-bold rounded-full shrink-0">
+                                                            Selecting
+                                                        </span>
+                                                    )}
                                                 </div>
-                                            )}
-                                        </div>
-                                    );
-                                })}
-                            </div>
-                        )}
-                    </div>
-                )}
-
-                {/* Team Selector Grid */}
-                {(!assignmentPending && (!myAssignedTeam || selectionMode === 'USER_CHOICE' || isAdmin)) && (
-                    <div className={`w-full mb-8 transition-opacity ${adminSelectingForUser ? 'opacity-100' : isAdmin ? 'opacity-50 hover:opacity-100' : 'opacity-100'}`}>
-                        {/* If Admin is selecting, show header */}
-                        {adminSelectingForUser && (
-                            <div className="text-center mb-4">
-                                <span className="px-4 py-2 rounded-full bg-amber-500/20 text-amber-400 font-bold text-sm border border-amber-500/30">
-                                    Step 2: Select a Team from below
-                                </span>
+                                            );
+                                        })}
+                                    </div>
+                                )}
                             </div>
                         )}
 
-                        <TeamSelector
-                            teams={teams}
-                            selectedTeam={selectedTeam}
-                            onSelect={(team) => {
-                                // If admin, only allow selecting available teams (or current team?) 
-                                // Assuming re-assign allowed.
-                                if (team.isTaken && team.id !== teams.find(t => t.ownerUsername === joinedUsers.find(u => u.userId === adminSelectingForUser)?.username)?.id) {
-                                    // ideally check if taken by someone else
-                                    // but let's just create raw selection for now
-                                }
-                                setSelectedTeam(team);
-                                setError('');
-                                // Don't auto scroll if admin
-                            }}
-                            isAdminMode={!!adminSelectingForUser}
-                        />
-                    </div>
+                        {/* CASE C: TEAM SELECTION GRID */}
+                        {isSelectionGridView && (
+                            <div className="bg-white rounded-2xl sm:rounded-3xl border border-slate-200 shadow-sm p-4 sm:p-6 space-y-4">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div>
+                                        <h1 className="text-lg sm:text-2xl font-black text-slate-900 flex items-center gap-2">
+                                            <Trophy size={20} className="text-emerald-600 shrink-0" aria-hidden="true" />
+                                            <span>{adminSelectingForUser ? 'Assign a Franchise' : 'Select Your Franchise'}</span>
+                                        </h1>
+                                        <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
+                                            {adminSelectingForUser
+                                                ? 'Pick a team from the grid below to assign to the selected participant.'
+                                                : `${selectedSeasonDisplay}${seasonYear ? ` · IPL ${seasonYear}` : ''} — choose an available team to join.`}
+                                        </p>
+                                    </div>
+                                    {!isAdmin && (
+                                        <button
+                                            type="button"
+                                            onClick={handleWatchAuction}
+                                            disabled={loading}
+                                            className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold inline-flex items-center gap-1.5 shrink-0 disabled:opacity-50"
+                                        >
+                                            <Eye size={14} aria-hidden="true" />
+                                            Spectator Mode
+                                        </button>
+                                    )}
+                                </div>
+
+                                <TeamSelector
+                                    teams={teams}
+                                    selectedTeam={selectedTeam}
+                                    onSelect={(team) => {
+                                        setSelectedTeam(team);
+                                        setError('');
+                                    }}
+                                    isAdminMode={Boolean(adminSelectingForUser)}
+                                />
+                            </div>
+                        )}
+                    </>
                 )}
 
-                {/* Confirmation Footer (Floating) */}
-                {/* 1. User Confirmation */}
-                {selectedTeam && !isAdmin && (
-                    <div className="fixed bottom-0 left-0 w-full p-4 sm:p-6 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:pb-6 bg-gray-900/90 backdrop-blur-xl border-t border-gray-800 flex flex-col md:flex-row items-center justify-between gap-3 sm:gap-4 z-50 animate-in slide-in-from-bottom-4">
-                        <div className="flex items-center gap-4">
-                            <div className="w-12 h-12 bg-white rounded-xl p-1">
-                                {selectedTeam.logo && <img src={selectedTeam.logo} className="w-full h-full object-contain" />}
+                <div ref={bottomRef} />
+            </div>
+
+            {/* Sticky User Selection Confirmation Footer */}
+            {selectedTeam && !isAdmin && (
+                <div
+                    className="fixed bottom-0 left-0 right-0 z-50 bg-white/95 backdrop-blur-md border-t border-slate-200 shadow-2xl px-4 py-3"
+                    style={{ paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))' }}
+                >
+                    <div className="max-w-5xl mx-auto flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                            <div className="w-10 h-10 rounded-xl bg-slate-50 border border-slate-200 p-1 shrink-0 flex items-center justify-center">
+                                {getTeamLogo(selectedTeam.code || selectedTeam.id, selectedTeam.logo) ? (
+                                    <img
+                                        src={getTeamLogo(selectedTeam.code || selectedTeam.id, selectedTeam.logo)}
+                                        alt={selectedTeam.name}
+                                        className="w-full h-full object-contain"
+                                    />
+                                ) : (
+                                    <span className="text-xs font-black text-slate-700">{selectedTeam.code || selectedTeam.id}</span>
+                                )}
                             </div>
-                            <div className="text-left">
-                                <div className="text-gray-400 text-xs uppercase font-bold">Joining As</div>
-                                <div className="text-xl font-bold text-white">{selectedTeam.name}</div>
+                            <div className="min-w-0">
+                                <p className="text-[10px] font-bold text-slate-400 uppercase leading-none">Joining As</p>
+                                <p className="text-sm sm:text-base font-black text-slate-900 truncate">{selectedTeam.name}</p>
                             </div>
                         </div>
-                        <div className="flex items-center gap-3 w-full md:w-auto">
+
+                        <div className="flex items-center gap-2 shrink-0">
                             <button
+                                type="button"
                                 onClick={() => setSelectedTeam(null)}
-                                className="px-6 py-3 rounded-xl font-bold text-gray-400 hover:bg-gray-800 transition-colors"
+                                className="px-3.5 py-2.5 rounded-xl font-bold text-xs text-slate-600 hover:bg-slate-100"
                             >
                                 Cancel
                             </button>
                             <button
-                                onClick={handleTeamSelect}
+                                type="button"
+                                onClick={() => handleTeamSelect()}
                                 disabled={loading}
-                                className="flex-1 md:flex-none px-8 py-3 bg-blue-600 hover:bg-blue-500 text-white rounded-xl font-bold shadow-lg shadow-blue-600/20 flex items-center justify-center gap-2"
+                                className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-xs sm:text-sm inline-flex items-center gap-1.5 disabled:opacity-60"
                             >
-                                {loading ? 'Joining...' : 'Confirm Selection'} <ArrowRight size={18} />
+                                {loading ? 'Joining...' : 'Confirm'} <ArrowRight size={15} aria-hidden="true" />
                             </button>
                         </div>
                     </div>
-                )}
+                </div>
+            )}
 
-                {/* 2. Admin Confirmation (Right/Cross Buttons) */}
-                {adminSelectingForUser && (
-                    <div className="fixed bottom-0 left-0 w-full p-4 sm:p-6 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:pb-6 bg-slate-900/95 backdrop-blur-xl border-t border-amber-500/30 z-50 flex flex-wrap items-center justify-between gap-3 animate-in slide-in-from-bottom-4 shadow-2xl shadow-black/50">
-                        <div className="flex items-center gap-4">
-                            <div className="text-left">
-                                <div className="text-amber-500 text-xs uppercase font-bold tracking-wider mb-1">Assigning To User</div>
-                                <div className="text-xl font-bold text-white">
-                                    {joinedUsers.find(u => u.userId === adminSelectingForUser)?.username}
-                                </div>
-                            </div>
-                            <ArrowRight className="text-gray-600" />
-                            <div className="text-left">
-                                <div className="text-gray-400 text-xs uppercase font-bold tracking-wider mb-1">Selected Team</div>
-                                <div className={`text-xl font-bold ${selectedTeam ? 'text-white' : 'text-gray-600 italic'}`}>
-                                    {selectedTeam ? selectedTeam.name : 'None Selected'}
-                                </div>
-                            </div>
+            {/* Sticky Admin Assignment Confirmation Footer */}
+            {adminSelectingForUser && (
+                <div
+                    className="fixed bottom-0 left-0 right-0 z-50 bg-slate-900 text-white border-t border-slate-700 shadow-2xl px-4 py-3"
+                    style={{ paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))' }}
+                >
+                    <div className="max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-2 text-xs sm:text-sm min-w-0">
+                            <span className="text-slate-400 font-semibold">Assign</span>
+                            <strong className="text-white truncate">
+                                {joinedUsers.find(u => u.userId === adminSelectingForUser)?.username ||
+                                    joinedUsers.find(u => u.userId === adminSelectingForUser)?.name}
+                            </strong>
+                            <ArrowRight size={14} className="text-slate-500 shrink-0" aria-hidden="true" />
+                            <strong className={selectedTeam ? 'text-emerald-400 truncate' : 'text-slate-500 italic'}>
+                                {selectedTeam ? selectedTeam.name : 'Pick a team'}
+                            </strong>
                         </div>
 
-                        <div className="flex items-center gap-4">
-                            {/* Cancel (Cross) */}
+                        <div className="flex items-center gap-2 shrink-0">
                             <button
+                                type="button"
                                 onClick={cancelAdminSelection}
-                                className="w-14 h-14 rounded-full bg-gray-800 hover:bg-red-500/20 hover:text-red-500 text-gray-400 border border-gray-700 hover:border-red-500 flex items-center justify-center transition-all bg-opacity-50 backdrop-blur"
-                                title="Cancel Assignment"
+                                className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold inline-flex items-center gap-1"
                             >
-                                <XIcon size={24} strokeWidth={3} />
+                                <XIcon size={14} aria-hidden="true" /> Cancel
                             </button>
-
-                            {/* Confirm (Tick) */}
                             <button
+                                type="button"
                                 onClick={confirmAdminAssign}
                                 disabled={!selectedTeam || assignLoading}
-                                className={`
-                                    w-14 h-14 rounded-full flex items-center justify-center transition-all shadow-lg
-                                    ${!selectedTeam
-                                        ? 'bg-gray-800 text-gray-600 border border-gray-700 cursor-not-allowed'
-                                        : 'bg-green-500 hover:bg-green-400 text-white shadow-green-500/40 hover:scale-110'
-                                    }
-                                `}
-                                title="Confirm Assignment"
+                                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-700 disabled:text-slate-400 text-white text-xs font-bold inline-flex items-center gap-1"
                             >
-                                <Check size={28} strokeWidth={4} />
+                                <Check size={14} aria-hidden="true" /> {assignLoading ? 'Saving...' : 'Assign'}
                             </button>
                         </div>
                     </div>
-                )}
-
-                <div ref={bottomRef} className="pb-8"></div>
-            </div>
-            {/* Alternative Access Options */}
-            {!selectedTeam && !adminSelectingForUser && (
-                <div className="flex flex-col items-center gap-4 mt-8 pb-12 z-20">
-                    {isAdmin ? (
-                        <button
-                            onClick={handleAdminProceed}
-                            className="px-6 py-3 bg-red-600 hover:bg-red-500 font-bold text-white rounded-full shadow-lg shadow-red-600/30 transition-all flex items-center gap-2"
-                        >
-                            Proceed to Admin Dashboard <ArrowRight size={18} />
-                        </button>
-                    ) : (
-                        <button
-                            onClick={handleWatchAuction}
-                            disabled={loading}
-                            className="px-6 py-3 bg-slate-800 hover:bg-slate-700 font-bold text-gray-300 hover:text-white rounded-full border border-slate-700 hover:border-slate-500 shadow-lg transition-all flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
-                        >
-                            {loading ? 'Joining...' : 'Watch Auction (Spectator Mode)'} <ArrowRight size={18} />
-                        </button>
-                    )}
-
-                    <Link
-                        to={entryStatus?.parentTournament?._id ? `/tournaments/${entryStatus.parentTournament._id}/seasons` : '/tournaments'}
-                        className="text-xs font-bold text-white/30 hover:text-white transition-colors flex items-center gap-1 uppercase tracking-widest mt-4"
-                    >
-                        &larr; Back to {entryStatus?.parentTournament?.name || 'Seasons'}
-                    </Link>
                 </div>
             )}
 
@@ -648,10 +766,10 @@ const TournamentTeamSelector = () => {
                             window.location.href = '/points-table';
                         }
                     }}
-                    onClose={() => navigate(entryStatus?.parentTournament?._id ? `/tournaments/${entryStatus.parentTournament._id}/seasons` : '/tournaments')}
+                    onClose={() => navigate(backUrl)}
                 />
             )}
-        </div >
+        </div>
     );
 };
 
