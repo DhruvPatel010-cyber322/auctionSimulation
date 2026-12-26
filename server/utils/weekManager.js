@@ -9,6 +9,7 @@ import { getSeasonContext, hydrateSeasonPlayer, SEASON_PLAYER_POPULATE, resolveL
 import { assertTournamentWritable, recordTournamentAudit, TOURNAMENT_OPERATIONS } from './tournamentPolicy.js';
 import { parseFlexibleScheduleTimestamp } from '../services/scheduleImportHelper.js';
 import { getFixturesForSeason } from '../services/scheduleService.js';
+import { activateDuePendingReplacements } from '../services/playerReplacementService.js';
 
 async function loadScheduleForSeasonDoc(tournamentDoc, deps = {}) {
     if (Array.isArray(deps.schedule)) {
@@ -204,6 +205,14 @@ export const calculatePointsForWindow = async (team, startTime, endTime, snapsho
     const playerWeekPoints = {};
 
     for (const player of players) {
+        // Defensive safeguard: incoming replacement players never contribute to weeks before replacementEffectiveWeek
+        if (
+            deps.weekNum != null &&
+            player.replacementEffectiveWeek != null &&
+            Number(deps.weekNum) < Number(player.replacementEffectiveWeek)
+        ) {
+            continue;
+        }
         // Find all match entries for this player that are in the current week's window
         const relevantMatchEntries = (player.perMatchPoints || [])
             .filter(mp => windowMatchIds.includes(Number(mp.matchId)));
@@ -259,8 +268,19 @@ export const startNewWeek = async (tournamentId = null, options = {}) => {
     });
 
     const tournament = ctx.tournament;
-    const teams = await ctx.models.Team.find(ctx.scopeFilter);
     const currentWeek = tournament.currentWeek;
+
+    // Activate any due PENDING player replacements BEFORE freezing this week's Playing XI snapshots
+    if (typeof options.activatePendingReplacements !== 'function' && options.skipPendingReplacements !== true) {
+        await activateDuePendingReplacements(ctx.seasonId, {
+            targetWeek: currentWeek,
+            io: options.io || null
+        });
+    } else if (typeof options.activatePendingReplacements === 'function') {
+        await options.activatePendingReplacements(ctx.seasonId, currentWeek);
+    }
+
+    const teams = await ctx.models.Team.find(ctx.scopeFilter);
 
     for (const team of teams) {
         const snapshot = {
@@ -497,7 +517,8 @@ export const finalizeWeek = async (tournamentId = null, options = {}) => {
             const result = await calculatePointsForWindow(team, actualStartTime, endTime, snapshot, {
                 Player: PlayerModel,
                 scopeFilter: ctx.scopeFilter,
-                schedule
+                schedule,
+                weekNum: currentWeek
             });
             const weekPoints = result.total;
 

@@ -53,6 +53,7 @@ export function isPlayerEligibleForAuction(doc) {
     if (!doc) return false;
     if (doc.status !== 'AVAILABLE') return false;
     if (doc.auctionEligible === false) return false;
+    if (doc.reservedForReplacementId) return false;
     return true;
 }
 

@@ -20,6 +20,7 @@ import {
     getAdminSeasonDetail,
     getAuctionStatus,
     getRetentionSummary,
+    getSeasonReplacements,
     assignSeasonTeam,
     unassignSeasonTeam,
     lockSeasonPlayingXI,
@@ -33,19 +34,22 @@ import StatusBadge from '../../components/admin/StatusBadge';
 import ConfirmDialog from '../../components/admin/ConfirmDialog';
 import EmptyState from '../../components/admin/EmptyState';
 import TeamDetailsPanel from '../../components/admin/TeamDetailsPanel';
+import ReplacePlayerModal from '../../components/admin/ReplacePlayerModal';
 import { toCr } from '../../utils/formatCurrency';
 import { cn } from '../../lib/utils';
 
 const OWNER_FILTERS = ['ALL', 'ASSIGNED', 'AVAILABLE'];
 
 const TeamManagementPage = () => {
-    const { selectedSeason, selectedSeasonId } = useAdminContext();
+    const { selectedParentTournament, selectedSeason, selectedSeasonId } = useAdminContext();
 
     const [teams, setTeams] = useState([]);
     const [participants, setParticipants] = useState([]);
     const [seasonDetail, setSeasonDetail] = useState(null);
     const [isTradingOpen, setIsTradingOpen] = useState(false);
     const [retentionByCode, setRetentionByCode] = useState({});
+    const [replacementsByCode, setReplacementsByCode] = useState({});
+    const [replaceTarget, setReplaceTarget] = useState(null);
 
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState('');
@@ -72,12 +76,21 @@ const TeamManagementPage = () => {
         setLoading(true);
         setError('');
         try {
-            const [teamsRes, seasonTeamsRes, detailRes, auctionRes] = await Promise.all([
+            const [teamsRes, seasonTeamsRes, detailRes, auctionRes, replRes] = await Promise.all([
                 getTeams(selectedSeasonId),
                 getSeasonTeamsAndUsers(selectedSeasonId),
                 getAdminSeasonDetail(selectedSeasonId),
-                getAuctionStatus(selectedSeasonId).catch(() => null)
+                getAuctionStatus(selectedSeasonId).catch(() => null),
+                getSeasonReplacements(selectedSeasonId).catch(() => ({ replacements: [] }))
             ]);
+
+            const rMap = {};
+            for (const r of replRes?.replacements || []) {
+                const c = String(r.teamCode || '').toUpperCase();
+                if (!rMap[c]) rMap[c] = [];
+                rMap[c].push(r);
+            }
+            setReplacementsByCode(rMap);
 
             setTeams(Array.isArray(teamsRes) ? teamsRes : []);
             setParticipants(Array.isArray(seasonTeamsRes?.joinedUsers) ? seasonTeamsRes.joinedUsers : []);
@@ -459,10 +472,30 @@ const TeamManagementPage = () => {
                 participants={participants}
                 season={activeSeason}
                 retentionInfo={inspectedTeam ? retentionByCode[String(inspectedTeam.code || '').toUpperCase()] : null}
+                replacements={inspectedTeam ? (replacementsByCode[String(inspectedTeam.code || '').toUpperCase()] || []) : []}
+                canReplacePlayers={
+                    !isEndedOrClosed &&
+                    ['AUCTION_ENDED', 'TOURNAMENT_UPCOMING', 'TOURNAMENT_IN_PROGRESS'].includes(activeSeason?.seasonPhase)
+                }
                 isReadOnly={isEndedOrClosed}
                 onAssignOwner={handleAssignOwner}
                 onUnassignOwner={handleUnassignOwner}
+                onReplacePlayer={(t, p) => setReplaceTarget({ team: t, player: p })}
                 onClose={() => setInspectTeamCode(null)}
+            />
+
+            <ReplacePlayerModal
+                open={Boolean(replaceTarget)}
+                tournamentName={selectedParentTournament?.name || activeSeason?.parentTournamentName || null}
+                season={activeSeason}
+                team={replaceTarget?.team || null}
+                outgoingPlayer={replaceTarget?.player || null}
+                onClose={() => setReplaceTarget(null)}
+                onSuccess={async (res) => {
+                    setReplaceTarget(null);
+                    setSuccessMsg(res?.message || 'Player replacement saved.');
+                    await loadTeamWorkspace();
+                }}
             />
 
             <ConfirmDialog

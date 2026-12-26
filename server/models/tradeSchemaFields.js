@@ -27,7 +27,35 @@ export const PLAYER_TRADE_ELIGIBILITY_FIELDS = {
     },
     acquiredVia: {
         type: String,
-        enum: ['AUCTION', 'RETAINED', 'RTM', 'TRADE'],
+        enum: ['AUCTION', 'RETAINED', 'RTM', 'TRADE', 'REPLACEMENT'],
+        default: null
+    },
+    replacedAt: {
+        type: Date,
+        default: null
+    },
+    replacedByPlayerId: {
+        type: mongoose.Schema.Types.ObjectId,
+        default: null
+    },
+    replacedForTeam: {
+        type: String,
+        default: null
+    },
+    replacementOperationId: {
+        type: String,
+        default: null
+    },
+    replacementEffectiveWeek: {
+        type: Number,
+        default: null
+    },
+    reservedForReplacementId: {
+        type: String,
+        default: null
+    },
+    reservedForTeam: {
+        type: String,
         default: null
     }
 };

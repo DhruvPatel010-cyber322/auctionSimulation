@@ -7,6 +7,7 @@ import SeasonAuctionState from '../models/SeasonAuctionState.js';
 import SeasonTrade from '../models/SeasonTrade.js';
 import SeasonUserInteraction from '../models/SeasonUserInteraction.js';
 import TournamentUser from '../models/TournamentUser.js';
+import PlayerReplacement from '../models/PlayerReplacement.js';
 import {
     resolveAcquisitionConfig,
     resolveTransitionDurationSeconds,
@@ -302,6 +303,7 @@ export async function getSeasonResetPreview(seasonId, adminUser, deps = {}) {
     const SeasonTradeModel = deps.SeasonTrade || SeasonTrade;
     const SeasonUserInteractionModel = deps.SeasonUserInteraction || SeasonUserInteraction;
     const TournamentUserModel = deps.TournamentUser || TournamentUser;
+    const PlayerReplacementModel = deps.PlayerReplacement || PlayerReplacement;
 
     if (!seasonId || !mongoose.Types.ObjectId.isValid(String(seasonId))) {
         throw new SeasonResetError('Valid seasonId is required.', 400, 'INVALID_SEASON_ID');
@@ -349,7 +351,8 @@ export async function getSeasonResetPreview(seasonId, adminUser, deps = {}) {
         auctionState,
         trades,
         membershipsCount,
-        interactionsCount
+        interactionsCount,
+        replacements
     ] = await Promise.all([
         SeasonPlayerModel.find({ seasonId: sId })
             .select('status isRetained hasBeenTraded points isInPlaying11 isCaptain isViceCaptain formerTeamCode rtmEligible')
@@ -360,7 +363,8 @@ export async function getSeasonResetPreview(seasonId, adminUser, deps = {}) {
         SeasonAuctionStateModel.findOne({ seasonId: sId }).lean(),
         SeasonTradeModel.find({ seasonId: sId }).select('status').lean(),
         TournamentUserModel.countDocuments({ seasonId: sId }),
-        SeasonUserInteractionModel.countDocuments({ seasonId: sId })
+        SeasonUserInteractionModel.countDocuments({ seasonId: sId }),
+        PlayerReplacementModel.find({ seasonId: sId }).select('status').lean()
     ]);
 
     const tradeStatusCounts = trades.reduce((acc, t) => {
@@ -373,6 +377,7 @@ export async function getSeasonResetPreview(seasonId, adminUser, deps = {}) {
         soldPlayers: players.filter((p) => p.status === 'SOLD').length,
         unsoldPlayers: players.filter((p) => p.status === 'UNSOLD').length,
         livePlayers: players.filter((p) => p.status === 'LIVE').length,
+        replacedPlayers: players.filter((p) => p.status === 'REPLACED').length,
         retainedPlayers: players.filter((p) => p.status === 'RETAINED' || p.isRetained).length,
         tradedPlayers: players.filter((p) => p.hasBeenTraded).length,
         playersWithPoints: players.filter((p) => Number(p.points?.total || 0) !== 0).length,
@@ -383,6 +388,8 @@ export async function getSeasonResetPreview(seasonId, adminUser, deps = {}) {
         teamsWithPoints: teams.filter((t) => Number(t.totalPoints || 0) !== 0 || (t.weeklyPoints?.length || 0) > 0).length,
         tradeProposals: trades.length,
         tradeStatusCounts,
+        replacementsCount: replacements.length,
+        pendingReplacementsCount: replacements.filter((r) => r.status === 'PENDING').length,
         auctionBidsCount: Array.isArray(auctionState?.bidHistory) ? auctionState.bidHistory.length : 0,
         auctionActive: Boolean(auctionState && auctionState.status && auctionState.status !== 'WAITING'),
         auctionStatus: auctionState?.status || 'WAITING',
@@ -455,6 +462,7 @@ export async function executeSeasonReset(seasonId, adminUser, options = {}, deps
     const SeasonAuctionStateModel = deps.SeasonAuctionState || SeasonAuctionState;
     const SeasonTradeModel = deps.SeasonTrade || SeasonTrade;
     const SeasonUserInteractionModel = deps.SeasonUserInteraction || SeasonUserInteraction;
+    const PlayerReplacementModel = deps.PlayerReplacement || PlayerReplacement;
     const timerUpdater = deps.updateAuctionTimer || updateAuctionTimer;
     const genUpdater = deps.setRoomResetGeneration || setRoomResetGeneration;
     const injectFaultAfterTeams = deps.__injectFaultAfterTeams || null;
@@ -565,7 +573,7 @@ export async function executeSeasonReset(seasonId, adminUser, options = {}, deps
 
         await session.withTransaction(async () => {
             // Snapshot counts strictly scoped to this seasonId inside transaction
-            const [playerResetRes, teamResetRes, deletedTradesRes, deletedInteractionsRes] = await Promise.all([
+            const [playerResetRes, teamResetRes, deletedTradesRes, deletedInteractionsRes, deletedReplacementsRes] = await Promise.all([
                 SeasonPlayerModel.updateMany(
                     { seasonId: sId },
                     {
@@ -591,7 +599,14 @@ export async function executeSeasonReset(seasonId, adminUser, options = {}, deps
                             hasBeenTraded: false,
                             tradedAt: null,
                             lastTradeId: null,
-                            acquiredVia: null
+                            acquiredVia: null,
+                            replacedAt: null,
+                            replacedByPlayerId: null,
+                            replacedForTeam: null,
+                            replacementOperationId: null,
+                            replacementEffectiveWeek: null,
+                            reservedForReplacementId: null,
+                            reservedForTeam: null
                         }
                     },
                     { session }
@@ -625,14 +640,19 @@ export async function executeSeasonReset(seasonId, adminUser, options = {}, deps
                                 awardedBonusTxIds: [],
                                 usedRtmCards: 0,
                                 remainingRtmCards: initialBaseRtmCards,
-                                rtmHistory: []
+                                rtmHistory: [],
+                                lineupReviewRequired: false,
+                                lineupReviewReason: null,
+                                captainReassignmentRequired: false,
+                                viceCaptainReassignmentRequired: false
                             }
                         }
                     ],
                     { session, updatePipeline: true }
                 ),
                 SeasonTradeModel.deleteMany({ seasonId: sId }, { session }),
-                SeasonUserInteractionModel.deleteMany({ seasonId: sId }, { session })
+                SeasonUserInteractionModel.deleteMany({ seasonId: sId }, { session }),
+                PlayerReplacementModel.deleteMany({ seasonId: sId }, { session })
             ]);
 
             if (typeof injectFaultAfterTeams === 'function') {
@@ -681,7 +701,8 @@ export async function executeSeasonReset(seasonId, adminUser, options = {}, deps
                 playersReset: playerResetRes.modifiedCount ?? playerResetRes.matchedCount ?? 0,
                 teamsReset: teamResetRes.modifiedCount ?? teamResetRes.matchedCount ?? 0,
                 tradesDeleted: deletedTradesRes.deletedCount ?? 0,
-                interactionsDeleted: deletedInteractionsRes.deletedCount ?? 0
+                interactionsDeleted: deletedInteractionsRes.deletedCount ?? 0,
+                replacementsDeleted: deletedReplacementsRes.deletedCount ?? 0
             };
 
             const updatedSeason = await SeasonModel.findByIdAndUpdate(

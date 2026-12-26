@@ -31,6 +31,7 @@ import { startLivePointsSync, stopAllPolling } from './services/livePointsSync.j
 import { createGracefulShutdown } from './utils/gracefulShutdown.js';
 import { protect, adminOnly } from './middleware/auth.js';
 import { startNewWeek, finalizeWeek, recoverIncompleteWeekFinalizations } from './utils/weekManager.js';
+import { recoverPendingReplacements } from './services/playerReplacementService.js';
 import { hydrateSeasonPlayer, SEASON_PLAYER_POPULATE, resolveControllerContext, SeasonContextError } from './utils/seasonContext.js';
 import { TOURNAMENT_OPERATIONS, TournamentPolicyError } from './utils/tournamentPolicy.js';
 import { loginRateLimiter } from './middleware/rateLimiters.js';
@@ -394,10 +395,11 @@ const shutdownServer = createGracefulShutdown({
 process.once('SIGINT', () => { shutdownServer('SIGINT'); });
 process.once('SIGTERM', () => { shutdownServer('SIGTERM'); });
 
-// Run Timer Restoration & Recover any incomplete weekly scoring sync on startup
+// Run Timer Restoration & Recover any incomplete weekly scoring sync / due pending replacements on startup
 Promise.all([
   restoreAuctionTimer(),
-  recoverIncompleteWeekFinalizations().catch(err => console.error('[WeekRecovery] Startup error:', err.message))
+  recoverIncompleteWeekFinalizations().catch(err => console.error('[WeekRecovery] Startup error:', err.message)),
+  recoverPendingReplacements({ io }).catch(err => console.error('[PlayerReplacementRecovery] Startup error:', err.message))
 ]).then(() => {
   httpServer.listen(PORT, () => {
     console.log(`Server running on port ${PORT}`);

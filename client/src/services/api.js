@@ -663,4 +663,59 @@ export const resetAdminSeason = async (seasonId, { confirmSeasonName, explicitCo
     return response.data;
 };
 
+// Player Replacement APIs (Phase 14.7)
+export const getReplacementCandidates = async (seasonId, teamCode, filters = {}) => {
+    const params = {};
+    if (filters.search) params.search = filters.search;
+    if (filters.role && filters.role !== 'ALL') params.role = filters.role;
+    if (filters.origin && filters.origin !== 'ALL') params.origin = filters.origin;
+    const response = await api.get(
+        `/api/v2/auth/admin/seasons/${seasonId}/teams/${teamCode}/replacement-candidates`,
+        { params }
+    );
+    return response.data;
+};
+
+export const previewPlayerReplacement = async (seasonId, teamCode, payload) => {
+    const response = await api.post(
+        `/api/v2/auth/admin/seasons/${seasonId}/teams/${teamCode}/replacements/preview`,
+        payload
+    );
+    return response.data;
+};
+
+export const executePlayerReplacement = async (seasonId, teamCode, payload) => {
+    const response = await api.post(
+        `/api/v2/auth/admin/seasons/${seasonId}/teams/${teamCode}/replacements`,
+        payload
+    );
+    return response.data;
+};
+
+export const getSeasonReplacements = async (seasonId, filters = {}) => {
+    const params = {};
+    if (filters.teamCode) params.teamCode = filters.teamCode;
+    if (filters.status) params.status = filters.status;
+    const response = await api.get(
+        `/api/v2/auth/admin/seasons/${seasonId}/replacements`,
+        { params }
+    );
+    return response.data;
+};
+
+export const getTeamReplacements = async (seasonId, teamCode) => {
+    const response = await api.get(
+        `/api/v2/auth/seasons/${seasonId}/teams/${teamCode}/replacements`
+    );
+    return response.data;
+};
+
+export const activatePendingReplacements = async (seasonId, targetWeek = null) => {
+    const response = await api.post(
+        `/api/v2/auth/admin/seasons/${seasonId}/replacements/activate-pending`,
+        targetWeek != null ? { targetWeek } : {}
+    );
+    return response.data;
+};
+
 export default api;

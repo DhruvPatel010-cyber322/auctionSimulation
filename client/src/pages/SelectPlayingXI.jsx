@@ -92,6 +92,12 @@ const SelectPlayingXI = () => {
     const [captain, setCaptain] = useState(null); // ID of captain
     const [viceCaptain, setViceCaptain] = useState(null); // ID of vice-captain
     const [scoring, setScoring] = useState(null); // NEW: Official server-side totals
+    const [replacementNotices, setReplacementNotices] = useState({
+        lineupReviewRequired: false,
+        lineupReviewReason: null,
+        captainReassignmentRequired: false,
+        viceCaptainReassignmentRequired: false
+    });
     const [expandedPlayerId, setExpandedPlayerId] = useState(null); // Which player's breakdown is open
 
     const [capHolders] = useState({ orange: null, purple: null });
@@ -272,6 +278,12 @@ const SelectPlayingXI = () => {
                         isReadOnly: readOnly
                     });
                     setScoring(data.scoring || null); // NEW: Official totals
+                    setReplacementNotices({
+                        lineupReviewRequired: Boolean(data.lineupReviewRequired),
+                        lineupReviewReason: data.lineupReviewReason || null,
+                        captainReassignmentRequired: Boolean(data.captainReassignmentRequired),
+                        viceCaptainReassignmentRequired: Boolean(data.viceCaptainReassignmentRequired)
+                    });
 
                     if (readOnly || locked) {
                         setIsEditMode(false);
@@ -488,6 +500,12 @@ const SelectPlayingXI = () => {
                 setPlaying11(updatedPlayingXI);
                 setCaptain(data.captain);
                 setViceCaptain(data.viceCaptain);
+                setReplacementNotices((prev) => ({
+                    lineupReviewRequired: false,
+                    lineupReviewReason: null,
+                    captainReassignmentRequired: data.captain ? false : prev.captainReassignmentRequired,
+                    viceCaptainReassignmentRequired: data.viceCaptain ? false : prev.viceCaptainReassignmentRequired
+                }));
                 setIsEditMode(false);
                 setShowCaptainModal(false);
                 setTimeout(() => setMsg(''), 3000);
@@ -546,6 +564,12 @@ const SelectPlayingXI = () => {
                 setPlaying11(updatedPlayingXI);
                 setCaptain(data.captain);
                 setViceCaptain(data.viceCaptain);
+                setReplacementNotices((prev) => ({
+                    lineupReviewRequired: false,
+                    lineupReviewReason: null,
+                    captainReassignmentRequired: data.captain ? false : prev.captainReassignmentRequired,
+                    viceCaptainReassignmentRequired: data.viceCaptain ? false : prev.viceCaptainReassignmentRequired
+                }));
                 setIsEditMode(false);
                 setShowCaptainModal(false);
                 setTimeout(() => setMsg(''), 3000);
@@ -636,6 +660,24 @@ const SelectPlayingXI = () => {
                             <span>
                                 This season is {seasonMeta.seasonPhase === 'SEASON_ENDED' ? 'ended' : String(seasonMeta.status || 'closed').toLowerCase()} (read-only). Saved Playing XI, Captain &amp; Vice-Captain remain viewable for history; editing is disabled.
                             </span>
+                        </div>
+                    )}
+
+                    {isMyTeam && !isReadOnlySeason && (replacementNotices.lineupReviewRequired || replacementNotices.captainReassignmentRequired || replacementNotices.viceCaptainReassignmentRequired) && (
+                        <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold flex items-start gap-2">
+                            <AlertTriangle size={15} className="text-amber-600 shrink-0 mt-0.5" />
+                            <div className="space-y-0.5">
+                                <p>{replacementNotices.lineupReviewReason || 'Your squad changed due to an admin player replacement. Please review your Playing XI.'}</p>
+                                {(replacementNotices.captainReassignmentRequired || replacementNotices.viceCaptainReassignmentRequired) && (
+                                    <p className="text-[11px] font-bold text-red-700">
+                                        {replacementNotices.captainReassignmentRequired && replacementNotices.viceCaptainReassignmentRequired
+                                            ? 'Captain and Vice-Captain must be reassigned before saving.'
+                                            : replacementNotices.captainReassignmentRequired
+                                                ? 'Captain must be reassigned before saving.'
+                                                : 'Vice-Captain must be reassigned before saving.'}
+                                    </p>
+                                )}
+                            </div>
                         </div>
                     )}
 
@@ -1226,6 +1268,13 @@ const SelectPlayingXI = () => {
                                                 <p className="text-xs text-red-400 mt-1">While Benched</p>
                                             </div>
                                         )}
+                                        {drawerBd.preJoinPoints > 0 && (
+                                            <div className="rounded-2xl p-4 bg-gradient-to-br from-amber-50 to-yellow-100 border border-amber-200">
+                                                <p className="text-[10px] font-black uppercase text-amber-600 tracking-widest mb-1">⏭ Pre-Join</p>
+                                                <p className="text-3xl font-black text-amber-700 leading-none">{drawerBd.preJoinPoints}</p>
+                                                <p className="text-xs text-amber-600 mt-1">Excluded from Team</p>
+                                            </div>
+                                        )}
                                         {drawerBd.livePoints > 0 && (
                                             <div className="rounded-2xl p-4 bg-gradient-to-br from-orange-50 to-amber-100 border border-orange-200">
                                                 <p className="text-[10px] font-black uppercase text-orange-500 tracking-widest mb-1">🔴 This Week</p>
@@ -1266,6 +1315,7 @@ const SelectPlayingXI = () => {
                                                                     w.inXI ? "text-green-700" : "text-red-500"
                                                             )}>
                                                                 {w.inXI === null ? 'No History Data'
+                                                                    : w.role === 'Pre-join' ? 'Pre-join (Excluded)'
                                                                     : w.inXI ? `Playing · ${w.role}`
                                                                         : 'Benched'}
                                                             </div>
@@ -1280,6 +1330,11 @@ const SelectPlayingXI = () => {
                                                         <div className="text-right shrink-0">
                                                             {w.inXI === null ? (
                                                                 <span className="text-gray-300 text-sm font-bold">—</span>
+                                                            ) : w.role === 'Pre-join' ? (
+                                                                <div>
+                                                                    <div className="font-bold text-amber-600 text-base">{w.rawPoints} pts</div>
+                                                                    <div className="text-[10px] text-amber-500">pre-join</div>
+                                                                </div>
                                                             ) : w.inXI ? (
                                                                 <div>
                                                                     <div className="font-black text-green-700 text-base">{w.withBonus} pts</div>

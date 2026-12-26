@@ -9,6 +9,7 @@ import SeasonTeam from '../models/SeasonTeam.js';
 import SeasonPlayer from '../models/SeasonPlayer.js';
 import SeasonAuctionState from '../models/SeasonAuctionState.js';
 import SeasonTrade from '../models/SeasonTrade.js';
+import PlayerReplacement from '../models/PlayerReplacement.js';
 import {
     getSeasonContext,
     hydrateSeasonPlayer,
@@ -273,6 +274,10 @@ function assertPlayerTradeableForTeam(rawDoc, hydrated, expectedTeam, activeRtmP
         throw new TradeError(`Player ${playerName} is not active in squad (status: ${rawDoc.status}).`, 400);
     }
 
+    if (rawDoc.reservedForReplacementId) {
+        throw new TradeError(`Player ${playerName} is reserved for a pending administrative replacement.`, 409);
+    }
+
     if (activeRtmPlayerId && String(rawDoc._id) === String(activeRtmPlayerId)) {
         throw new TradeError(`Player ${playerName} is currently locked in an active RTM decision.`, 409);
     }
@@ -396,7 +401,8 @@ async function validateTradeTerms({
     excludeProposalId = null,
     checkPendingConflicts = true,
     session = null,
-    mongooseLib = mongoose
+    mongooseLib = mongoose,
+    PlayerReplacementModel = PlayerReplacement
 }) {
     const { AuctionState: AuctionStateModel, Player: PlayerModel, Trade: TradeModel } = ctx.models;
 
@@ -491,6 +497,28 @@ async function validateTradeTerms({
         const conflictingTrade = await attachSession(TradeModel.findOne(conflictFilter), session);
         if (conflictingTrade) {
             throw new TradeError('One or more selected players are already part of an active pending trade proposal.', 409);
+        }
+    }
+
+    // Always block trades (create, counter, and accept) if any involved player is locked by a PENDING replacement
+    if (PlayerReplacementModel && typeof PlayerReplacementModel.findOne === 'function') {
+        const allInvolvedObjectIds = [...offerIds, ...requestIds].map(id => new mongooseLib.Types.ObjectId(String(id)));
+        const pendingReplacement = await attachSession(
+            PlayerReplacementModel.findOne({
+                seasonId: ctx.seasonId,
+                status: 'PENDING',
+                $or: [
+                    { outgoingPlayerId: { $in: allInvolvedObjectIds } },
+                    { incomingPlayerId: { $in: allInvolvedObjectIds } }
+                ]
+            }),
+            session
+        );
+        if (pendingReplacement) {
+            throw new TradeError(
+                'One or more selected players are locked by a pending player replacement scheduled for next week.',
+                409
+            );
         }
     }
 
@@ -732,6 +760,7 @@ function resolveScopeModels(deps = {}) {
         SeasonPlayer: deps.SeasonPlayer || SeasonPlayer,
         SeasonAuctionState: deps.SeasonAuctionState || SeasonAuctionState,
         SeasonTrade: deps.SeasonTrade || SeasonTrade,
+        PlayerReplacement: deps.PlayerReplacement || PlayerReplacement,
         mongoose: deps.mongoose || mongoose
     };
 }
@@ -820,7 +849,8 @@ export async function createTradeProposal({
         offerPlayerIds,
         requestPlayerIds,
         purseAdjustmentInput: purseAdjustment,
-        mongooseLib: models.mongoose
+        mongooseLib: models.mongoose,
+        PlayerReplacementModel: models.PlayerReplacement
     });
 
     let parsedExpiry = null;
@@ -994,7 +1024,8 @@ export async function counterTradeProposal({
                 purseAdjustmentInput: purseAdjustment,
                 excludeProposalId: existing._id,
                 session,
-                mongooseLib: models.mongoose
+                mongooseLib: models.mongoose,
+                PlayerReplacementModel: models.PlayerReplacement
             });
 
             newTradeId = new models.mongoose.Types.ObjectId();
@@ -1303,7 +1334,8 @@ export async function respondToTradeProposal({
                 excludeProposalId: claimedTrade._id,
                 checkPendingConflicts: false,
                 session,
-                mongooseLib: models.mongoose
+                mongooseLib: models.mongoose,
+                PlayerReplacementModel: models.PlayerReplacement
             });
 
             const offerObjIds = validated.offerIds.map(id => new models.mongoose.Types.ObjectId(id));

@@ -225,6 +225,7 @@ const TeamsPage = () => {
             Array.isArray(selectedTeam.playersBought) &&
             selectedTeam.playersBought.length > 0 &&
             typeof selectedTeam.playersBought[0] === 'object' &&
+            Array.isArray(selectedTeam.replacementHistory) &&
             squadReloadTick === 0
         ) {
             return;
@@ -248,7 +249,11 @@ const TeamsPage = () => {
                     if (!prev) return prev;
                     const id = prev.id || prev.code;
                     if (String(id).toLowerCase() !== String(selectedTeamCode).toLowerCase()) return prev;
-                    return { ...prev, playersBought: data.players || [] };
+                    return {
+                        ...prev,
+                        playersBought: data.players || [],
+                        replacementHistory: Array.isArray(data.replacementHistory) ? data.replacementHistory : []
+                    };
                 });
             } catch (e) {
                 if (!cancelled) {
@@ -454,7 +459,11 @@ const TeamsPage = () => {
                                                                 </div>
                                                             </div>
                                                             <span className="text-xs font-bold text-gray-700 tabular-nums whitespace-nowrap shrink-0">
-                                                                {Number(p.soldPrice) === -1 ? 'Traded' : formatCurrency(p.soldPrice)}
+                                                                {p.acquiredVia === 'REPLACEMENT'
+                                                                    ? 'Replacement'
+                                                                    : Number(p.soldPrice) === -1
+                                                                        ? 'Traded'
+                                                                        : formatCurrency(p.soldPrice)}
                                                             </span>
                                                         </div>
                                                     ))}
@@ -465,6 +474,41 @@ const TeamsPage = () => {
                                 </div>
                             );
                         })}
+
+                        {Array.isArray(selectedTeam.replacementHistory) && selectedTeam.replacementHistory.length > 0 && (
+                            <div className="bg-white rounded-xl border border-gray-200 p-3.5 space-y-2.5">
+                                <h4 className="text-xs font-bold uppercase tracking-wide text-gray-700">
+                                    Replacement History ({selectedTeam.replacementHistory.length})
+                                </h4>
+                                <div className="space-y-2">
+                                    {selectedTeam.replacementHistory.map((r) => (
+                                        <div key={r._id || r.operationId} className="p-2.5 rounded-lg bg-gray-50 border border-gray-100 text-xs space-y-1">
+                                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                                <span className="font-semibold text-gray-900">
+                                                    {r.outgoingPlayerName} → {r.incomingPlayerName}
+                                                </span>
+                                                <span className={cn(
+                                                    'px-2 py-0.5 rounded-full text-[10px] font-bold uppercase',
+                                                    r.status === 'APPLIED'
+                                                        ? 'bg-emerald-100 text-emerald-700'
+                                                        : r.status === 'PENDING'
+                                                            ? 'bg-amber-100 text-amber-800'
+                                                            : 'bg-red-100 text-red-700'
+                                                )}>
+                                                    {r.status} · W{r.effectiveWeek}
+                                                </span>
+                                            </div>
+                                            <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-gray-500">
+                                                <span>Preserved: <strong className="text-emerald-700">{r.historicalContributionPreserved?.total ?? 0} pts</strong></span>
+                                                {Number(r.incomingPreJoinPoints || 0) > 0 && (
+                                                    <span>Excl. pre-join: <strong className="text-amber-700">{r.incomingPreJoinPoints} pts</strong></span>
+                                                )}
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
+                        )}
                     </div>
                 </div>
             ) : loadError ? (

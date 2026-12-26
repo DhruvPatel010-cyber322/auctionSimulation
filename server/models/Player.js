@@ -37,7 +37,7 @@ const playerSchema = new mongoose.Schema({
     },
     status: {
         type: String,
-        enum: ['AVAILABLE', 'SOLD', 'UNSOLD', 'LIVE'],
+        enum: ['AVAILABLE', 'SOLD', 'UNSOLD', 'LIVE', 'REPLACED'],
         default: 'AVAILABLE'
     },
     soldPrice: {

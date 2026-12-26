@@ -213,6 +213,12 @@ export async function savePlayingXiSelection({
                 if (rawDoc?.soldToTeam && String(rawDoc.soldToTeam).trim().toUpperCase() !== String(team.code).trim().toUpperCase()) {
                     throw new PlayingXiError(`Ownership conflict: Player ${player?.name || pid} no longer belongs to ${team.code}.`, 409);
                 }
+                if (rawDoc?.status === 'REPLACED') {
+                    throw new PlayingXiError(`Player ${player?.name || pid} has been replaced and is no longer eligible for the Playing XI.`, 400);
+                }
+                if (rawDoc?.reservedForReplacementId) {
+                    throw new PlayingXiError(`Player ${player?.name || pid} is reserved for a pending replacement.`, 409);
+                }
                 if (rawDoc?.status && !['SOLD', 'RETAINED'].includes(rawDoc.status)) {
                     throw new PlayingXiError(`Player ${player?.name || pid} is not an active squad member (status: ${rawDoc.status}).`, 400);
                 }
@@ -241,6 +247,14 @@ export async function savePlayingXiSelection({
             team.playing11 = inputIds;
             team.captain = selectedCaptain || null;
             team.viceCaptain = selectedViceCaptain || null;
+            team.lineupReviewRequired = false;
+            team.lineupReviewReason = null;
+            if (team.captain) {
+                team.captainReassignmentRequired = false;
+            }
+            if (team.viceCaptain) {
+                team.viceCaptainReassignmentRequired = false;
+            }
             await team.save({ session });
 
             await PlayerModel.updateMany(

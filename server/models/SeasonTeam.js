@@ -58,6 +58,22 @@ const seasonTeamSchema = new mongoose.Schema({
         ref: 'SeasonPlayer',
         default: null
     },
+    lineupReviewRequired: {
+        type: Boolean,
+        default: false
+    },
+    lineupReviewReason: {
+        type: String,
+        default: null
+    },
+    captainReassignmentRequired: {
+        type: Boolean,
+        default: false
+    },
+    viceCaptainReassignmentRequired: {
+        type: Boolean,
+        default: false
+    },
     squadSize: {
         type: Number,
         default: 0

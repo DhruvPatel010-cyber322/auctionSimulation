@@ -1,5 +1,11 @@
 import { calculatePointsForWindow } from '../utils/weekManager.js';
-import { resolveControllerContext, SeasonContextError } from '../utils/seasonContext.js';
+import {
+    resolveControllerContext,
+    SeasonContextError,
+    hydrateSeasonPlayer,
+    SEASON_PLAYER_POPULATE
+} from '../utils/seasonContext.js';
+import PlayerReplacement from '../models/PlayerReplacement.js';
 import { TOURNAMENT_OPERATIONS, TournamentPolicyError } from '../utils/tournamentPolicy.js';
 import { getFixturesForSeason } from '../services/scheduleService.js';
 import { parseFlexibleScheduleTimestamp } from '../services/scheduleImportHelper.js';
@@ -39,6 +45,11 @@ async function buildPlayerBreakdown(team, tournament, squadPlayers, livePlayerPo
                 seasonTotal: Number(pmp.reduce((s, m) => s + (m.total || 0), 0).toFixed(1)),
                 contributed: 0,
                 benched: 0,
+                preJoinPoints: 0,
+                isReplacement: player.acquiredVia === 'REPLACEMENT' || player.replacementEffectiveWeek != null,
+                isReplaced: player.status === 'REPLACED',
+                replacementEffectiveWeek: player.replacementEffectiveWeek ?? null,
+                name: player.name || null,
                 livePoints: Number((livePlayerPoints[pid]?.total || 0).toFixed(1)),
                 weekBreakdown: []
             };
@@ -100,6 +111,23 @@ async function buildPlayerBreakdown(team, tournament, squadPlayers, livePlayerPo
                         .toFixed(1)
                 );
 
+                const effectiveJoinWeek = player.replacementEffectiveWeek != null
+                    ? Number(player.replacementEffectiveWeek)
+                    : null;
+
+                // Incoming replacement players must exclude all pre-join weeks from franchise scoring
+                if (effectiveJoinWeek !== null && weekNum < effectiveJoinWeek) {
+                    breakdown[pid].weekBreakdown.push({
+                        week: weekNum,
+                        rawPoints: weekRaw,
+                        withBonus: 0,
+                        inXI: false,
+                        role: 'Pre-join'
+                    });
+                    breakdown[pid].preJoinPoints += weekRaw;
+                    continue;
+                }
+
                 const inXI = playingIds.has(pid);
                 let role = 'Benched';
                 let multiplier = 1;
@@ -132,6 +160,7 @@ async function buildPlayerBreakdown(team, tournament, squadPlayers, livePlayerPo
         for (const pid of Object.keys(breakdown)) {
             breakdown[pid].contributed = Number(breakdown[pid].contributed.toFixed(1));
             breakdown[pid].benched = Number(breakdown[pid].benched.toFixed(1));
+            breakdown[pid].preJoinPoints = Number(breakdown[pid].preJoinPoints.toFixed(1));
         }
 
         return breakdown;
@@ -181,7 +210,8 @@ export const getTeamScoringSummary = async (team, tournament, ctx = null) => {
                 snapshot,
                 {
                     ...(ctx ? { Player: ctx.models.Player, scopeFilter: ctx.scopeFilter } : {}),
-                    schedule: seasonFixtures || []
+                    schedule: seasonFixtures || [],
+                    weekNum: currentWeekNum
                 }
             );
             currentWeekLivePoints = result.total;
@@ -195,13 +225,55 @@ export const getTeamScoringSummary = async (team, tournament, ctx = null) => {
         pastWeeksMap[`week${wp.week}`] = wp.points;
     });
 
-    // 5. Per-player full historical breakdown
+    // 5. Per-player full historical breakdown (includes active squad + replaced historical outgoing players)
     //    Only compute if playersBought is populated (has full Player objects with perMatchPoints)
+    let replacementHistory = [];
+    if (ctx?.seasonId && PlayerReplacement && typeof PlayerReplacement.find === 'function') {
+        try {
+            replacementHistory = await PlayerReplacement.find({
+                seasonId: ctx.seasonId,
+                teamCode: String(team.code || '').toUpperCase()
+            })
+                .sort({ createdAt: -1 })
+                .lean();
+        } catch {
+            replacementHistory = [];
+        }
+    }
+
     let playerBreakdown = {};
     const firstPlayer = team.playersBought?.[0];
     const isPopulated = firstPlayer && typeof firstPlayer === 'object' && firstPlayer.perMatchPoints !== undefined;
     if (isPopulated) {
-        playerBreakdown = await buildPlayerBreakdown(team, tournament, team.playersBought, playerWeekPoints, seasonFixtures);
+        const playersForBreakdown = [...(team.playersBought || [])];
+        const existingIds = new Set(playersForBreakdown.map((p) => String(p._id)));
+
+        // Include outgoing replaced players so their historical contributions stay visible after leaving squad
+        const outgoingHistoricalIds = replacementHistory
+            .filter((r) => r.status === 'APPLIED' && r.outgoingPlayerId && !existingIds.has(String(r.outgoingPlayerId)))
+            .map((r) => r.outgoingPlayerId);
+
+        if (outgoingHistoricalIds.length > 0 && ctx?.models?.Player && typeof ctx.models.Player.find === 'function') {
+            try {
+                let histQuery = ctx.models.Player.find({
+                    ...ctx.scopeFilter,
+                    _id: { $in: outgoingHistoricalIds }
+                });
+                if (!ctx.isSeasonOne && typeof histQuery.populate === 'function') {
+                    histQuery = histQuery.populate(SEASON_PLAYER_POPULATE);
+                }
+                const histDocs = await histQuery.lean();
+                for (const hDoc of histDocs) {
+                    const hydratedHist = ctx.isSeasonOne ? hDoc : hydrateSeasonPlayer(hDoc);
+                    playersForBreakdown.push(hydratedHist);
+                    existingIds.add(String(hydratedHist._id));
+                }
+            } catch {
+                // Non-fatal: active breakdown still renders
+            }
+        }
+
+        playerBreakdown = await buildPlayerBreakdown(team, tournament, playersForBreakdown, playerWeekPoints, seasonFixtures);
     }
 
     return {
@@ -214,7 +286,8 @@ export const getTeamScoringSummary = async (team, tournament, ctx = null) => {
         playerWeekPoints, // Map of { playerId: { total, batting, bowling, fielding } }
         weeklyBreakdown: pastWeeksMap, // e.g. { week1: 846.5 }
         playing11Count: team.playing11.length,
-        playerBreakdown  // NEW: Full per-player historical breakdown
+        playerBreakdown,  // Full per-player historical breakdown (includes replaced players)
+        replacementHistory
     };
 };
 

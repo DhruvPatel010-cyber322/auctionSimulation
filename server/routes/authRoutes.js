@@ -1326,6 +1326,11 @@ router.get(['/seasons/:id/my-squad', '/tournaments/:id/my-squad'], protect, asyn
             captain: team.captain,
             viceCaptain: team.viceCaptain,
             teamCode: team.code,
+            lineupReviewRequired: Boolean(team.lineupReviewRequired),
+            lineupReviewReason: team.lineupReviewReason || null,
+            captainReassignmentRequired: Boolean(team.captainReassignmentRequired),
+            viceCaptainReassignmentRequired: Boolean(team.viceCaptainReassignmentRequired),
+            replacementHistory: scoringSummary?.replacementHistory || [],
             scoring: scoringSummary
         });
 
@@ -1381,6 +1386,11 @@ router.get(['/seasons/:id/teams/:teamCode/squad', '/tournaments/:id/teams/:teamC
             teamCode: team.code,
             isPlayingXILocked: Boolean(seasonDoc?.isPlayingXILocked),
             isCaptaincyLocked: Boolean(seasonDoc?.isCaptaincyLocked),
+            lineupReviewRequired: Boolean(team.lineupReviewRequired),
+            lineupReviewReason: team.lineupReviewReason || null,
+            captainReassignmentRequired: Boolean(team.captainReassignmentRequired),
+            viceCaptainReassignmentRequired: Boolean(team.viceCaptainReassignmentRequired),
+            replacementHistory: scoringSummary?.replacementHistory || [],
             scoring: scoringSummary
         });
     } catch (err) {

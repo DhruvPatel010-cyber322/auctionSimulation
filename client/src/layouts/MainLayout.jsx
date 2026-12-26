@@ -1,4 +1,4 @@
-import React, { Suspense, useState, useEffect, useCallback } from 'react';
+import React, { Suspense, useState, useEffect, useCallback, useMemo } from 'react';
 import { Outlet, NavLink, Link, useNavigate, useLocation } from 'react-router-dom';
 import { LayoutDashboard, Gavel, Users, UserCircle, Menu, BookOpen, LogOut, ShieldHalf, ShieldCheck, SlidersHorizontal, Trophy, Check, ArrowLeftRight, ArrowLeft, Zap, Activity, ListOrdered, Lock, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import { cn } from '../lib/utils';
@@ -36,7 +36,7 @@ const MainLayout = () => {
     }, []);
     const { user: team, logout, refreshUser } = useAuth(); // Map user to team for compatibility
     const { socket } = useSocket();
-    const [teamDetails, setTeamDetails] = useState(team);
+    const [fetchedTeamDetails, setFetchedTeamDetails] = useState(null);
     const [activeUsers, setActiveUsers] = useState([]);
     const [activePresence, setActivePresence] = useState({ teams: [], adminsOnline: 0, spectatorsOnline: 0 });
     const [seasonEntryStatus, setSeasonEntryStatus] = useState(null);
@@ -45,6 +45,31 @@ const MainLayout = () => {
     const [showEndedModal, setShowEndedModal] = useState(false);
 
     const activeSeasonId = team?.seasonId || team?.tournamentId || null;
+
+    const teamDetails = useMemo(() => {
+        if (!team) return null;
+        const baseCode = normalizeTeamCode(team.code || team.teamCode || team.id);
+        const base = {
+            ...team,
+            code: baseCode || team.code || null,
+            logo: getTeamLogo(baseCode, team.logo),
+            seasonId: activeSeasonId
+        };
+        if (
+            fetchedTeamDetails &&
+            fetchedTeamDetails.seasonId === activeSeasonId &&
+            (!baseCode || normalizeTeamCode(fetchedTeamDetails.code || fetchedTeamDetails.teamCode || fetchedTeamDetails.id) === baseCode)
+        ) {
+            return {
+                ...base,
+                ...fetchedTeamDetails,
+                code: fetchedTeamDetails.code || base.code,
+                logo: getTeamLogo(fetchedTeamDetails.code || baseCode, fetchedTeamDetails.logo || base.logo),
+                seasonId: activeSeasonId
+            };
+        }
+        return base;
+    }, [team, fetchedTeamDetails, activeSeasonId]);
     const isTradingOpen =
         tradingStatus.seasonId && activeSeasonId && String(tradingStatus.seasonId) === String(activeSeasonId)
             ? Boolean(tradingStatus.isOpen)
@@ -105,19 +130,11 @@ const MainLayout = () => {
 
     // Sync Team Details & Logo cleanly across refresh, reconnect, and season switches
     useEffect(() => {
-        if (!team) {
-            setTeamDetails(null);
+        if (!team || team.role === 'spectator' || !activeSeasonId) {
             return;
         }
         const initialCode = normalizeTeamCode(team.code || team.teamCode || team.id);
-        setTeamDetails({
-            ...team,
-            code: initialCode || team.code || null,
-            logo: getTeamLogo(initialCode, team.logo),
-            seasonId: activeSeasonId
-        });
-
-        if (team.role === 'spectator' || !activeSeasonId || !initialCode) {
+        if (!initialCode) {
             return;
         }
 
@@ -136,11 +153,11 @@ const MainLayout = () => {
 
                 if (myData) {
                     const matchedCode = normalizeTeamCode(myData.code || myData.teamCode || myData.id || initialCode);
-                    setTeamDetails(prev => ({
-                        ...(prev || {}),
+                    setFetchedTeamDetails(prev => ({
+                        ...(prev && prev.seasonId === activeSeasonId ? prev : {}),
                         ...myData,
                         code: matchedCode,
-                        logo: getTeamLogo(matchedCode, myData.logo || prev?.logo),
+                        logo: getTeamLogo(matchedCode, myData.logo || (prev && prev.seasonId === activeSeasonId ? prev.logo : null)),
                         seasonId: activeSeasonId
                     }));
                 }
@@ -175,11 +192,11 @@ const MainLayout = () => {
                         t => normalizeTeamCode(t.code || t.teamCode || t.id) === targetCode
                     );
                     if (myData) {
-                        setTeamDetails(prev => ({
-                            ...(prev || {}),
+                        setFetchedTeamDetails(prev => ({
+                            ...(prev && prev.seasonId === activeSeasonId ? prev : {}),
                             ...myData,
                             code: targetCode,
-                            logo: getTeamLogo(targetCode, myData.logo || prev?.logo),
+                            logo: getTeamLogo(targetCode, myData.logo || (prev && prev.seasonId === activeSeasonId ? prev.logo : null)),
                             seasonId: activeSeasonId
                         }));
                     }
@@ -206,11 +223,14 @@ const MainLayout = () => {
             const handleTeamUpdate = (update) => {
                 const updateCode = normalizeTeamCode(update?.teamCode || update?.code || update?.id);
                 if (targetCode && updateCode === targetCode) {
-                    setTeamDetails(prev => ({
-                        ...(prev || {}),
-                        remainingPurse: update.remainingPurse ?? prev?.remainingPurse,
-                        squadSize: update.squadSize ?? prev?.squadSize
-                    }));
+                    setFetchedTeamDetails(prev => {
+                        const base = prev && prev.seasonId === activeSeasonId ? prev : { code: targetCode, seasonId: activeSeasonId };
+                        return {
+                            ...base,
+                            remainingPurse: update.remainingPurse ?? base.remainingPurse,
+                            squadSize: update.squadSize ?? base.squadSize
+                        };
+                    });
                 }
             };
 

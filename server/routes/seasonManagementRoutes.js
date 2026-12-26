@@ -44,6 +44,15 @@ import {
     getSeasonResetPreview,
     executeSeasonReset
 } from '../services/seasonResetService.js';
+import {
+    PlayerReplacementError,
+    listEligibleReplacementPlayers,
+    previewPlayerReplacement,
+    executePlayerReplacement,
+    listTeamReplacements,
+    listSeasonReplacements,
+    activateDuePendingReplacements
+} from '../services/playerReplacementService.js';
 import { buildAuctionPayload } from '../services/auctionSetService.js';
 import SeasonTeam from '../models/SeasonTeam.js';
 import { getSeasonContext } from '../utils/seasonContext.js';
@@ -69,6 +78,7 @@ function handleSeasonError(res, err, fallbackMessage) {
         domainErrorClasses: [
             SeasonManagementError,
             SeasonResetError,
+            PlayerReplacementError,
             SeasonContextError,
             TournamentPolicyError,
             SeasonSeederError
@@ -614,6 +624,122 @@ router.post('/seasons/restore-session', protect, async (req, res) => {
             });
         }
         return handleSeasonError(res, err, 'Failed to restore season session.');
+    }
+});
+
+// ── Admin Player Replacement Routes (Phase 14.7) ──────────────────────────────
+
+router.get('/admin/seasons/:id/teams/:teamCode/replacement-candidates', protect, requireAdmin, async (req, res) => {
+    try {
+        const data = await listEligibleReplacementPlayers(req.params.id, {
+            search: req.query.search,
+            role: req.query.role,
+            origin: req.query.origin
+        });
+        res.json({ success: true, ...data });
+    } catch (err) {
+        handleSeasonError(res, err, 'Failed to load eligible replacement candidates.');
+    }
+});
+
+router.post('/admin/seasons/:id/teams/:teamCode/replacements/preview', protect, requireAdmin, async (req, res) => {
+    try {
+        const data = await previewPlayerReplacement(
+            req.params.id,
+            req.params.teamCode,
+            req.body || {},
+            req.user
+        );
+        res.json({ success: true, preview: data });
+    } catch (err) {
+        handleSeasonError(res, err, 'Failed to preview player replacement.');
+    }
+});
+
+router.post('/admin/seasons/:id/teams/:teamCode/replacements', protect, requireAdmin, async (req, res) => {
+    try {
+        const data = await executePlayerReplacement(
+            req.params.id,
+            req.params.teamCode,
+            req.body || {},
+            req.user,
+            { io: req.io || null }
+        );
+        const statusCode = data.idempotentReplay ? 200 : data.replacement?.status === 'PENDING' ? 202 : 201;
+        res.status(statusCode).json({
+            ...data,
+            message: data.idempotentReplay
+                ? 'Replacement request was already processed.'
+                : data.replacement?.status === 'PENDING'
+                    ? `Replacement scheduled for Week ${data.replacement.effectiveWeek}.`
+                    : `${data.replacement?.outgoingPlayerName} replaced by ${data.replacement?.incomingPlayerName}.`
+        });
+    } catch (err) {
+        handleSeasonError(res, err, 'Failed to execute player replacement.');
+    }
+});
+
+router.get('/admin/seasons/:id/replacements', protect, requireAdmin, async (req, res) => {
+    try {
+        const data = await listSeasonReplacements(req.params.id, {
+            teamCode: req.query.teamCode,
+            status: req.query.status
+        });
+        res.json({ success: true, ...data });
+    } catch (err) {
+        handleSeasonError(res, err, 'Failed to load season replacement history.');
+    }
+});
+
+router.post('/admin/seasons/:id/replacements/activate-pending', protect, requireAdmin, async (req, res) => {
+    try {
+        const ctx = await getSeasonContext(req.params.id);
+        const seasonDoc = ctx.seasonDoc || ctx.tournament;
+        if (seasonDoc?.isPlayingXILocked || seasonDoc?.weekStartTime) {
+            return res.status(409).json({
+                success: false,
+                code: 'WEEK_LOCKED',
+                message: 'Cannot manually activate next-week replacements while the current week is locked or active.'
+            });
+        }
+        const data = await activateDuePendingReplacements(req.params.id, {
+            targetWeek: req.body?.targetWeek ?? Number(seasonDoc?.currentWeek || 1),
+            io: req.io || null
+        });
+        res.json({ success: true, ...data });
+    } catch (err) {
+        handleSeasonError(res, err, 'Failed to activate pending replacements.');
+    }
+});
+
+router.get('/seasons/:id/teams/:teamCode/replacements', protect, async (req, res) => {
+    try {
+        const ctx = await getSeasonContext(req.params.id);
+        const isAdmin = req.user?.role === 'admin';
+        let authorized = isAdmin;
+        if (!authorized) {
+            const membership = await TournamentUser.findOne({
+                userId: req.user.userId,
+                seasonId: ctx.seasonId
+            }).lean();
+            authorized = isUserAuthorizedForSeason(
+                ctx.seasonDoc || ctx.tournament,
+                ctx.parentTournament || null,
+                req.user,
+                membership
+            );
+        }
+        if (!authorized) {
+            return sendErrorResponse(res, {
+                statusCode: 403,
+                code: 'SEASON_ACCESS_DENIED',
+                message: 'You are not authorized to view replacements for this season.'
+            });
+        }
+        const data = await listTeamReplacements(req.params.id, req.params.teamCode);
+        res.json({ success: true, ...data });
+    } catch (err) {
+        handleSeasonError(res, err, 'Failed to fetch team replacement history.');
     }
 });
 

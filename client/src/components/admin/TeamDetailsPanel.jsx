@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Shield, UserPlus, UserMinus, Repeat, AlertCircle } from 'lucide-react';
+import { Shield, UserPlus, UserMinus, Repeat, AlertCircle, ArrowLeftRight, CalendarClock } from 'lucide-react';
 import DetailDrawer from './DetailDrawer';
 import StatusBadge from './StatusBadge';
 import { toCr } from '../../utils/formatCurrency';
@@ -9,9 +9,12 @@ const TeamDetailsPanel = ({
     participants = [],
     season = null,
     retentionInfo = null,
+    replacements = [],
+    canReplacePlayers = false,
     isReadOnly = false,
     onAssignOwner,
     onUnassignOwner,
+    onReplacePlayer,
     onClose
 }) => {
     const [selectedUserId, setSelectedUserId] = useState('');
@@ -199,29 +202,98 @@ const TeamDetailsPanel = ({
                                             <th className="px-3 py-2.5 font-medium">Role</th>
                                             <th className="px-3 py-2.5 font-medium">Country</th>
                                             <th className="px-3.5 py-2.5 text-right font-medium">Price</th>
+                                            {!isReadOnly && canReplacePlayers && (
+                                                <th className="px-3 py-2.5 text-right font-medium">Action</th>
+                                            )}
                                         </tr>
                                     </thead>
                                     <tbody className="divide-y divide-[#E2E8F0]">
-                                        {squad.map((p, idx) => (
-                                            <tr key={p._id || idx} className="hover:bg-[#F8FAFC]">
-                                                <td className="px-3.5 py-2.5 font-medium text-[#111827]">
-                                                    <div className="flex items-center gap-1.5">
-                                                        <span>{p.name || 'Player'}</span>
-                                                        {p.isRetained && <StatusBadge label="Retained" variant="gold" />}
-                                                    </div>
-                                                </td>
-                                                <td className="px-3 py-2.5 text-[#64748B]">{p.role || '—'}</td>
-                                                <td className="px-3 py-2.5 text-[#64748B]">{p.country || '—'}</td>
-                                                <td className="px-3.5 py-2.5 text-right font-semibold text-[#059669] tabular-nums">
-                                                    ₹{toCr(p.retentionPrice ?? p.soldPrice ?? p.basePrice ?? 0)} Cr
-                                                </td>
-                                            </tr>
-                                        ))}
+                                        {squad.map((p, idx) => {
+                                            const pendingOut = replacements.find(
+                                                (r) => r.status === 'PENDING' && String(r.outgoingPlayerId) === String(p._id)
+                                            );
+                                            return (
+                                                <tr key={p._id || idx} className="hover:bg-[#F8FAFC]">
+                                                    <td className="px-3.5 py-2.5 font-medium text-[#111827]">
+                                                        <div className="flex flex-wrap items-center gap-1.5">
+                                                            <span>{p.name || 'Player'}</span>
+                                                            {p.isRetained && <StatusBadge label="Retained" variant="gold" />}
+                                                            {p.acquiredVia === 'REPLACEMENT' && <StatusBadge label="Replacement" variant="blue" />}
+                                                            {pendingOut && (
+                                                                <StatusBadge label={`Pending W${pendingOut.effectiveWeek}`} variant="gold" />
+                                                            )}
+                                                        </div>
+                                                    </td>
+                                                    <td className="px-3 py-2.5 text-[#64748B]">{p.role || '—'}</td>
+                                                    <td className="px-3 py-2.5 text-[#64748B]">{p.country || '—'}</td>
+                                                    <td className="px-3.5 py-2.5 text-right font-semibold text-[#059669] tabular-nums">
+                                                        {p.acquiredVia === 'REPLACEMENT'
+                                                            ? '₹0 Cr'
+                                                            : `₹${toCr(p.retentionPrice ?? p.soldPrice ?? p.basePrice ?? 0)} Cr`}
+                                                    </td>
+                                                    {!isReadOnly && canReplacePlayers && (
+                                                        <td className="px-3 py-2.5 text-right">
+                                                            <button
+                                                                type="button"
+                                                                disabled={Boolean(pendingOut)}
+                                                                onClick={() => onReplacePlayer?.(team, p)}
+                                                                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white hover:bg-emerald-50 border border-[#E2E8F0] hover:border-emerald-300 text-[#059669] text-[11px] font-medium disabled:opacity-40"
+                                                                title={pendingOut ? `Pending replacement for Week ${pendingOut.effectiveWeek}` : 'Replace player'}
+                                                            >
+                                                                <ArrowLeftRight size={11} /> Replace Player
+                                                            </button>
+                                                        </td>
+                                                    )}
+                                                </tr>
+                                            );
+                                        })}
                                     </tbody>
                                 </table>
                             </div>
                         )}
                     </div>
+                    {/* Replacement History */}
+                    {Array.isArray(replacements) && replacements.length > 0 && (
+                        <div className="space-y-2.5">
+                            <h4 className="text-xs font-semibold text-[#111827] inline-flex items-center gap-1.5">
+                                <CalendarClock size={13} className="text-[#059669]" /> Replacement History ({replacements.length})
+                            </h4>
+                            <div className="space-y-2">
+                                {replacements.map((r) => (
+                                    <div key={r._id || r.operationId} className="p-3 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] space-y-1">
+                                        <div className="flex flex-wrap items-center justify-between gap-2">
+                                            <p className="text-xs font-semibold text-[#111827]">
+                                                {r.outgoingPlayerName} → {r.incomingPlayerName}
+                                            </p>
+                                            <div className="flex items-center gap-1.5">
+                                                <StatusBadge
+                                                    label={`Week ${r.effectiveWeek}`}
+                                                    variant="neutral"
+                                                />
+                                                <StatusBadge
+                                                    label={r.status}
+                                                    variant={
+                                                        r.status === 'APPLIED' ? 'green' : r.status === 'PENDING' ? 'gold' : 'red'
+                                                    }
+                                                />
+                                            </div>
+                                        </div>
+                                        <p className="text-[11px] text-[#64748B]">
+                                            Reason: {r.reason}
+                                        </p>
+                                        <div className="flex flex-wrap gap-x-4 gap-y-0.5 text-[11px] text-[#64748B] tabular-nums">
+                                            <span>Preserved: <strong className="text-[#059669]">{r.historicalContributionPreserved?.total ?? 0} pts</strong></span>
+                                            {Number(r.incomingPreJoinPoints || 0) > 0 && (
+                                                <span>Excl. pre-join: <strong className="text-amber-700">{r.incomingPreJoinPoints} pts</strong></span>
+                                            )}
+                                            <span>Purse impact: <strong>₹0 Cr</strong></span>
+                                            {r.failureReason && <span className="text-red-600">Failed: {r.failureReason}</span>}
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+                    )}
                 </div>
             )}
         </DetailDrawer>
