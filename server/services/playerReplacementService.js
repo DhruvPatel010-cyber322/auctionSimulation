@@ -35,11 +35,97 @@ const ALLOWED_REPLACEMENT_PHASES = new Set([
 ]);
 
 const ACTIVE_AUCTION_STATUSES = new Set([
+    'ACTIVE',
     'RUNNING',
     'PAUSED',
+    'RESOLVING',
     'TRANSITIONING',
     'RTM_PENDING'
 ]);
+
+const REQUIRED_REPLACEMENT_INDEX_KEYS = [
+    { key: { seasonId: 1, operationId: 1 }, unique: true, partial: false },
+    { key: { seasonId: 1, outgoingPlayerId: 1 }, unique: true, partial: true },
+    { key: { seasonId: 1, incomingPlayerId: 1 }, unique: true, partial: true }
+];
+
+let replacementIndexesVerifiedConnId = null;
+
+function keyMatches(actualKey, expectedKey) {
+    const aKeys = Object.keys(actualKey || {});
+    const eKeys = Object.keys(expectedKey || {});
+    if (aKeys.length !== eKeys.length) return false;
+    return eKeys.every((k) => Number(actualKey[k]) === Number(expectedKey[k]));
+}
+
+/**
+ * Verifies required PlayerReplacement unique/partial indexes exist on the active collection.
+ * Cached per Mongoose connection to avoid per-request overhead.
+ */
+export async function verifyPlayerReplacementIndexes(PlayerReplacementModel = PlayerReplacement, { force = false } = {}) {
+    if (!PlayerReplacementModel?.collection || typeof PlayerReplacementModel.collection.listIndexes !== 'function') {
+        return { verified: false, skipped: true };
+    }
+    const conn = PlayerReplacementModel.db || mongoose.connection;
+    const connId = conn?.id ?? 'default';
+    if (!force && replacementIndexesVerifiedConnId === connId) {
+        return { verified: true, cached: true };
+    }
+    if (conn?.readyState !== 1) {
+        throw new PlayerReplacementError(
+            'Database connection is not ready for player replacement operations.',
+            503,
+            'DB_NOT_READY'
+        );
+    }
+
+    let indexes = [];
+    try {
+        indexes = await PlayerReplacementModel.collection.listIndexes().toArray();
+    } catch (err) {
+        // Collection not created yet — fail loudly until indexes are initialized
+        throw new PlayerReplacementError(
+            'PlayerReplacement collection indexes are not initialized yet. Initialize indexes before executing replacements.',
+            503,
+            'INDEXES_NOT_READY',
+            { detail: err?.message }
+        );
+    }
+
+    const missing = [];
+    for (const reqIdx of REQUIRED_REPLACEMENT_INDEX_KEYS) {
+        const found = indexes.find((idx) => {
+            if (!keyMatches(idx.key, reqIdx.key)) return false;
+            if (reqIdx.unique && !idx.unique) return false;
+            if (reqIdx.partial) {
+                const statusCond = idx.partialFilterExpression?.status?.$in;
+                if (!Array.isArray(statusCond) || !statusCond.includes('PENDING') || !statusCond.includes('APPLIED')) {
+                    return false;
+                }
+            }
+            return true;
+        });
+        if (!found) {
+            missing.push(Object.keys(reqIdx.key).join('+'));
+        }
+    }
+
+    if (missing.length > 0) {
+        throw new PlayerReplacementError(
+            `Required PlayerReplacement database indexes are missing: ${missing.join(', ')}.`,
+            503,
+            'INDEXES_NOT_READY',
+            { missing }
+        );
+    }
+
+    replacementIndexesVerifiedConnId = connId;
+    return { verified: true, count: indexes.length };
+}
+
+export function resetReplacementIndexCacheForTest() {
+    replacementIndexesVerifiedConnId = null;
+}
 
 function isTransactionUnsupportedError(err) {
     const msg = String(err?.message || '');
@@ -760,6 +846,11 @@ export async function executePlayerReplacement(seasonId, teamCode, payload = {},
     const ctx = await (deps.getSeasonContext || getSeasonContext)(seasonId);
     validateTournamentScopeHint(ctx, payload.tournamentId || null);
 
+    // Ensure critical uniqueness/idempotency indexes exist before mutating
+    if (deps.skipIndexVerification !== true) {
+        await verifyPlayerReplacementIndexes(PlayerReplacementModel);
+    }
+
     // Idempotency fast-path: return existing record without mutating anything
     const existingByOp = await PlayerReplacementModel.findOne({
         seasonId: ctx.seasonId,
@@ -1262,6 +1353,7 @@ export async function activateDuePendingReplacements(seasonId, options = {}, dep
     const ctx = await (deps.getSeasonContext || getSeasonContext)(seasonId);
     const seasonDoc = ctx.seasonDoc || ctx.tournament;
     const targetWeek = Number(options.targetWeek ?? seasonDoc?.currentWeek ?? 1);
+    const requireValidLineupForLock = Boolean(options.requireValidLineupForLock);
 
     const pendingDocs = await PlayerReplacementModel.find({
         seasonId: ctx.seasonId,
@@ -1272,11 +1364,12 @@ export async function activateDuePendingReplacements(seasonId, options = {}, dep
         .lean();
 
     if (pendingDocs.length === 0) {
-        return { applied: [], failed: [] };
+        return { applied: [], failed: [], deferred: [] };
     }
 
     const applied = [];
     const failed = [];
+    const deferred = [];
 
     for (const pending of pendingDocs) {
         const session = await mongooseLib.startSession();
@@ -1388,6 +1481,68 @@ export async function activateDuePendingReplacements(seasonId, options = {}, dep
                         );
                         const wasCaptain = idStr(team.captain) === idStr(outgoingRaw._id);
                         const wasViceCaptain = idStr(team.viceCaptain) === idStr(outgoingRaw._id);
+                        const currentXi = Array.isArray(team.playing11) ? team.playing11 : [];
+                        const outgoingInXi = currentXi.some((pid) => idStr(pid) === idStr(outgoingRaw._id));
+
+                        // Week-lock safety: NEVER freeze a broken/invalid XI (< 11 players or missing C/VC).
+                        // Defer cleanly to next week while preserving reservation and flagging owner review.
+                        if (
+                            requireValidLineupForLock &&
+                            currentXi.length >= 11 &&
+                            (outgoingInXi || wasCaptain || wasViceCaptain)
+                        ) {
+                            const nextWeek = targetWeek + 1;
+                            const deferReasonParts = [];
+                            if (outgoingInXi) deferReasonParts.push(`removing ${pending.outgoingPlayerName} would leave Playing XI with ${currentXi.length - 1} players`);
+                            if (wasCaptain) deferReasonParts.push(`${pending.outgoingPlayerName} is currently Captain`);
+                            if (wasViceCaptain) deferReasonParts.push(`${pending.outgoingPlayerName} is currently Vice-Captain`);
+                            const deferReason = `Deferred from Week ${targetWeek} to Week ${nextWeek}: ${deferReasonParts.join('; ')}. Update Playing XI before Week ${nextWeek} locks.`;
+
+                            const deferredDoc = await PlayerReplacementModel.findOneAndUpdate(
+                                { _id: pending._id, status: 'PENDING' },
+                                {
+                                    $set: {
+                                        effectiveWeek: nextWeek,
+                                        deferredFromWeek: targetWeek,
+                                        deferredReason: deferReason
+                                    }
+                                },
+                                { new: true, session }
+                            );
+
+                            await TeamModel.findOneAndUpdate(
+                                { ...txCtx.scopeFilter, _id: team._id },
+                                {
+                                    $set: {
+                                        lineupReviewRequired: true,
+                                        lineupReviewReason: deferReason
+                                    }
+                                },
+                                { session }
+                            );
+
+                            await SeasonModel.findByIdAndUpdate(
+                                txCtx.seasonId,
+                                {
+                                    $push: {
+                                        auditLog: {
+                                            adminId: pending.adminId,
+                                            operation: 'REPLACE_PLAYER_DEFERRED',
+                                            reason: deferReason,
+                                            affectedCollection: 'PlayerReplacement',
+                                            affectedIds: [String(pending._id), String(outgoingRaw._id), String(incomingRaw._id)],
+                                            before: { effectiveWeek: pending.effectiveWeek, teamCode: pending.teamCode },
+                                            after: { effectiveWeek: nextWeek, status: 'PENDING', deferredReason: deferReason },
+                                            timestamp: now
+                                        }
+                                    }
+                                },
+                                { session }
+                            );
+
+                            outcome = { type: 'deferred', doc: deferredDoc, deferReason };
+                            return;
+                        }
 
                         await PlayerModel.findOneAndUpdate(
                             {
@@ -1567,10 +1722,125 @@ export async function activateDuePendingReplacements(seasonId, options = {}, dep
                 failureReason: outcome.doc.failureReason,
                 status: 'FAILED'
             });
+        } else if (outcome?.type === 'deferred' && outcome.doc) {
+            deferred.push(outcome.doc);
+            emitReplacementEvent(io, ctx.seasonId, 'replacement:deferred', {
+                seasonId: String(ctx.seasonId),
+                teamCode: pending.teamCode,
+                replacementId: String(pending._id),
+                deferredFromWeek: targetWeek,
+                effectiveWeek: outcome.doc.effectiveWeek,
+                reason: outcome.deferReason,
+                status: 'PENDING'
+            });
         }
     }
 
-    return { applied, failed };
+    return { applied, failed, deferred };
+}
+
+/**
+ * Safely cancels a PENDING replacement (e.g., before closing a season),
+ * releasing the incoming player's reservation without altering team ownership.
+ */
+export async function cancelPendingReplacement(seasonId, replacementId, adminUser, reasonInput = '', deps = {}) {
+    assertAdminActor(adminUser);
+    if (!mongoose.Types.ObjectId.isValid(String(replacementId || ''))) {
+        throw new PlayerReplacementError('Valid replacementId is required.', 400, 'INVALID_REPLACEMENT_ID');
+    }
+    const reason = validateReason(reasonInput || 'Cancelled by admin before execution');
+    const mongooseLib = deps.mongoose || mongoose;
+    const PlayerReplacementModel = deps.PlayerReplacement || PlayerReplacement;
+    const SeasonModel = deps.Season || Season;
+    const io = deps.io || null;
+    const ctx = await (deps.getSeasonContext || getSeasonContext)(seasonId);
+
+    const session = await mongooseLib.startSession();
+    let cancelledDoc = null;
+
+    try {
+        await session.withTransaction(async () => {
+            const pending = await attachSession(
+                PlayerReplacementModel.findOne({
+                    _id: replacementId,
+                    seasonId: ctx.seasonId,
+                    status: 'PENDING'
+                }),
+                session
+            );
+            if (!pending) {
+                throw new PlayerReplacementError(
+                    'Pending replacement not found (it may already be applied, failed, or cancelled).',
+                    404,
+                    'PENDING_REPLACEMENT_NOT_FOUND'
+                );
+            }
+
+            const now = new Date();
+            await ctx.models.Player.findOneAndUpdate(
+                {
+                    ...ctx.scopeFilter,
+                    _id: pending.incomingPlayerId,
+                    reservedForReplacementId: pending._id
+                },
+                {
+                    $set: {
+                        reservedForReplacementId: null,
+                        reservedForTeam: null
+                    }
+                },
+                { session }
+            );
+
+            cancelledDoc = await PlayerReplacementModel.findOneAndUpdate(
+                { _id: pending._id, status: 'PENDING' },
+                {
+                    $set: {
+                        status: 'CANCELLED',
+                        cancelledAt: now,
+                        cancelledBy: adminUser.userId,
+                        cancellationReason: reason
+                    }
+                },
+                { new: true, session }
+            );
+
+            await SeasonModel.findByIdAndUpdate(
+                ctx.seasonId,
+                {
+                    $push: {
+                        auditLog: {
+                            adminId: adminUser.userId,
+                            operation: 'REPLACE_PLAYER_CANCELLED',
+                            reason,
+                            affectedCollection: 'PlayerReplacement',
+                            affectedIds: [String(pending._id), String(pending.outgoingPlayerId), String(pending.incomingPlayerId)],
+                            before: { status: 'PENDING', teamCode: pending.teamCode, effectiveWeek: pending.effectiveWeek },
+                            after: { status: 'CANCELLED', cancellationReason: reason },
+                            timestamp: now
+                        }
+                    }
+                },
+                { session }
+            );
+        });
+    } finally {
+        await session.endSession();
+    }
+
+    if (cancelledDoc) {
+        emitReplacementEvent(io, ctx.seasonId, 'replacement:cancelled', {
+            seasonId: String(ctx.seasonId),
+            teamCode: cancelledDoc.teamCode,
+            replacementId: String(cancelledDoc._id),
+            status: 'CANCELLED'
+        });
+    }
+
+    return {
+        success: true,
+        replacement: cancelledDoc
+    };
 }
 
 /**
@@ -1630,7 +1900,7 @@ export async function listSeasonReplacements(seasonId, filters = {}, deps = {}) 
     const PlayerReplacementModel = deps.PlayerReplacement || PlayerReplacement;
     const query = { seasonId: ctx.seasonId };
     if (filters.teamCode) query.teamCode = normalizeTeamCode(filters.teamCode);
-    if (filters.status && ['PENDING', 'APPLIED', 'FAILED'].includes(String(filters.status).toUpperCase())) {
+    if (filters.status && ['PENDING', 'APPLIED', 'FAILED', 'CANCELLED'].includes(String(filters.status).toUpperCase())) {
         query.status = String(filters.status).toUpperCase();
     }
 

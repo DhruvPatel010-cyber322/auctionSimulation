@@ -265,32 +265,22 @@ const RetentionRtmPage = () => {
             render: (row) => <span className="font-medium text-[#059669]">{toCr(row.remainingPurse)}</span>
         },
         {
-            key: 'baseRtm',
-            label: 'Base',
-            align: 'center',
-            numeric: true,
-            render: (row) => <span className="text-[#64748B]">{row.baseRtm}</span>
-        },
-        {
-            key: 'unusedRetention',
-            label: 'Unused Bonus',
-            align: 'center',
-            numeric: true,
-            render: (row) => <span className="text-[#2563EB]">+{row.unusedRetention}</span>
-        },
-        {
-            key: 'bonusRtm',
-            label: 'Admin Bonus',
-            align: 'center',
-            numeric: true,
-            render: (row) => <span className="text-[#D97706]">+{row.bonusRtm}</span>
-        },
-        {
-            key: 'usedRtm',
-            label: 'Used',
-            align: 'center',
-            numeric: true,
-            render: (row) => <span className="text-[#64748B]">-{row.usedRtm}</span>
+            key: 'rtmBreakdown',
+            label: 'RTM Breakdown',
+            render: (row) => (
+                <div className="text-[11px] tabular-nums space-y-0.5 whitespace-nowrap">
+                    <div className="text-[#111827]">
+                        <span className="text-[#64748B]">Base:</span> <strong>{row.baseRtm}</strong>
+                        <span className="mx-1.5 text-[#CBD5E1]">|</span>
+                        <span className="text-[#2563EB]">Unused: +{row.unusedRetention}</span>
+                    </div>
+                    <div className="text-[#111827]">
+                        <span className="text-[#D97706]">Bonus: +{row.bonusRtm}</span>
+                        <span className="mx-1.5 text-[#CBD5E1]">|</span>
+                        <span className="text-[#64748B]">Used: -{row.usedRtm}</span>
+                    </div>
+                </div>
+            )
         },
         {
             key: 'availableRtm',

@@ -772,9 +772,9 @@ export async function addGlobalPlayersToSeason(seasonId, globalPlayerIds = [], a
         const prevSeason = await SeasonModel.findById(ctx.seasonDoc.previousSeasonId).lean();
         if (prevSeason && String(prevSeason.tournamentId) === String(ctx.parentTournamentId)) {
             if (prevSeason.usesLegacyCollections || prevSeason.isDefaultLegacy) {
-                const prevLegacy = await MasterPlayerModel.find({}).select('_id globalPlayerId soldToTeam soldPrice').lean();
+                const prevLegacy = await MasterPlayerModel.find({}).select('_id globalPlayerId status soldToTeam soldPrice').lean();
                 for (const p of prevLegacy) {
-                    if (p.soldToTeam) {
+                    if (['SOLD', 'RETAINED'].includes(p.status) && p.soldToTeam) {
                         const info = { formerTeamCode: p.soldToTeam, formerSoldPrice: p.soldPrice ?? null };
                         formerInfoByIdentity.set(String(p._id), info);
                         if (p.globalPlayerId) formerInfoByIdentity.set(String(p.globalPlayerId), info);
@@ -782,10 +782,10 @@ export async function addGlobalPlayersToSeason(seasonId, globalPlayerIds = [], a
                 }
             } else {
                 const prevScoped = await SeasonPlayerModel.find({ seasonId: prevSeason._id })
-                    .select('globalPlayerId masterPlayerId soldToTeam soldPrice')
+                    .select('globalPlayerId masterPlayerId status soldToTeam soldPrice')
                     .lean();
                 for (const sp of prevScoped) {
-                    if (sp.soldToTeam) {
+                    if (['SOLD', 'RETAINED'].includes(sp.status) && sp.soldToTeam) {
                         const info = { formerTeamCode: sp.soldToTeam, formerSoldPrice: sp.soldPrice ?? null };
                         if (sp.globalPlayerId) formerInfoByIdentity.set(String(sp.globalPlayerId), info);
                         if (sp.masterPlayerId) formerInfoByIdentity.set(String(sp.masterPlayerId), info);

@@ -718,4 +718,12 @@ export const activatePendingReplacements = async (seasonId, targetWeek = null) =
     return response.data;
 };
 
+export const cancelPendingReplacement = async (seasonId, replacementId, reason = '') => {
+    const response = await api.post(
+        `/api/v2/auth/admin/seasons/${seasonId}/replacements/${replacementId}/cancel`,
+        { reason }
+    );
+    return response.data;
+};
+
 export default api;

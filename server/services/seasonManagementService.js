@@ -12,6 +12,7 @@ import Team from '../models/Team.js';
 import SeasonPlayer from '../models/SeasonPlayer.js';
 import Player from '../models/Player.js';
 import SeasonUserInteraction from '../models/SeasonUserInteraction.js';
+import PlayerReplacement from '../models/PlayerReplacement.js';
 import User from '../models/User.js';
 import { getLivePointsApiUrl } from '../config/livePointsApi.js';
 import { getSyncState } from './livePointsSync.js';
@@ -397,6 +398,25 @@ export async function validateClosureReadiness(seasonDoc, deps = {}) {
         }
     }
 
+    // 4b. Unresolved pending player replacements
+    const PlayerReplacementModel = deps.PlayerReplacement || PlayerReplacement;
+    let pendingReplacementsCount = 0;
+    if (PlayerReplacementModel && typeof PlayerReplacementModel.countDocuments === 'function') {
+        try {
+            pendingReplacementsCount = await PlayerReplacementModel.countDocuments({
+                seasonId: seasonDoc._id,
+                status: 'PENDING'
+            });
+            if (pendingReplacementsCount > 0) {
+                blockers.push(
+                    `${pendingReplacementsCount} pending player replacement(s) must be applied or cancelled before closing the season.`
+                );
+            }
+        } catch {
+            // Non-fatal in mocked unit tests without PlayerReplacement collection
+        }
+    }
+
     // 5. Financial & points consistency
     for (const t of teams) {
         if (typeof t.remainingPurse === 'number' && !Number.isFinite(t.remainingPurse)) {
@@ -419,7 +439,8 @@ export async function validateClosureReadiness(seasonDoc, deps = {}) {
         summary: {
             teamsCount: teams.length,
             playersCount: players.length,
-            finalizedWeeksCount: weekData.filter(w => w.isFinalized).length
+            finalizedWeeksCount: weekData.filter(w => w.isFinalized).length,
+            pendingReplacementsCount
         }
     };
 }

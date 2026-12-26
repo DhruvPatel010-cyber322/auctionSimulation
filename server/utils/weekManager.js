@@ -270,12 +270,19 @@ export const startNewWeek = async (tournamentId = null, options = {}) => {
     const tournament = ctx.tournament;
     const currentWeek = tournament.currentWeek;
 
-    // Activate any due PENDING player replacements BEFORE freezing this week's Playing XI snapshots
+    // Activate any due PENDING player replacements BEFORE freezing this week's Playing XI snapshots.
+    // requireValidLineupForLock ensures a single team's pending swap NEVER freezes an invalid XI
+    // and never interrupts scoring/locking for other franchises.
     if (typeof options.activatePendingReplacements !== 'function' && options.skipPendingReplacements !== true) {
-        await activateDuePendingReplacements(ctx.seasonId, {
-            targetWeek: currentWeek,
-            io: options.io || null
-        });
+        try {
+            await activateDuePendingReplacements(ctx.seasonId, {
+                targetWeek: currentWeek,
+                requireValidLineupForLock: true,
+                io: options.io || null
+            });
+        } catch (err) {
+            console.error('[WeekManager] Non-fatal pending replacement activation error:', err.message);
+        }
     } else if (typeof options.activatePendingReplacements === 'function') {
         await options.activatePendingReplacements(ctx.seasonId, currentWeek);
     }

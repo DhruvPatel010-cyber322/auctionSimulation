@@ -69,7 +69,7 @@ const AdminLayoutInner = ({ children }) => {
     const isMoreActive = mobileOpen || !mobilePrimaryItems.some((item) => isPathActive(item.path));
 
     return (
-        <div className="min-h-screen bg-[#F8FAFC] text-[#111827] flex overflow-x-hidden">
+        <div className="min-h-screen bg-[#F8FAFC] text-[#111827] flex overflow-x-clip">
             <AdminSidebar
                 collapsed={collapsed}
                 onToggleCollapse={() => setCollapsed((prev) => !prev)}
@@ -82,7 +82,7 @@ const AdminLayoutInner = ({ children }) => {
                 <div className="md:hidden">
                     <AdminContextBar compactMobile />
                 </div>
-                <main className="flex-1 p-3 sm:p-6 lg:p-8 pb-[calc(4.75rem+env(safe-area-inset-bottom))] lg:pb-8 max-w-7xl w-full mx-auto overflow-x-hidden">
+                <main className="flex-1 p-3 sm:p-6 lg:p-8 pb-[calc(4.75rem+env(safe-area-inset-bottom))] lg:pb-8 max-w-7xl w-full mx-auto overflow-x-clip">
                     <ErrorBoundary resetKey={location.pathname}>
                         <Suspense fallback={<RouteFallback label="Loading view..." />}>
                             {children || <Outlet />}

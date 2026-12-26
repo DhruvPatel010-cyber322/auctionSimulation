@@ -87,7 +87,7 @@ const playerReplacementSchema = new mongoose.Schema(
         },
         status: {
             type: String,
-            enum: ['PENDING', 'APPLIED', 'FAILED'],
+            enum: ['PENDING', 'APPLIED', 'FAILED', 'CANCELLED'],
             default: 'APPLIED',
             index: true
         },
@@ -139,7 +139,16 @@ const playerReplacementSchema = new mongoose.Schema(
         },
         appliedAt: { type: Date, default: null },
         failedAt: { type: Date, default: null },
-        failureReason: { type: String, default: null }
+        failureReason: { type: String, default: null },
+        cancelledAt: { type: Date, default: null },
+        cancelledBy: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: 'User',
+            default: null
+        },
+        cancellationReason: { type: String, default: null },
+        deferredFromWeek: { type: Number, default: null },
+        deferredReason: { type: String, default: null }
     },
     { timestamps: true }
 );

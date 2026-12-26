@@ -45,6 +45,16 @@ const MainLayout = () => {
     const [showEndedModal, setShowEndedModal] = useState(false);
 
     const activeSeasonId = team?.seasonId || team?.tournamentId || null;
+    const isHistoricalSeason = Boolean(
+        team?.readOnly ||
+        seasonEntryStatus?.isReadOnly ||
+        seasonEntryStatus?.status === 'CLOSED' ||
+        seasonEntryStatus?.status === 'ARCHIVED' ||
+        seasonEntryStatus?.seasonPhase === 'SEASON_ENDED' ||
+        seasonEntryStatus?.season?.status === 'CLOSED' ||
+        seasonEntryStatus?.season?.status === 'ARCHIVED' ||
+        seasonEntryStatus?.season?.seasonPhase === 'SEASON_ENDED'
+    );
 
     const teamDetails = useMemo(() => {
         if (!team) return null;
@@ -410,10 +420,16 @@ const MainLayout = () => {
                         <h1 className="text-xl font-black text-auction-primary">Auction <span className="text-auction-secondary">Arena</span></h1>
                     </div>
                     <div className="hidden md:block flex-1 ml-8">
-                        <div className="group relative flex items-center gap-2 cursor-help">
+                        {isHistoricalSeason ? (
+                            <div className="inline-flex items-center gap-1.5 bg-slate-100 border border-slate-200 px-3 py-1 rounded-full">
+                                <Lock size={12} className="text-slate-500" />
+                                <span className="text-[11px] font-bold text-slate-600">Historical Season</span>
+                            </div>
+                        ) : (
+                        <div className="group relative flex items-center gap-2 cursor-help w-fit">
                             <span className="flex h-2 w-2 rounded-full bg-green-500 animate-pulse"></span>
                             <div className="bg-green-50 border border-green-100 px-3 py-1 rounded-full flex items-center gap-2">
-                                <span className="text-[10px] font-black uppercase tracking-tighter text-green-600">Teams</span>
+                                <span className="text-[10px] font-black uppercase tracking-tighter text-green-600">Teams Online</span>
                                 <span className="text-sm font-black text-gray-900 tabular-nums">{activeUsers.length}</span>
                                 {activePresence.adminsOnline > 0 && (
                                     <span className="text-[10px] font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 rounded-full">
@@ -444,6 +460,7 @@ const MainLayout = () => {
                                 )}
                             </div>
                         </div>
+                        )}
                     </div>
 
                     {/* User Menu / Right Side */}

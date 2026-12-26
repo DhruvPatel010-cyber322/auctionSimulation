@@ -15,6 +15,7 @@ const TeamDetailsPanel = ({
     onAssignOwner,
     onUnassignOwner,
     onReplacePlayer,
+    onCancelPendingReplacement,
     onClose
 }) => {
     const [selectedUserId, setSelectedUserId] = useState('');
@@ -111,6 +112,23 @@ const TeamDetailsPanel = ({
                                 {team.overseasCount ?? 0} / {maxOverseas}
                             </p>
                         </div>
+                    </div>
+
+                    {/* Playing XI Status Summary */}
+                    <div className="p-3.5 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] space-y-1.5">
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className="font-semibold text-[#111827]">Playing XI Status</span>
+                            <span className="tabular-nums text-[#475569]">
+                                {(team.playing11 || []).length} / 11 selected
+                                {team.captain ? ' · C set' : ' · C unset'}
+                                {team.viceCaptain ? ' · VC set' : ' · VC unset'}
+                            </span>
+                        </div>
+                        {(team.lineupReviewRequired || team.captainReassignmentRequired || team.viceCaptainReassignmentRequired) && (
+                            <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded px-2.5 py-1.5">
+                                {team.lineupReviewReason || 'Lineup review required after player replacement.'}
+                            </p>
+                        )}
                     </div>
 
                     {/* Season 2+ Retention & RTM Summary */}
@@ -273,9 +291,24 @@ const TeamDetailsPanel = ({
                                                 <StatusBadge
                                                     label={r.status}
                                                     variant={
-                                                        r.status === 'APPLIED' ? 'green' : r.status === 'PENDING' ? 'gold' : 'red'
+                                                        r.status === 'APPLIED'
+                                                            ? 'green'
+                                                            : r.status === 'PENDING'
+                                                                ? 'gold'
+                                                                : r.status === 'CANCELLED'
+                                                                    ? 'neutral'
+                                                                    : 'red'
                                                     }
                                                 />
+                                                {r.status === 'PENDING' && !isReadOnly && onCancelPendingReplacement && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => onCancelPendingReplacement(r)}
+                                                        className="px-2 py-0.5 rounded border border-red-200 bg-white hover:bg-red-50 text-[10px] font-semibold text-[#DC2626]"
+                                                    >
+                                                        Cancel
+                                                    </button>
+                                                )}
                                             </div>
                                         </div>
                                         <p className="text-[11px] text-[#64748B]">
@@ -287,6 +320,8 @@ const TeamDetailsPanel = ({
                                                 <span>Excl. pre-join: <strong className="text-amber-700">{r.incomingPreJoinPoints} pts</strong></span>
                                             )}
                                             <span>Purse impact: <strong>₹0 Cr</strong></span>
+                                            {r.deferredReason && <span className="text-amber-700">{r.deferredReason}</span>}
+                                            {r.cancellationReason && <span className="text-slate-600">Cancelled: {r.cancellationReason}</span>}
                                             {r.failureReason && <span className="text-red-600">Failed: {r.failureReason}</span>}
                                         </div>
                                     </div>

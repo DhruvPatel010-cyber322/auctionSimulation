@@ -7,6 +7,7 @@ import { cn } from '../lib/utils';
 import { useAuth } from '../context/AuthContext';
 import { API_BASE_URL as API_URL } from '../config';
 import TeamLogo from '../components/TeamLogo';
+import PlayerAvatar from '../components/PlayerAvatar';
 import { PageErrorState } from '../components/FormFeedback';
 import EmptyState from '../components/admin/EmptyState';
 import { extractApiError, retryReadOperation } from '../utils/errorHandling';
@@ -23,6 +24,7 @@ function getGroupedPlayers(players) {
     if (!Array.isArray(players)) return groups;
 
     players.forEach(p => {
+        if (!p || p.status === 'REPLACED') return;
         let role = p.role;
         if (role === 'Wicketkeeper') role = 'Wicket Keeper';
         if (role === 'All-Rounder') role = 'All Rounder';
@@ -341,23 +343,23 @@ const TeamsPage = () => {
 
             {selectedTeam ? (
                 <div className="space-y-3 sm:space-y-5">
-                    {/* Compact Profile + 2x2 Stats */}
-                    <div className="bg-white rounded-2xl sm:rounded-3xl p-3.5 sm:p-6 shadow-sm border border-gray-100 flex flex-col md:flex-row md:items-center gap-3.5 sm:gap-6">
-                        <div className="flex items-center gap-3 sm:gap-4 min-w-0 flex-1">
-                            <div className="w-12 h-12 sm:w-20 sm:h-20 flex-shrink-0 bg-gray-50 rounded-2xl border border-gray-200 p-1.5 flex items-center justify-center">
+                    {/* Compact Franchise Summary (tight desktop layout, compact mobile) */}
+                    <div className="bg-white rounded-2xl p-3.5 sm:p-4 lg:p-5 shadow-sm border border-gray-100 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3.5 lg:gap-6">
+                        <div className="flex items-center gap-3 sm:gap-4 min-w-0">
+                            <div className="w-12 h-12 sm:w-14 sm:h-14 flex-shrink-0 bg-gray-50 rounded-xl border border-gray-200 p-1.5 flex items-center justify-center">
                                 <TeamLogo
                                     team={selectedTeam}
                                     className="w-full h-full object-contain"
-                                    fallbackClassName="w-full h-full text-lg font-black text-gray-400"
+                                    fallbackClassName="w-full h-full text-base font-black text-gray-400"
                                 />
                             </div>
-                            <div className="min-w-0 flex-1">
-                                <h1 className="text-lg sm:text-3xl font-black text-gray-900 tracking-tight leading-tight truncate">
+                            <div className="min-w-0">
+                                <h1 className="text-lg sm:text-2xl font-black text-gray-900 tracking-tight leading-tight break-words">
                                     {selectedTeam.name}
                                 </h1>
-                                <div className="mt-1 flex items-center gap-2">
+                                <div className="mt-1 flex flex-wrap items-center gap-2">
                                     {selectedTeam.ownerUsername ? (
-                                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-gray-900 text-white rounded-full font-bold text-[11px] sm:text-xs">
+                                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-gray-900 text-white rounded-full font-bold text-[11px]">
                                             <User size={11} className="text-blue-400" />
                                             @{selectedTeam.ownerUsername}
                                         </span>
@@ -370,28 +372,28 @@ const TeamsPage = () => {
                             </div>
                         </div>
 
-                        <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-2 gap-2 sm:gap-2.5 md:w-[300px] shrink-0">
-                            <div className="bg-gray-50 rounded-xl p-2.5 border border-gray-100">
-                                <div className="text-[10px] uppercase font-bold text-gray-400">Purse Left</div>
-                                <div className="text-sm sm:text-lg font-black text-emerald-700 tabular-nums whitespace-nowrap">
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3 lg:min-w-[440px] shrink-0">
+                            <div className="bg-emerald-50/60 rounded-xl px-3 py-2 border border-emerald-100">
+                                <div className="text-[10px] uppercase font-bold text-emerald-700/80">Purse Left</div>
+                                <div className="text-sm sm:text-base font-black text-emerald-700 tabular-nums whitespace-nowrap">
                                     {formatCurrency(selectedTeam.budget ?? selectedTeam.remainingPurse)}
                                 </div>
                             </div>
-                            <div className="bg-gray-50 rounded-xl p-2.5 border border-gray-100">
-                                <div className="text-[10px] uppercase font-bold text-gray-400">Spent</div>
-                                <div className="text-sm sm:text-lg font-black text-gray-900 tabular-nums whitespace-nowrap">
+                            <div className="bg-gray-50 rounded-xl px-3 py-2 border border-gray-100">
+                                <div className="text-[10px] uppercase font-bold text-gray-500">Spent</div>
+                                <div className="text-sm sm:text-base font-black text-gray-900 tabular-nums whitespace-nowrap">
                                     {formatCurrency(selectedTeam.totalSpent)}
                                 </div>
                             </div>
-                            <div className="bg-gray-50 rounded-xl p-2.5 border border-gray-100">
-                                <div className="text-[10px] uppercase font-bold text-gray-400">Squad</div>
-                                <div className="text-sm sm:text-lg font-black text-gray-900 tabular-nums">
+                            <div className="bg-gray-50 rounded-xl px-3 py-2 border border-gray-100">
+                                <div className="text-[10px] uppercase font-bold text-gray-500">Squad</div>
+                                <div className="text-sm sm:text-base font-black text-gray-900 tabular-nums">
                                     {selectedTeam.squadSize ?? 0}<span className="text-xs font-bold text-gray-400">/{maxSquad}</span>
                                 </div>
                             </div>
-                            <div className="bg-gray-50 rounded-xl p-2.5 border border-gray-100">
-                                <div className="text-[10px] uppercase font-bold text-gray-400">Overseas</div>
-                                <div className="text-sm sm:text-lg font-black text-gray-900 tabular-nums">
+                            <div className="bg-gray-50 rounded-xl px-3 py-2 border border-gray-100">
+                                <div className="text-[10px] uppercase font-bold text-gray-500">Overseas</div>
+                                <div className="text-sm sm:text-base font-black text-gray-900 tabular-nums">
                                     {selectedTeam.overseasCount ?? 0}<span className="text-xs font-bold text-gray-400">/{maxOS}</span>
                                 </div>
                             </div>
@@ -438,35 +440,62 @@ const TeamsPage = () => {
                                                 </div>
                                             ) : (
                                                 <div className="divide-y divide-gray-50">
-                                                    {players.map(p => (
-                                                        <div key={p._id || p.id || p.name} className="py-2 flex items-center justify-between gap-2.5">
-                                                            <div className="flex items-center gap-2.5 min-w-0">
-                                                                <div className="w-9 h-9 rounded-full bg-gray-100 border border-gray-200 overflow-hidden shrink-0">
-                                                                    {p.image ? (
-                                                                        <img src={p.image} alt={p.name} className="w-full h-full object-cover" />
-                                                                    ) : (
-                                                                        <div className="w-full h-full flex items-center justify-center text-gray-300">
-                                                                            <User size={15} />
+                                                    {players.map(p => {
+                                                        const isReplacement = p.acquiredVia === 'REPLACEMENT';
+                                                        const isTraded = p.hasBeenTraded || p.acquiredVia === 'TRADE' || Number(p.soldPrice) === -1;
+                                                        const isRetained = Boolean(p.isRetained || p.status === 'RETAINED' || p.acquiredVia === 'RETENTION');
+                                                        const authoritativePrice = isReplacement
+                                                            ? 0
+                                                            : isRetained && p.retentionPrice != null
+                                                                ? Number(p.retentionPrice)
+                                                                : (p.soldPrice != null && Number(p.soldPrice) >= 0 ? Number(p.soldPrice) : null);
+
+                                                        const acqLabel = isReplacement
+                                                            ? 'Replacement'
+                                                            : isRetained
+                                                                ? 'Retained'
+                                                                : isTraded
+                                                                    ? 'Trade'
+                                                                    : 'Auction';
+                                                        const acqClass = isReplacement
+                                                            ? 'bg-sky-50 text-sky-700 border-sky-200'
+                                                            : isRetained
+                                                                ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                                                : isTraded
+                                                                    ? 'bg-purple-50 text-purple-700 border-purple-200'
+                                                                    : 'bg-gray-50 text-gray-600 border-gray-200';
+
+                                                        return (
+                                                            <div key={p._id || p.id || p.name} className="py-2.5 flex items-center justify-between gap-2.5">
+                                                                <div className="flex items-center gap-2.5 min-w-0">
+                                                                    <PlayerAvatar
+                                                                        src={p.image}
+                                                                        alt={p.name}
+                                                                        className="w-9 h-9 rounded-full bg-gray-100 border border-gray-200"
+                                                                        iconSize={15}
+                                                                        iconClassName="text-gray-400"
+                                                                    />
+                                                                    <div className="min-w-0">
+                                                                        <p className="font-bold text-xs sm:text-sm text-gray-900 leading-snug break-words flex items-center gap-1 flex-wrap">
+                                                                            <span>{p.name}</span>
+                                                                            {p.isOverseas && <Plane size={11} className="text-blue-500 shrink-0" title="Overseas player" />}
+                                                                        </p>
+                                                                        <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                                                                            <span className="text-[10px] font-semibold text-gray-500 uppercase">{p.role}</span>
+                                                                            <span className={cn('text-[9px] font-bold px-1.5 py-0.5 rounded border uppercase tracking-wide', acqClass)}>
+                                                                                {acqLabel}
+                                                                            </span>
                                                                         </div>
-                                                                    )}
+                                                                    </div>
                                                                 </div>
-                                                                <div className="min-w-0">
-                                                                    <p className="font-bold text-xs sm:text-sm text-gray-900 truncate flex items-center gap-1">
-                                                                        <span className="truncate">{p.name}</span>
-                                                                        {p.isOverseas && <Plane size={11} className="text-blue-500 shrink-0" />}
-                                                                    </p>
-                                                                    <p className="text-[10px] font-semibold text-gray-400 uppercase">{p.role}</p>
-                                                                </div>
+                                                                <span className="text-xs font-bold text-gray-800 tabular-nums whitespace-nowrap shrink-0 text-right">
+                                                                    {authoritativePrice != null
+                                                                        ? formatCurrency(authoritativePrice)
+                                                                        : '—'}
+                                                                </span>
                                                             </div>
-                                                            <span className="text-xs font-bold text-gray-700 tabular-nums whitespace-nowrap shrink-0">
-                                                                {p.acquiredVia === 'REPLACEMENT'
-                                                                    ? 'Replacement'
-                                                                    : Number(p.soldPrice) === -1
-                                                                        ? 'Traded'
-                                                                        : formatCurrency(p.soldPrice)}
-                                                            </span>
-                                                        </div>
-                                                    ))}
+                                                        );
+                                                    })}
                                                 </div>
                                             )}
                                         </div>
@@ -476,11 +505,12 @@ const TeamsPage = () => {
                         })}
 
                         {Array.isArray(selectedTeam.replacementHistory) && selectedTeam.replacementHistory.length > 0 && (
-                            <div className="bg-white rounded-xl border border-gray-200 p-3.5 space-y-2.5">
-                                <h4 className="text-xs font-bold uppercase tracking-wide text-gray-700">
-                                    Replacement History ({selectedTeam.replacementHistory.length})
-                                </h4>
-                                <div className="space-y-2">
+                            <details className="bg-white rounded-2xl border border-gray-200 md:col-span-2 xl:col-span-4 group">
+                                <summary className="px-4 py-3 cursor-pointer list-none flex items-center justify-between gap-2 text-xs font-bold uppercase tracking-wide text-gray-700 hover:bg-gray-50 rounded-2xl">
+                                    <span>Replacement History ({selectedTeam.replacementHistory.length})</span>
+                                    <ChevronDown size={15} className="text-gray-400 transition-transform group-open:rotate-180" />
+                                </summary>
+                                <div className="px-4 pb-3.5 pt-1 border-t border-gray-100 grid grid-cols-1 md:grid-cols-2 gap-2.5">
                                     {selectedTeam.replacementHistory.map((r) => (
                                         <div key={r._id || r.operationId} className="p-2.5 rounded-lg bg-gray-50 border border-gray-100 text-xs space-y-1">
                                             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -493,21 +523,30 @@ const TeamsPage = () => {
                                                         ? 'bg-emerald-100 text-emerald-700'
                                                         : r.status === 'PENDING'
                                                             ? 'bg-amber-100 text-amber-800'
-                                                            : 'bg-red-100 text-red-700'
+                                                            : r.status === 'CANCELLED'
+                                                                ? 'bg-slate-200 text-slate-700'
+                                                                : 'bg-red-100 text-red-700'
                                                 )}>
                                                     {r.status} · W{r.effectiveWeek}
                                                 </span>
                                             </div>
-                                            <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-gray-500">
+                                            {r.reason && (
+                                                <p className="text-[11px] text-gray-600">{r.reason}</p>
+                                            )}
+                                            <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-gray-500 tabular-nums">
                                                 <span>Preserved: <strong className="text-emerald-700">{r.historicalContributionPreserved?.total ?? 0} pts</strong></span>
                                                 {Number(r.incomingPreJoinPoints || 0) > 0 && (
                                                     <span>Excl. pre-join: <strong className="text-amber-700">{r.incomingPreJoinPoints} pts</strong></span>
                                                 )}
+                                                <span>Purse impact: <strong>₹0 Cr</strong></span>
                                             </div>
+                                            {r.deferredReason && (
+                                                <p className="text-[11px] text-amber-700">{r.deferredReason}</p>
+                                            )}
                                         </div>
                                     ))}
                                 </div>
-                            </div>
+                            </details>
                         )}
                     </div>
                 </div>

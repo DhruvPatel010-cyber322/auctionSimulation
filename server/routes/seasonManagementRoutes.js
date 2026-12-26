@@ -51,7 +51,8 @@ import {
     executePlayerReplacement,
     listTeamReplacements,
     listSeasonReplacements,
-    activateDuePendingReplacements
+    activateDuePendingReplacements,
+    cancelPendingReplacement
 } from '../services/playerReplacementService.js';
 import { buildAuctionPayload } from '../services/auctionSetService.js';
 import SeasonTeam from '../models/SeasonTeam.js';
@@ -709,6 +710,24 @@ router.post('/admin/seasons/:id/replacements/activate-pending', protect, require
         res.json({ success: true, ...data });
     } catch (err) {
         handleSeasonError(res, err, 'Failed to activate pending replacements.');
+    }
+});
+
+router.post('/admin/seasons/:id/replacements/:replacementId/cancel', protect, requireAdmin, async (req, res) => {
+    try {
+        const data = await cancelPendingReplacement(
+            req.params.id,
+            req.params.replacementId,
+            req.user,
+            req.body?.reason || '',
+            { io: req.io || null }
+        );
+        res.json({
+            ...data,
+            message: 'Pending player replacement cancelled and incoming player reservation released.'
+        });
+    } catch (err) {
+        handleSeasonError(res, err, 'Failed to cancel pending replacement.');
     }
 });
 

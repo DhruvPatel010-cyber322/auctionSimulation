@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Clock, Gavel, Globe, User, CheckCircle2, Layers } from 'lucide-react';
+import { Clock, Gavel, Globe, CheckCircle2, Layers } from 'lucide-react';
 import StatusBadge from './StatusBadge';
+import PlayerAvatar from '../PlayerAvatar';
 import PreviousFantasyTeamCard from '../PreviousFantasyTeamCard';
 import { toCr } from '../../utils/formatCurrency';
 import { computeRemainingSeconds } from '../../utils/clockSync';
@@ -274,22 +275,18 @@ const AuctionPlayerPanel = ({
             {currentPlayer ? (
                 <div className="flex flex-col sm:flex-row gap-3.5 sm:gap-5 items-center sm:items-start">
                     <div className="flex justify-center shrink-0">
-                        {currentPlayer.image ? (
-                            <img
-                                src={currentPlayer.image}
-                                alt={currentPlayer.name}
-                                className="w-24 h-24 sm:w-28 sm:h-28 rounded-xl object-cover bg-[#F8FAFC] border border-[#E2E8F0]"
-                            />
-                        ) : (
-                            <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] flex items-center justify-center text-[#94A3B8]">
-                                <User size={34} />
-                            </div>
-                        )}
+                        <PlayerAvatar
+                            src={currentPlayer.image}
+                            alt={currentPlayer.name}
+                            className="w-24 h-24 sm:w-28 sm:h-28 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0]"
+                            iconSize={34}
+                            iconClassName="text-[#94A3B8]"
+                        />
                     </div>
 
                     <div className="flex-1 min-w-0 w-full space-y-2.5 text-center sm:text-left">
                         <div>
-                            <h3 className="text-lg sm:text-xl font-semibold text-[#111827] tracking-tight truncate">
+                            <h3 className="text-lg sm:text-xl font-semibold text-[#111827] tracking-tight break-words">
                                 {currentPlayer.name}
                             </h3>
                             <div className="mt-1 flex flex-wrap items-center justify-center sm:justify-start gap-1.5 text-xs text-[#64748B]">
@@ -297,10 +294,8 @@ const AuctionPlayerPanel = ({
                                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#F8FAFC] border border-[#E2E8F0] text-[11px] text-[#111827]">
                                     <Globe size={11} className="text-[#64748B]" />
                                     {currentPlayer.country || 'Unknown'}
+                                    {(currentPlayer.isOverseas || (currentPlayer.country && currentPlayer.country !== 'India' && currentPlayer.country !== 'IND')) ? ' · Overseas' : ''}
                                 </span>
-                                {(currentPlayer.isOverseas || (currentPlayer.country && currentPlayer.country !== 'India' && currentPlayer.country !== 'IND')) && (
-                                    <StatusBadge label="Overseas" variant="gold" />
-                                )}
                             </div>
                         </div>
 

@@ -278,10 +278,10 @@ export async function createSeasonUnderTournament(parentTournamentId, payload, a
     if (resolvedPrevSeason) {
         if (resolvedPrevSeason.usesLegacyCollections || resolvedPrevSeason.isDefaultLegacy) {
             const s1Players = await MasterPlayerModel.find({})
-                .select('_id globalPlayerId soldToTeam soldPrice')
+                .select('_id globalPlayerId status soldToTeam soldPrice')
                 .lean();
             for (const p of s1Players) {
-                if (p.soldToTeam) {
+                if (['SOLD', 'RETAINED'].includes(p.status) && p.soldToTeam) {
                     const info = {
                         formerTeamCode: p.soldToTeam,
                         formerSoldPrice: p.soldPrice ?? null
@@ -294,10 +294,10 @@ export async function createSeasonUnderTournament(parentTournamentId, payload, a
             }
         } else {
             const prevPlayers = await SeasonPlayerModel.find({ seasonId: resolvedPrevSeason._id })
-                .select('globalPlayerId masterPlayerId soldToTeam soldPrice')
+                .select('globalPlayerId masterPlayerId status soldToTeam soldPrice')
                 .lean();
             for (const p of prevPlayers) {
-                if (p.soldToTeam) {
+                if (['SOLD', 'RETAINED'].includes(p.status) && p.soldToTeam) {
                     const info = {
                         formerTeamCode: p.soldToTeam,
                         formerSoldPrice: p.soldPrice ?? null

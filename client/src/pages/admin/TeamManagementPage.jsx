@@ -21,6 +21,7 @@ import {
     getAuctionStatus,
     getRetentionSummary,
     getSeasonReplacements,
+    cancelPendingReplacement,
     assignSeasonTeam,
     unassignSeasonTeam,
     lockSeasonPlayingXI,
@@ -481,6 +482,15 @@ const TeamManagementPage = () => {
                 onAssignOwner={handleAssignOwner}
                 onUnassignOwner={handleUnassignOwner}
                 onReplacePlayer={(t, p) => setReplaceTarget({ team: t, player: p })}
+                onCancelPendingReplacement={async (r) => {
+                    try {
+                        await cancelPendingReplacement(selectedSeasonId, r._id, 'Cancelled by admin from Team Inspect');
+                        setSuccessMsg(`Cancelled pending replacement for ${r.outgoingPlayerName} → ${r.incomingPlayerName}.`);
+                        await loadTeamWorkspace();
+                    } catch (err) {
+                        setError(err?.response?.data?.message || err?.message || 'Failed to cancel pending replacement.');
+                    }
+                }}
                 onClose={() => setInspectTeamCode(null)}
             />
 

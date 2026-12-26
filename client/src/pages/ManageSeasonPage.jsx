@@ -527,15 +527,19 @@ const ManageSeasonPage = () => {
                                 </p>
                             </div>
 
-                            {closureReadiness?.ready ? (
+                            {isEndedOrClosed ? (
+                                <div className="p-3.5 rounded-lg bg-slate-50 border border-[#E2E8F0] text-[#475569] text-xs font-medium">
+                                    This season is permanently closed and archived (read-only).
+                                </div>
+                            ) : closureReadiness?.ready ? (
                                 <div className="p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-medium">
-                                    All closure preconditions satisfied. Safe to close season.
+                                    All authoritative closure preconditions satisfied. Ready to end season.
                                 </div>
                             ) : (
                                 <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs space-y-1">
                                     <p className="font-semibold">Closure Blockers:</p>
                                     <ul className="list-disc pl-4 space-y-0.5">
-                                        {(closureReadiness?.blockers || []).map((b, i) => (
+                                        {(closureReadiness?.blockers || ['Closure readiness could not be verified yet.']).map((b, i) => (
                                             <li key={i}>{b}</li>
                                         ))}
                                     </ul>

@@ -5,7 +5,7 @@ const Tabs = ({ tabs = [], activeTab, onChange, className = '' }) => {
     return (
         <div
             className={cn(
-                'flex items-center gap-1 border-b border-[#E2E8F0] overflow-x-auto',
+                'flex items-center gap-1 border-b border-[#E2E8F0] overflow-x-auto overflow-y-hidden',
                 className
             )}
             role="tablist"

@@ -17,6 +17,7 @@ import {
 import { cn } from '../../lib/utils';
 
 const SeasonResetDangerZone = ({ seasonId, season, onResetComplete, onSeasonUpdated }) => {
+    const [expanded, setExpanded] = useState(false);
     const [preview, setPreview] = useState(null);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState('');
@@ -117,7 +118,12 @@ const SeasonResetDangerZone = ({ seasonId, season, onResetComplete, onSeasonUpda
 
     return (
         <div className="bg-white border border-red-200 rounded-lg overflow-hidden">
-            <div className="px-4 sm:px-6 py-4 bg-red-50/70 border-b border-red-200 flex flex-wrap items-center justify-between gap-3">
+            <button
+                type="button"
+                onClick={() => setExpanded((prev) => !prev)}
+                aria-expanded={expanded}
+                className="w-full px-4 sm:px-6 py-4 bg-red-50/70 hover:bg-red-50 border-b border-red-200/80 flex flex-wrap items-center justify-between gap-3 text-left transition-colors"
+            >
                 <div className="flex items-start gap-2.5 min-w-0">
                     <ShieldAlert size={18} className="text-[#DC2626] shrink-0 mt-0.5" />
                     <div className="min-w-0">
@@ -141,11 +147,20 @@ const SeasonResetDangerZone = ({ seasonId, season, onResetComplete, onSeasonUpda
                             )}
                         </div>
                         <p className="text-xs text-[#7F1D1D]/85 mt-0.5">
-                            Repeatedly reset an explicitly designated TEST season to its initial playable setup without deleting its identity, teams, owners, config, or player pool.
+                            {expanded
+                                ? 'Repeatedly reset an explicitly designated TEST season to its initial playable setup without deleting its identity, teams, owners, config, or player pool.'
+                                : 'Collapsed by default. Click to inspect TEST-season reset eligibility and replacement counts.'}
                         </p>
                     </div>
                 </div>
+                <span className="text-xs font-semibold text-[#991B1B] shrink-0">
+                    {expanded ? 'Hide' : 'Show'}
+                </span>
+            </button>
 
+            {expanded && (
+            <>
+            <div className="px-4 sm:px-6 py-2.5 bg-red-50/40 border-b border-red-100 flex justify-end">
                 <button
                     type="button"
                     onClick={loadPreview}
@@ -222,6 +237,10 @@ const SeasonResetDangerZone = ({ seasonId, season, onResetComplete, onSeasonUpda
                                         <span className="font-semibold text-right">{affected.teamsWithRtmUsed}</span>
                                         <span>Trade Proposals Deleted:</span>
                                         <span className="font-semibold text-right">{affected.tradeProposals}</span>
+                                        <span>Replacements (Pending):</span>
+                                        <span className="font-semibold text-right">
+                                            {affected.replacementsCount ?? 0} ({affected.pendingReplacementsCount ?? 0})
+                                        </span>
                                         <span>Active Auction Bids:</span>
                                         <span className="font-semibold text-right">{affected.auctionBidsCount}</span>
                                         <span>Playing XI / Points Rows:</span>
@@ -327,6 +346,8 @@ const SeasonResetDangerZone = ({ seasonId, season, onResetComplete, onSeasonUpda
                     </>
                 )}
             </div>
+            </>
+            )}
 
             {/* Designate TEST Season Modal */}
             {showDesignateModal && (

@@ -4,6 +4,7 @@ import { API_BASE_URL as API_URL } from '../config';
 import { Shield, Check, AlertCircle, X, User, Plane, AlertTriangle, Lock, Edit2, ChevronDown, Users, Star, Info, Activity, Trophy } from 'lucide-react';
 import { cn } from '../lib/utils';
 import axios from 'axios';
+import PlayerAvatar from '../components/PlayerAvatar';
 
 const POINT_FILTERS = [
     { key: 'total', label: 'Total Points', color: 'text-indigo-600', bg: 'bg-indigo-50', border: 'border-indigo-200' },
@@ -100,8 +101,6 @@ const SelectPlayingXI = () => {
     });
     const [expandedPlayerId, setExpandedPlayerId] = useState(null); // Which player's breakdown is open
 
-    const [capHolders] = useState({ orange: null, purple: null });
-
     // Edit Mode State
     const [isEditMode, setIsEditMode] = useState(false);
     const [showCaptainModal, setShowCaptainModal] = useState(false);
@@ -136,6 +135,16 @@ const SelectPlayingXI = () => {
     const [error, setError] = useState('');
     const [saving, setSaving] = useState(false);
     const [msg, setMsg] = useState('');
+
+    // Preserve user scroll position while player details sheet/drawer is open
+    useEffect(() => {
+        if (!expandedPlayerId) return;
+        const prevOverflow = document.body.style.overflow;
+        document.body.style.overflow = 'hidden';
+        return () => {
+            document.body.style.overflow = prevOverflow;
+        };
+    }, [expandedPlayerId]);
 
     // 1. Initial Load & Reset on Season Change
     useEffect(() => {
@@ -697,9 +706,9 @@ const SelectPlayingXI = () => {
                         </div>
 
                         <div className="flex gap-2 shrink-0">
-                            {(isLocked || isReadOnlySeason) && (
+                            {isLocked && !isReadOnlySeason && (
                                 <div className="flex items-center gap-2 px-3 py-1.5 bg-red-50 text-red-600 rounded-xl text-sm font-bold border border-red-200">
-                                    <Lock size={14} /> {isReadOnlySeason ? 'Read-Only Season' : 'Locked'}
+                                    <Lock size={14} /> Locked
                                 </div>
                             )}
                             {isMyTeam && !isEditMode && !isLocked && !isReadOnlySeason && (
@@ -733,10 +742,13 @@ const SelectPlayingXI = () => {
                 {!isEditMode && (
                     <div className="space-y-5 sm:space-y-7 animate-in fade-in">
 
-                        {/* — Official Team Points Summary Bar (compact 3-col on mobile) — */}
+                        {/* — Official Team Points Summary Bar (hides Live +0 in completed historical seasons) — */}
                         {scoring && (
                             <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-3 sm:p-4 space-y-2.5 sm:space-y-0 sm:flex sm:flex-wrap sm:gap-6 sm:items-center">
-                                <div className="grid grid-cols-3 gap-2 sm:flex sm:gap-6 sm:items-center">
+                                <div className={cn(
+                                    'grid gap-2 sm:flex sm:gap-6 sm:items-center',
+                                    (!isReadOnlySeason || scoring.livePoints > 0) ? 'grid-cols-3' : 'grid-cols-2'
+                                )}>
                                     <div className="bg-blue-50/60 sm:bg-transparent rounded-xl p-2 sm:p-0 text-center sm:text-left">
                                         <span className="text-[9px] sm:text-[10px] font-black uppercase tracking-wider text-gray-400 block">Total</span>
                                         <div className="text-lg sm:text-2xl font-black text-blue-600 tabular-nums leading-tight">
@@ -749,12 +761,14 @@ const SelectPlayingXI = () => {
                                             {scoring.finalizedTotal}
                                         </div>
                                     </div>
-                                    <div className="bg-green-50/60 sm:bg-transparent rounded-xl p-2 sm:p-0 text-center sm:text-left">
-                                        <span className="text-[9px] sm:text-[10px] font-black uppercase tracking-wider text-gray-400 block">Live</span>
-                                        <div className="text-base sm:text-lg font-bold text-green-600 tabular-nums leading-tight">
-                                            +{scoring.livePoints}
+                                    {(!isReadOnlySeason || scoring.livePoints > 0) && (
+                                        <div className="bg-green-50/60 sm:bg-transparent rounded-xl p-2 sm:p-0 text-center sm:text-left">
+                                            <span className="text-[9px] sm:text-[10px] font-black uppercase tracking-wider text-gray-400 block">Live</span>
+                                            <div className="text-base sm:text-lg font-bold text-green-600 tabular-nums leading-tight">
+                                                +{scoring.livePoints}
+                                            </div>
                                         </div>
-                                    </div>
+                                    )}
                                 </div>
 
                                 <div className="sm:ml-auto grid grid-cols-4 sm:flex items-center gap-1 bg-gray-50 p-1 rounded-xl border border-gray-100">
@@ -844,47 +858,40 @@ const SelectPlayingXI = () => {
                                             <div className={cn("absolute top-0 right-0 text-xs font-black px-3 py-1 rounded-bl-lg", activeFilter.bg, activeFilter.color)}>
                                                 {getPlayerPoints(p, pointsFilter, scoring)} pts
                                             </div>
-                                            <div className="flex items-center gap-4 mt-2">
-                                                <div className="w-12 h-12 rounded-full bg-gray-100 border border-gray-200 overflow-hidden shrink-0">
-                                                    {p.image ? <img src={p.image} className="w-full h-full object-cover" /> : <User className="w-full h-full p-2 text-gray-300" />}
-                                                </div>
+                                            <div className="flex items-center gap-3 mt-3">
+                                                <PlayerAvatar
+                                                    src={p.image}
+                                                    alt={p.name}
+                                                    className="w-12 h-12 rounded-full bg-gray-100 border border-gray-200"
+                                                    iconSize={20}
+                                                />
                                                 <div className="flex-1 min-w-0">
-                                                    <div className="flex items-center gap-1 justify-between">
-                                                        <div className="flex items-center gap-1 flex-wrap">
-                                                            <div className="text-sm font-bold text-gray-900 flex items-center gap-1.5">
-                                                                {p.name}
-                                                                {p.isOverseas && <Plane size={13} className="text-blue-500 fill-blue-500" />}
+                                                    <div className="flex items-start gap-1.5 justify-between">
+                                                        <div className="flex items-center gap-1 flex-wrap min-w-0">
+                                                            <span className="text-sm font-bold text-gray-900 leading-snug break-words flex items-center gap-1 flex-wrap">
+                                                                <span>{p.name}</span>
+                                                                {p.isOverseas && <Plane size={13} className="text-blue-500 fill-blue-50 shrink-0" />}
                                                                 {activeLiveTeams.includes(p.orgIPLTeam26) && (
                                                                     <span className="w-1.5 h-1.5 bg-red-500 rounded-full animate-pulse shadow-[0_0_5px_rgba(239,68,68,0.6)]" title="Playing Today" />
                                                                 )}
-                                                            </div>
-                                                            {(capHolders.orange?.dbName === p.name || capHolders.orange?.name === p.name) && (
-                                                                <span className="bg-orange-50 text-orange-600 text-[9px] font-black px-1.5 py-0.5 rounded flex items-center gap-1 leading-none shrink-0 border border-orange-100" title="Orange Cap Holder">
-                                                                    <img src="https://png.pngtree.com/png-vector/20240123/ourmid/pngtree-baseball-cap-orange-color-template-mockup-hat-png-image_11471130.png" className="w-3 h-3 object-contain" />
-                                                                    ORANGE
-                                                                </span>
-                                                            )}
-                                                            {(capHolders.purple?.dbName === p.name || capHolders.purple?.name === p.name) && (
-                                                                <span className="bg-purple-50 text-purple-600 text-[9px] font-black px-1.5 py-0.5 rounded flex items-center gap-1 leading-none shrink-0 border border-purple-100" title="Purple Cap Holder">
-                                                                    <img src="https://static.vecteezy.com/system/resources/thumbnails/027/941/762/small/purple-cap-sports-hat-baseball-caps-png.png" className="w-3 h-3 object-contain" />
-                                                                    PURPLE
-                                                                </span>
-                                                            )}
-                                                            {p._id === captain && <span className="bg-orange-100 text-orange-700 text-[10px] font-black px-1.5 py-0.5 rounded">C</span>}
-                                                            {p._id === viceCaptain && <span className="bg-blue-100 text-blue-700 text-[10px] font-black px-1.5 py-0.5 rounded">VC</span>}
+                                                            </span>
+                                                            {p._id === captain && <span className="bg-orange-100 text-orange-700 border border-orange-200 text-[10px] font-black px-1.5 py-0.5 rounded shrink-0">C</span>}
+                                                            {p._id === viceCaptain && <span className="bg-blue-100 text-blue-700 border border-blue-200 text-[10px] font-black px-1.5 py-0.5 rounded shrink-0">VC</span>}
                                                         </div>
-                                                        {/* ⓘ Info — opens side drawer */}
+                                                        {/* ⓘ Info — easy mobile tap target */}
                                                         {scoring?.playerBreakdown && (
                                                             <button
+                                                                type="button"
                                                                 onClick={() => setExpandedPlayerId(prev => prev === p._id ? null : p._id)}
                                                                 title="View full points breakdown"
-                                                                className="p-1 rounded-full text-gray-300 hover:text-blue-500 hover:bg-blue-50 transition-colors shrink-0"
+                                                                aria-label={`View points breakdown for ${p.name}`}
+                                                                className="min-w-[32px] min-h-[32px] flex items-center justify-center rounded-full text-gray-400 hover:text-blue-600 hover:bg-blue-50 active:bg-blue-100 transition-colors shrink-0 -mr-1"
                                                             >
-                                                                <Info size={14} />
+                                                                <Info size={16} />
                                                             </button>
                                                         )}
                                                     </div>
-                                                    <p className="text-xs font-bold text-gray-500 uppercase">{p.role}</p>
+                                                    <p className="text-[11px] font-bold text-gray-500 uppercase mt-0.5">{p.role}</p>
                                                 </div>
                                             </div>
                                         </div>
@@ -902,26 +909,34 @@ const SelectPlayingXI = () => {
                                 </div>
                                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
                                     {benchPlayers.map(p => (
-                                        <div key={p._id} className="bg-gray-50 p-3 rounded-xl border border-gray-200 opacity-75 hover:opacity-100 transition-all">
+                                        <div key={p._id} className="bg-slate-50/90 p-3 rounded-xl border border-dashed border-slate-300 hover:bg-white hover:border-slate-400 transition-colors">
                                             <div className="flex items-center gap-3">
-                                                <div className="w-10 h-10 rounded-full bg-white border border-gray-200 overflow-hidden shrink-0">
-                                                    {p.image ? <img src={p.image} className="w-full h-full object-cover" /> : <User className="w-full h-full p-2 text-gray-300" />}
-                                                </div>
+                                                <PlayerAvatar
+                                                    src={p.image}
+                                                    alt={p.name}
+                                                    className="w-10 h-10 rounded-full bg-white border border-slate-200"
+                                                    iconSize={16}
+                                                />
                                                 <div className="flex-1 min-w-0">
-                                                    <h4 className="font-bold text-sm text-gray-700 truncate">{p.name}</h4>
-                                                    <p className="text-[10px] font-bold text-gray-400 uppercase">{p.role}</p>
+                                                    <h4 className="font-bold text-sm text-slate-800 leading-snug break-words flex items-center gap-1 flex-wrap">
+                                                        <span>{p.name}</span>
+                                                        {p.isOverseas && <Plane size={11} className="text-blue-500 shrink-0" />}
+                                                    </h4>
+                                                    <p className="text-[10px] font-bold text-slate-500 uppercase">{p.role}</p>
                                                 </div>
                                                 <div className="flex items-center gap-1 shrink-0">
-                                                    <span className={cn("text-xs font-black px-2 py-0.5 rounded-lg", activeFilter.bg, activeFilter.color)}>
+                                                    <span className={cn("text-xs font-black px-2 py-0.5 rounded-lg tabular-nums", activeFilter.bg, activeFilter.color)}>
                                                         {getPlayerPoints(p, pointsFilter, scoring)} pts
                                                     </span>
                                                     {scoring?.playerBreakdown && (
                                                         <button
+                                                            type="button"
                                                             onClick={() => setExpandedPlayerId(prev => prev === p._id ? null : p._id)}
                                                             title="View full points breakdown"
-                                                            className="p-1 rounded-full text-gray-300 hover:text-blue-500 hover:bg-blue-50 transition-colors"
+                                                            aria-label={`View points breakdown for ${p.name}`}
+                                                            className="min-w-[32px] min-h-[32px] flex items-center justify-center rounded-full text-slate-500 hover:text-blue-600 hover:bg-blue-50 transition-colors"
                                                         >
-                                                            <Info size={13} />
+                                                            <Info size={15} />
                                                         </button>
                                                     )}
                                                 </div>
@@ -1213,73 +1228,91 @@ const SelectPlayingXI = () => {
                         onClick={() => setExpandedPlayerId(null)}
                     />
 
-                    {/* Side Drawer */}
-                    <div className="fixed top-0 right-0 h-full w-full max-w-sm z-50 bg-white shadow-2xl flex flex-col animate-in slide-in-from-right duration-200">
+                    {/* Mobile Bottom Sheet / Desktop Side Drawer */}
+                    <div
+                        role="dialog"
+                        aria-modal="true"
+                        aria-label={`${drawerPlayer.name} points details`}
+                        className="fixed z-50 bg-white shadow-2xl flex flex-col overflow-hidden inset-x-0 bottom-0 max-h-[88dvh] rounded-t-3xl md:inset-x-auto md:top-0 md:right-0 md:bottom-0 md:w-full md:max-w-sm md:max-h-full md:rounded-none animate-in slide-in-from-bottom md:slide-in-from-right duration-200"
+                    >
 
                         {/* Drawer Header */}
-                        <div className="flex items-center gap-3 p-5 bg-gradient-to-r from-blue-600 to-indigo-600 text-white shrink-0">
-                            <div className="w-14 h-14 rounded-full bg-white/20 border-2 border-white/40 overflow-hidden shrink-0">
-                                {drawerPlayer.image
-                                    ? <img src={drawerPlayer.image} className="w-full h-full object-cover" />
-                                    : <User className="w-full h-full p-3 text-white/50" />}
-                            </div>
+                        <div className="flex items-center gap-3 p-4 sm:p-5 bg-gradient-to-r from-blue-600 to-indigo-600 text-white shrink-0">
+                            <PlayerAvatar
+                                src={drawerPlayer.image}
+                                alt={drawerPlayer.name}
+                                className="w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-white/20 border-2 border-white/40"
+                                iconSize={24}
+                                iconClassName="text-white/70"
+                            />
                             <div className="flex-1 min-w-0">
                                 <div className="flex items-center gap-1.5 flex-wrap">
-                                    <h3 className="font-black text-lg leading-tight truncate">{drawerPlayer.name}</h3>
+                                    <h3 className="font-black text-base sm:text-lg leading-tight break-words">{drawerPlayer.name}</h3>
                                     {drawerPlayer._id === captain && <span className="bg-orange-400 text-white text-[10px] font-black px-2 py-0.5 rounded-full">C</span>}
                                     {drawerPlayer._id === viceCaptain && <span className="bg-white/30 text-white text-[10px] font-black px-2 py-0.5 rounded-full">VC</span>}
-                                    {drawerPlayer.isOverseas && <Plane size={13} className="fill-white text-white" />}
+                                    {drawerPlayer.isOverseas && <Plane size={13} className="fill-white text-white shrink-0" />}
                                 </div>
-                                <p className="text-blue-100 text-xs font-bold uppercase tracking-wider mt-0.5">{drawerPlayer.role}</p>
+                                <p className="text-blue-100 text-[11px] font-bold uppercase tracking-wider mt-0.5">
+                                    {drawerPlayer.role}
+                                    {drawerBd?.isReplacement && drawerBd?.replacementEffectiveWeek != null
+                                        ? ` · Joined W${drawerBd.replacementEffectiveWeek}`
+                                        : drawerBd?.isReplaced
+                                            ? ' · Replaced Out'
+                                            : ''}
+                                </p>
                             </div>
                             <button
+                                type="button"
                                 onClick={() => setExpandedPlayerId(null)}
-                                className="shrink-0 p-2 hover:bg-white/20 rounded-full transition-colors"
+                                aria-label="Close player details"
+                                className="shrink-0 min-w-[36px] min-h-[36px] flex items-center justify-center hover:bg-white/20 rounded-full transition-colors"
                             >
                                 <X size={20} />
                             </button>
                         </div>
 
                         {/* Scrollable Content */}
-                        <div className="flex-1 overflow-y-auto p-5 space-y-5">
+                        <div className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-5 pb-safe space-y-5">
                             {!drawerBd ? (
                                 <div className="text-center py-12 text-gray-400">
                                     <Info size={32} className="mx-auto mb-3 opacity-30" />
-                                    <p className="text-sm">Detailed history not available yet.</p>
+                                    <p className="text-sm">Detailed history not recorded yet.</p>
                                 </div>
                             ) : (
                                 <>
                                     {/* Summary Cards Grid */}
                                     <div className="grid grid-cols-2 gap-3">
-                                        <div className="rounded-2xl p-4 bg-gradient-to-br from-slate-50 to-slate-100 border border-slate-200">
-                                            <p className="text-[10px] font-black uppercase text-slate-400 tracking-widest mb-1">🏆 IPL Season</p>
-                                            <p className="text-3xl font-black text-slate-800 leading-none">{drawerBd.seasonTotal}</p>
-                                            <p className="text-xs text-slate-500 mt-1">Total Points</p>
+                                        <div className="rounded-2xl p-3.5 bg-gradient-to-br from-slate-50 to-slate-100 border border-slate-200">
+                                            <p className="text-[10px] font-black uppercase text-slate-500 tracking-wider mb-1">IPL Season Total</p>
+                                            <p className="text-2xl sm:text-3xl font-black text-slate-900 leading-none tabular-nums">{drawerBd.seasonTotal ?? '—'}</p>
+                                            <p className="text-[11px] text-slate-500 mt-1">All IPL matches</p>
                                         </div>
-                                        <div className="rounded-2xl p-4 bg-gradient-to-br from-green-50 to-emerald-100 border border-green-200">
-                                            <p className="text-[10px] font-black uppercase text-green-500 tracking-widest mb-1">✅ Contributed</p>
-                                            <p className="text-3xl font-black text-green-700 leading-none">{drawerBd.contributed}</p>
-                                            <p className="text-xs text-green-600 mt-1">To Your Team</p>
+                                        <div className="rounded-2xl p-3.5 bg-gradient-to-br from-green-50 to-emerald-100 border border-green-200">
+                                            <p className="text-[10px] font-black uppercase text-emerald-700 tracking-wider mb-1">Contributed</p>
+                                            <p className="text-2xl sm:text-3xl font-black text-emerald-800 leading-none tabular-nums">{drawerBd.contributed ?? '—'}</p>
+                                            <p className="text-[11px] text-emerald-700 mt-1">
+                                                To {allTeams.find((t) => String(t.id).toUpperCase() === String(selectedTeam || '').toUpperCase())?.id || selectedTeam || 'Team'}
+                                            </p>
                                         </div>
                                         {drawerBd.benched > 0 && (
-                                            <div className="rounded-2xl p-4 bg-gradient-to-br from-red-50 to-rose-100 border border-red-200">
-                                                <p className="text-[10px] font-black uppercase text-red-400 tracking-widest mb-1">🚫 Not Counted</p>
-                                                <p className="text-3xl font-black text-red-500 leading-none">{drawerBd.benched}</p>
-                                                <p className="text-xs text-red-400 mt-1">While Benched</p>
+                                            <div className="rounded-2xl p-3.5 bg-gradient-to-br from-red-50 to-rose-100 border border-red-200">
+                                                <p className="text-[10px] font-black uppercase text-red-500 tracking-wider mb-1">Benched</p>
+                                                <p className="text-2xl sm:text-3xl font-black text-red-600 leading-none tabular-nums">{drawerBd.benched}</p>
+                                                <p className="text-[11px] text-red-500 mt-1">Not counted</p>
                                             </div>
                                         )}
                                         {drawerBd.preJoinPoints > 0 && (
-                                            <div className="rounded-2xl p-4 bg-gradient-to-br from-amber-50 to-yellow-100 border border-amber-200">
-                                                <p className="text-[10px] font-black uppercase text-amber-600 tracking-widest mb-1">⏭ Pre-Join</p>
-                                                <p className="text-3xl font-black text-amber-700 leading-none">{drawerBd.preJoinPoints}</p>
-                                                <p className="text-xs text-amber-600 mt-1">Excluded from Team</p>
+                                            <div className="rounded-2xl p-3.5 bg-gradient-to-br from-amber-50 to-yellow-100 border border-amber-200">
+                                                <p className="text-[10px] font-black uppercase text-amber-700 tracking-wider mb-1">Pre-Join</p>
+                                                <p className="text-2xl sm:text-3xl font-black text-amber-800 leading-none tabular-nums">{drawerBd.preJoinPoints}</p>
+                                                <p className="text-[11px] text-amber-700 mt-1">Excluded from franchise</p>
                                             </div>
                                         )}
-                                        {drawerBd.livePoints > 0 && (
-                                            <div className="rounded-2xl p-4 bg-gradient-to-br from-orange-50 to-amber-100 border border-orange-200">
-                                                <p className="text-[10px] font-black uppercase text-orange-500 tracking-widest mb-1">🔴 This Week</p>
-                                                <p className="text-3xl font-black text-orange-600 leading-none">+{drawerBd.livePoints}</p>
-                                                <p className="text-xs text-orange-500 mt-1">Live Points</p>
+                                        {(!isReadOnlySeason || drawerBd.livePoints > 0) && drawerBd.livePoints > 0 && (
+                                            <div className="rounded-2xl p-3.5 bg-gradient-to-br from-orange-50 to-amber-100 border border-orange-200">
+                                                <p className="text-[10px] font-black uppercase text-orange-600 tracking-wider mb-1">This Week</p>
+                                                <p className="text-2xl sm:text-3xl font-black text-orange-700 leading-none tabular-nums">+{drawerBd.livePoints}</p>
+                                                <p className="text-[11px] text-orange-600 mt-1">Live points</p>
                                             </div>
                                         )}
                                     </div>
