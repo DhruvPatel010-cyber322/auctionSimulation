@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { Trophy, Sparkles, LogOut, ArrowRight, UserCircle, AlertCircle } from 'lucide-react';
 import { API_BASE_URL as API_URL } from '../config';
 import { useAuth } from '../context/AuthContext';
@@ -131,14 +131,25 @@ const MainMenuPage = () => {
                 {/* Compact Branded Top Bar */}
                 <div className="flex items-center justify-between gap-3">
                     <ArenaBrandMark size="sm" theme="light" />
-                    <button
-                        type="button"
-                        onClick={handleLogout}
-                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-slate-200 text-slate-600 hover:text-red-600 hover:border-red-200 hover:bg-red-50/50 text-xs font-bold transition-colors shadow-sm"
-                    >
-                        <LogOut size={14} aria-hidden="true" />
-                        <span>Sign Out</span>
-                    </button>
+                    <div className="flex items-center gap-2 shrink-0">
+                        <Link
+                            to="/profile"
+                            state={{ from: '/main-menu' }}
+                            aria-label="Open profile settings"
+                            className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] rounded-xl bg-white border border-slate-200 text-slate-700 hover:text-emerald-700 hover:border-emerald-300 hover:bg-emerald-50/50 active:bg-emerald-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/50 text-xs font-bold transition-colors shadow-sm whitespace-nowrap"
+                        >
+                            <UserCircle size={15} aria-hidden="true" />
+                            <span>Profile</span>
+                        </Link>
+                        <button
+                            type="button"
+                            onClick={handleLogout}
+                            className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] rounded-xl bg-white border border-slate-200 text-slate-600 hover:text-red-600 hover:border-red-200 hover:bg-red-50/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-400/50 text-xs font-bold transition-colors shadow-sm whitespace-nowrap"
+                        >
+                            <LogOut size={14} aria-hidden="true" />
+                            <span>Sign Out</span>
+                        </button>
+                    </div>
                 </div>
 
                 {/* Compact Greeting Header */}

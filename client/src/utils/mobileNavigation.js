@@ -24,6 +24,7 @@ export const PARTICIPANT_SHORT_LABELS = {
     '/match-centre': 'Matches',
     '/points-table': 'Standings',
     '/player-points': 'Player Pts',
+    '/profile': 'Profile',
     '/admin': 'Admin',
     '/main-menu': 'Menu',
     '/tournaments': 'Seasons'

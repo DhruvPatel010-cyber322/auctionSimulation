@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Menu, ChevronDown, LogOut, Settings, ScrollText, Sliders } from 'lucide-react';
+import { Menu, ChevronDown, LogOut, Settings, ScrollText, Sliders, UserCircle } from 'lucide-react';
 import { useLocation } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import AdminContextBar from './AdminContextBar';
@@ -121,6 +121,14 @@ const AdminHeader = ({ onOpenMobileNav }) => {
                                 <p className="text-xs font-semibold text-[#111827] truncate">{displayName}</p>
                                 <p className="text-[11px] text-[#64748B]">League Administrator</p>
                             </div>
+                            <Link
+                                to="/profile"
+                                state={{ from: `${location.pathname}${location.search || ''}` }}
+                                onClick={() => setMenuOpen(false)}
+                                className="flex items-center gap-2 px-3 py-2 text-xs text-[#111827] hover:bg-[#F8FAFC]"
+                            >
+                                <UserCircle size={13} className="text-[#64748B]" /> Profile
+                            </Link>
                             <Link
                                 to="/admin/settings"
                                 onClick={() => setMenuOpen(false)}

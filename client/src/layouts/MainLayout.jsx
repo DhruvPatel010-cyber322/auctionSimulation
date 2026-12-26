@@ -291,6 +291,7 @@ const MainLayout = () => {
         ...(activeSeasonId ? [{ name: 'Retention', path: '/retention', icon: ShieldCheck, hidden: isSpectatorRole || isAdminRole }] : []),
         { name: 'Points Table', path: '/points-table', icon: ListOrdered },
         { name: 'Player Points', path: '/player-points', icon: Zap },
+        { name: 'Profile', path: '/profile', icon: UserCircle },
         ...(isAdminRole ? [{ name: 'Admin Console', path: '/admin', icon: SlidersHorizontal }] : []),
         { name: 'Main Menu', path: '/main-menu', icon: ArrowLeft },
     ];
@@ -428,7 +429,18 @@ const MainLayout = () => {
                     {/* User Menu / Right Side */}
                     <div className="flex items-center gap-4">
                         {team ? (
-                            <div className="flex items-center gap-3 pl-6 border-l border-gray-200">
+                            <Link
+                                to="/profile"
+                                state={{ from: `${location.pathname}${location.search || ''}` }}
+                                aria-label={`Open profile settings${teamDetails?.username || team.username ? ` for ${teamDetails?.username || team.username}` : ''}`}
+                                aria-current={location.pathname === '/profile' ? 'page' : undefined}
+                                title="Profile & Account Settings"
+                                className={cn(
+                                    'flex items-center gap-3 pl-4 sm:pl-6 pr-1.5 sm:pr-2 py-1 min-h-[44px] border-l border-gray-200 rounded-r-xl transition-colors',
+                                    'hover:bg-gray-50 active:bg-gray-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60 focus-visible:ring-offset-1',
+                                    location.pathname === '/profile' && 'bg-emerald-50/70'
+                                )}
+                            >
                                 <div className="text-right hidden sm:block">
                                     <p className="text-sm font-bold text-gray-900 leading-none">
                                         {teamDetails?.name || team.name || (isSpectatorRole ? 'Spectator Mode' : 'Team Account')}
@@ -450,11 +462,11 @@ const MainLayout = () => {
                                         <UserCircle
                                             size={24}
                                             className="text-gray-500"
-                                            aria-label={isSpectatorRole ? 'Spectator Profile' : 'User Profile'}
+                                            aria-hidden="true"
                                         />
                                     )}
                                 </div>
-                            </div>
+                            </Link>
                         ) : (
                             <div className="flex items-center gap-2 text-gray-400">
                                 <span className="text-sm font-bold">Guest Mode</span>

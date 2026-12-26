@@ -1,12 +1,48 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { UserCircle, KeyRound, ShieldCheck, Mail, Save, Lock, Eye, EyeOff, CheckCircle } from 'lucide-react';
+import {
+    UserCircle,
+    KeyRound,
+    ShieldCheck,
+    Mail,
+    Save,
+    Lock,
+    Eye,
+    EyeOff,
+    CheckCircle,
+    ArrowLeft,
+    LogOut
+} from 'lucide-react';
 import { API_BASE_URL } from '../config';
 import { InlineFieldError, PageErrorState } from '../components/FormFeedback';
+import { sanitizeInternalReturnPath } from '../utils/seasonSession';
 import notify from '../utils/notify';
 
+function resolveProfileBackDestination(fromPath, user) {
+    const role = String(user?.role || 'user').toLowerCase();
+    const fallback = user?.seasonId ? '/dashboard' : (role === 'admin' ? '/admin' : '/main-menu');
+
+    if (typeof fromPath === 'string') {
+        const trimmed = fromPath.trim();
+        if (trimmed && trimmed.startsWith('/') && !trimmed.startsWith('//') && !trimmed.includes('\\')) {
+            const pathOnly = trimmed.split('?')[0].split('#')[0].toLowerCase();
+            if (pathOnly === '/main-menu') return '/main-menu';
+            if (pathOnly === '/tournaments' || /^\/tournaments\/[^/]+\/seasons\/?$/.test(pathOnly)) return trimmed;
+            if (/^\/(tournaments|seasons)\/[^/]+\/teams\/?$/.test(pathOnly)) return trimmed;
+            if (pathOnly !== '/profile') {
+                const safe = sanitizeInternalReturnPath(trimmed, { fallback: '', role });
+                if (safe) return safe;
+            }
+        }
+    }
+    return fallback;
+}
+
 const ProfilePage = () => {
-    const { user, token } = useAuth();
+    const { user, token, logout } = useAuth();
+    const navigate = useNavigate();
+    const location = useLocation();
     const [currentPassword, setCurrentPassword] = useState('');
     const [password, setPassword] = useState('');
     const [confirmPassword, setConfirmPassword] = useState('');
@@ -14,12 +50,29 @@ const ProfilePage = () => {
     const [hasPassword, setHasPassword] = useState(false);
     const [profileEmail, setProfileEmail] = useState('');
     const [profileUsername, setProfileUsername] = useState('');
+    const [profileName, setProfileName] = useState('');
     const [loading, setLoading] = useState(false);
     const [checkingStatus, setCheckingStatus] = useState(true);
     const [statusError, setStatusError] = useState('');
     const [fieldErrors, setFieldErrors] = useState({});
     const [message, setMessage] = useState('');
     const [error, setError] = useState('');
+
+    const backDestination = useMemo(
+        () => resolveProfileBackDestination(location.state?.from, user),
+        [location.state?.from, user]
+    );
+    const backLabel = useMemo(() => {
+        if (backDestination === '/main-menu') return 'Back to Main Menu';
+        if (backDestination.startsWith('/admin')) return 'Back to Admin';
+        if (backDestination.startsWith('/tournaments')) return 'Back to Tournaments';
+        return 'Back';
+    }, [backDestination]);
+
+    const handleLogout = async () => {
+        await logout();
+        navigate('/email-login', { replace: true });
+    };
 
     // On mount, fetch profile info (email, username, hasPassword) from DB
     const fetchProfileStatus = React.useCallback(async () => {
@@ -39,6 +92,7 @@ const ProfilePage = () => {
                 setHasPassword(Boolean(data.hasPassword));
                 setProfileEmail(data.email || '');
                 setProfileUsername(data.username || '');
+                setProfileName(data.name || '');
             } else {
                 setStatusError(data?.message || 'Unable to load your profile status. Please retry.');
             }
@@ -118,12 +172,36 @@ const ProfilePage = () => {
     // Determine display values from DB (fetched via profile-status)
     const displayEmail = profileEmail || user?.email || (checkingStatus ? 'Loading...' : 'Unavailable');
     const displayUsername = profileUsername || user?.username || null;
+    const displayName = profileName || user?.name || null;
 
     return (
-        <div className="max-w-3xl mx-auto space-y-6">
-            <h1 className="text-3xl font-black text-gray-900 flex items-center gap-3">
-                <UserCircle className="text-blue-600" size={32} />
-                Your Profile
+        <div className="max-w-3xl mx-auto space-y-5 sm:space-y-6">
+            <div className="flex items-center justify-between gap-3 flex-wrap">
+                <div className="flex items-center gap-3 min-w-0">
+                    <button
+                        type="button"
+                        onClick={() => navigate(backDestination)}
+                        aria-label={backLabel}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[40px] rounded-xl bg-white border border-gray-200 text-gray-700 hover:bg-gray-50 hover:border-gray-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/60 text-xs sm:text-sm font-bold shadow-sm transition-colors shrink-0"
+                    >
+                        <ArrowLeft size={16} aria-hidden="true" />
+                        <span>{backLabel}</span>
+                    </button>
+                </div>
+
+                <button
+                    type="button"
+                    onClick={handleLogout}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] rounded-xl bg-white border border-red-200 text-red-600 hover:bg-red-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-400/60 text-xs sm:text-sm font-bold transition-colors shrink-0"
+                >
+                    <LogOut size={15} aria-hidden="true" />
+                    <span>Logout</span>
+                </button>
+            </div>
+
+            <h1 className="text-2xl sm:text-3xl font-black text-gray-900 flex items-center gap-2.5">
+                <UserCircle className="text-blue-600 shrink-0" size={30} aria-hidden="true" />
+                <span>Your Profile</span>
             </h1>
 
             <div className="bg-white rounded-2xl shadow-sm border border-gray-200 overflow-hidden">
@@ -165,6 +243,11 @@ const ProfilePage = () => {
                                 )}
                             </div>
                         </div>
+                        {displayName && (
+                            <p className="mt-3 text-xs text-gray-500">
+                                Display Name: <strong className="text-gray-800">{displayName}</strong>
+                            </p>
+                        )}
 
                         {/* Password status badge */}
                         {!checkingStatus && (
@@ -203,9 +286,11 @@ const ProfilePage = () => {
 
                             {hasPassword && (
                                 <div className="space-y-1">
-                                    <label className="text-xs font-bold text-gray-600 uppercase">Current Password</label>
+                                    <label htmlFor="profile-current-password" className="text-xs font-bold text-gray-600 uppercase">Current Password</label>
                                     <input
+                                        id="profile-current-password"
                                         type="password"
+                                        autoComplete="current-password"
                                         value={currentPassword}
                                         onChange={(e) => {
                                             setCurrentPassword(e.target.value);
@@ -219,10 +304,12 @@ const ProfilePage = () => {
                             )}
 
                             <div className="space-y-1">
-                                <label className="text-xs font-bold text-gray-600 uppercase">New Password</label>
+                                <label htmlFor="profile-new-password" className="text-xs font-bold text-gray-600 uppercase">New Password</label>
                                 <div className="relative">
                                     <input
+                                        id="profile-new-password"
                                         type={showPassword ? 'text' : 'password'}
+                                        autoComplete="new-password"
                                         value={password}
                                         onChange={(e) => {
                                             setPassword(e.target.value);
@@ -232,18 +319,25 @@ const ProfilePage = () => {
                                         placeholder="Minimum 6 characters"
                                         required
                                     />
-                                    <button type="button" onClick={() => setShowPassword(v => !v)}
-                                        className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600">
-                                        {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                                    <button
+                                        type="button"
+                                        onClick={() => setShowPassword(v => !v)}
+                                        aria-label={showPassword ? 'Hide new password' : 'Show new password'}
+                                        aria-pressed={showPassword}
+                                        className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 rounded-lg p-1"
+                                    >
+                                        {showPassword ? <EyeOff size={18} aria-hidden="true" /> : <Eye size={18} aria-hidden="true" />}
                                     </button>
                                 </div>
                                 <InlineFieldError message={fieldErrors.password} />
                             </div>
 
                             <div className="space-y-1">
-                                <label className="text-xs font-bold text-gray-600 uppercase">Confirm Password</label>
+                                <label htmlFor="profile-confirm-password" className="text-xs font-bold text-gray-600 uppercase">Confirm Password</label>
                                 <input
+                                    id="profile-confirm-password"
                                     type="password"
+                                    autoComplete="new-password"
                                     value={confirmPassword}
                                     onChange={(e) => {
                                         setConfirmPassword(e.target.value);
